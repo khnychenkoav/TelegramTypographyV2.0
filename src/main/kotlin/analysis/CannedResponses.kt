@@ -64,7 +64,6 @@ object CannedResponses {
             .map { RussianStemmer.stem(it) }
             .toSet()
 
-        logger.info("Стемы из текста '{}': {}", text, textStems)
 
         if (textStems.isEmpty()) {
             return null
@@ -86,9 +85,7 @@ object CannedResponses {
             }
         }
 
-        if (bestMatch != null) {
-            logger.debug("Найдено совпадение для готового ответа со счетом {}. Текст: '{}'", maxScore, text)
-        }
+
 
         return bestMatch?.answer
     }

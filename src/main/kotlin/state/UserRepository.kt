@@ -34,11 +34,12 @@ class UserRepository(private val storagePath: String = "data/users.txt") {
     /**
      * Добавляет пользователя, если его еще нет, и сохраняет в файл.
      */
+    @Synchronized
     fun addUser(chatId: Long) {
-        if (userIds.add(chatId)) {
+        if (chatId !in userIds) {
             try {
                 File(storagePath).appendText("$chatId\n")
-                logger.info("Добавлен новый пользователь с ID: {}. Всего пользователей: {}", chatId, userIds.size)
+                userIds.add(chatId)
             } catch (e: Exception) {
                 logger.error("Не удалось сохранить нового пользователя в файл $storagePath", e)
             }
@@ -48,6 +49,8 @@ class UserRepository(private val storagePath: String = "data/users.txt") {
     /**
      * Возвращает список всех ID пользователей.
      */
+    fun count() = userIds.size
+
     fun getAllUserIds(): Set<Long> {
         return userIds.toSet()
     }

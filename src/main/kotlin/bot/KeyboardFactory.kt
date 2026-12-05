@@ -7,7 +7,10 @@ import org.example.utils.TextProvider
 
 class KeyboardFactory(
     private val textProvider: TextProvider,
-    private val prices: PriceListProvider
+    private val prices: PriceListProvider,
+    private val hasFlows: Boolean,
+    private val hasImages: Boolean,
+    private val hasAi: Boolean
 ) {
 
     companion object {
@@ -36,6 +39,7 @@ class KeyboardFactory(
         const val DEST_CHOOSE_MATERIAL_CAT = "choose_material_cat"
         const val DEST_CHOOSE_MATERIAL = "choose_material"
 
+        const val SEND_FILE_CALLBACK = "send_file"
         const val INFO_CALLBACK = "info"
         const val INFO_ADDRESSES_CALLBACK = "info_addresses"
         const val INFO_FILE_REQ_CALLBACK = "info_file_req"
@@ -54,79 +58,24 @@ class KeyboardFactory(
     }
 
 
-    fun buildMainMenu(): InlineKeyboardMarkup {
-        return InlineKeyboardMarkup.create(
-            listOf(
-                InlineKeyboardButton.CallbackData(
-                    text = textProvider.get("button.start_chat"),
-                    callbackData = START_CHAT_CALLBACK
-                )
-            ),
-            listOf(
-                InlineKeyboardButton.CallbackData(
-                    text = textProvider.get("button.calculate_order"),
-                    callbackData = CALCULATE_ORDER_CALLBACK
-                )
-            ),
-            listOf(
-                InlineKeyboardButton.CallbackData(
-                    text = textProvider.get("button.generate_idea"),
-                    callbackData = GENERATE_IMAGE_CALLBACK
-                )
-            ),
-            listOf(
-                InlineKeyboardButton.CallbackData(
-                    text = textProvider.get("button.contact_operator"),
-                    callbackData = CONTACT_OPERATOR_CALLBACK
-                ),
-                InlineKeyboardButton.CallbackData(
-                    text = textProvider.get("button.info"),
-                    callbackData = INFO_CALLBACK
-                )
-            ),
-        )
-    }
+    fun buildMainMenu(): InlineKeyboardMarkup = InlineKeyboardMarkup.create(buttons = buildList {
+        add(listOf(InlineKeyboardButton.CallbackData("Рассчитать стоимость", CALCULATE_ORDER_CALLBACK)))
+        if (hasFlows) add(listOf(InlineKeyboardButton.CallbackData("Оставить заявку", "flow:menu")))
+        add(listOf(InlineKeyboardButton.CallbackData("Передать макет", SEND_FILE_CALLBACK),
+            InlineKeyboardButton.CallbackData("Менеджер", CONTACT_OPERATOR_CALLBACK)))
+        if (hasAi) add(listOf(InlineKeyboardButton.CallbackData("Спросить ИИ", START_CHAT_CALLBACK)))
+        if (hasImages) add(listOf(InlineKeyboardButton.CallbackData("Придумать дизайн", GENERATE_IMAGE_CALLBACK)))
+        add(listOf(InlineKeyboardButton.CallbackData("Контакты и макеты", INFO_CALLBACK)))
+    })
 
-    fun buildCalcProductTypeMenu(): InlineKeyboardMarkup {
-        return InlineKeyboardMarkup.create(
-            listOf(
-                InlineKeyboardButton.CallbackData(
-                    text = textProvider.get("button.calc.product_badge"),
-                    callbackData = CALC_PT_BADGE_CALLBACK
-                )
-            ),
-            listOf(
-                InlineKeyboardButton.CallbackData(
-                    text = textProvider.get("button.calc.product_digital_printing"),
-                    callbackData = CALC_PT_DIGITAL_PRINTING_CALLBACK
-                )
-            ),
-            listOf(
-                InlineKeyboardButton.CallbackData(
-                    text = textProvider.get("button.calc.product_cutting"),
-                    callbackData = CALC_PT_CUTTING_CALLBACK
-                )
-            ),
-            listOf(
-                InlineKeyboardButton.CallbackData(
-                    text = textProvider.get("button.calc.product_cutting_and_printing"),
-                    callbackData = CALC_PT_CUTTING_AND_PRINTING_CALLBACK
-                )
-            ),
-            listOf(
-                InlineKeyboardButton.CallbackData(
-                    text = textProvider.get("button.calc.ai_estimation"),
-                    callbackData = CALC_PT_AI_ESTIMATION_CALLBACK
-                )
-            ),
-            listOf(
-                InlineKeyboardButton.CallbackData(
-                    text = textProvider.get("button.back_to_main_menu"),
-                    callbackData = BACK_TO_MAIN_MENU_CALLBACK
-                )
-            )
-        )
-    }
+    fun buildCalcProductTypeMenu(): InlineKeyboardMarkup = InlineKeyboardMarkup.create(buttons = buildList {
+        add(listOf(InlineKeyboardButton.CallbackData("Значки", CALC_PT_BADGE_CALLBACK)))
+        add(listOf(InlineKeyboardButton.CallbackData("Цифровая печать", CALC_PT_DIGITAL_PRINTING_CALLBACK)))
+        add(listOf(InlineKeyboardButton.CallbackData("Резка материалов", CALC_PT_CUTTING_CALLBACK)))
+        add(listOf(InlineKeyboardButton.CallbackData("Резка и печать", CALC_PT_CUTTING_AND_PRINTING_CALLBACK)))
+        if (hasAi) add(listOf(InlineKeyboardButton.CallbackData("Консультация по другой услуге", CALC_PT_AI_ESTIMATION_CALLBACK)))
+        add(listOf(InlineKeyboardButton.CallbackData("Главное меню", BACK_TO_MAIN_MENU_CALLBACK)))
+    })
 
     fun buildCalcBadgeTypeMenu(): InlineKeyboardMarkup? {
         val badgeTypes = prices.products.badges.types?.keys ?: return null
@@ -297,22 +246,11 @@ class KeyboardFactory(
         )
     }
 
-    fun buildAfterCannedResponseMenu(): InlineKeyboardMarkup {
-        return InlineKeyboardMarkup.create(
-            listOf(
-                InlineKeyboardButton.CallbackData(
-                    text = "❓ Уточнить у AI-ассистента",
-                    callbackData = ESCALATE_TO_LLM_CALLBACK
-                )
-            ),
-            listOf(
-                InlineKeyboardButton.CallbackData(
-                    text = textProvider.get("button.back_to_main_menu"),
-                    callbackData = BACK_TO_MAIN_MENU_CALLBACK
-                )
-            )
-        )
-    }
+    fun buildAfterCannedResponseMenu(): InlineKeyboardMarkup = InlineKeyboardMarkup.create(buttons = buildList {
+        if (hasAi) add(listOf(InlineKeyboardButton.CallbackData("Уточнить у ИИ", ESCALATE_TO_LLM_CALLBACK)))
+        add(listOf(InlineKeyboardButton.CallbackData("Написать менеджеру", CONTACT_OPERATOR_CALLBACK)))
+        add(listOf(InlineKeyboardButton.CallbackData("Главное меню", BACK_TO_MAIN_MENU_CALLBACK)))
+    })
 
     fun buildAfterImageGenMenu(): InlineKeyboardMarkup {
         return InlineKeyboardMarkup.create(

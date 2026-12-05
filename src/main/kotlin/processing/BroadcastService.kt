@@ -6,14 +6,15 @@ import com.github.kotlintelegrambot.entities.Message
 import com.github.kotlintelegrambot.network.fold
 import kotlinx.coroutines.*
 import org.example.state.UserRepository
-import org.example.utils.OPERATOR_CHAT_ID
 import org.slf4j.LoggerFactory
 
 class BroadcastService(
     private val userRepository: UserRepository,
-) {
+) : AutoCloseable {
     private val logger = LoggerFactory.getLogger(javaClass)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    override fun close() = scope.cancel()
 
     fun startBroadcast(messageToBroadcast: Message, bot: Bot) {
         val operatorChatId = messageToBroadcast.chat.id
@@ -46,6 +47,8 @@ class BroadcastService(
                         }
                     )
                     delay(50)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
                 } catch (e: Exception) {
                     failed++
                     logger.error("Критическая ошибка при отправке сообщения пользователю {}", userId, e)

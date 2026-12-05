@@ -23,6 +23,7 @@ enum class UserMode {
 
     CALC_AWAITING_AI_ESTIMATION,
 
+    AWAITING_FILE,
     AWAITING_FILE_CAPTION,
 
     AWAITING_NEWS_MESSAGE,
@@ -75,13 +76,14 @@ data class CalculationData(
 
 data class UserSession(
     val userId: Long = 0,
-    val mode: UserMode = UserMode.AWAITING_NAME,
+    val mode: UserMode = UserMode.MAIN_MENU,
     val name: String? = null,
     val conversationHistory: MutableList<Pair<String, String>> = mutableListOf(),
     var currentCalculation: CalculationData? = null,
-    var lastBotMessageId: Long? = null,
+    @Volatile var lastBotMessageId: Long? = null,
     var lastUserTextMessage: String? = null,
-    var creativeOrder: CreativeOrderData? = null
+    var creativeOrder: CreativeOrderData? = null,
+    val quotedTotal: Double? = null
 )
 
 data class CreativeOrderData(

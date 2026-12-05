@@ -1,0 +1,83 @@
+package org.example.desktop
+
+import org.example.analysis.ComplexityAnalyzer
+import org.example.bot.ResponseHandler
+import org.example.bot.TypographyBot
+import org.example.calculation.CalculatorService
+import org.example.calculation.PriceListProvider
+import org.example.processing.BroadcastService
+import org.example.processing.JobQueue
+import org.example.services.ModelRouter
+import org.example.state.SessionManager
+import org.example.state.UserRepository
+import org.example.utils.TextProvider
+import java.time.Instant
+import java.nio.file.Path
+
+class BotRuntime(private val directory: Path, private val apiAddress: String = "https://api.telegram.org/") {
+    private var running: ActiveBot? = null
+    val users = UserRepository(directory.resolve("users.txt").toString())
+    val metrics = Metrics(directory.resolve("metrics.json"))
+
+    @Volatile var startedAt: Instant? = null
+        private set
+    @Volatile var username: String? = null
+        private set
+    @Volatile var lastUpdate: Instant? = null
+        private set
+    @Volatile var issue: String = ""
+        private set
+
+    @Synchronized
+    fun start(settings: AppSettings, catalog: PriceCatalog) {
+        settings.validate()
+        settings.validateTelegram()
+        val account = TypographyBot.checkToken(settings.token, apiAddress)
+        val prices = PriceListProvider(catalog.documents)
+        val models = ModelRouter(settings.fast, settings.smart)
+        val messages = TextProvider("messages_ru.properties")
+        stop()
+
+        val queue = JobQueue(models, metrics)
+        val broadcast = BroadcastService(users)
+        val handler = ResponseHandler(SessionManager(), messages, queue, CalculatorService(prices, messages),
+            prices, ComplexityAnalyzer(), users, broadcast, settings, models, metrics)
+        val telegram = TypographyBot(handler, settings.token, settings.operatorChat,
+            onIssue = { issue = "Сбой получения обновлений Telegram. Проверьте интернет и другие запуски бота." },
+            onUpdate = { lastUpdate = Instant.now(); issue = "" }, apiAddress = apiAddress)
+        val active = ActiveBot(telegram, handler, queue, broadcast)
+        try {
+            telegram.start()
+        } catch (error: Exception) {
+            active.close()
+            throw error
+        }
+        running = active
+        username = account
+        startedAt = Instant.now()
+    }
+
+    @Synchronized
+    fun stop() {
+        running?.close()
+        running = null
+        startedAt = null
+        lastUpdate = null
+        issue = ""
+        metrics.flush()
+    }
+
+    private class ActiveBot(
+        private val telegram: TypographyBot,
+        private val handler: ResponseHandler,
+        private val queue: JobQueue,
+        private val broadcast: BroadcastService
+    ) : AutoCloseable {
+        override fun close() {
+            telegram.stop()
+            queue.close()
+            handler.close()
+            broadcast.close()
+        }
+    }
+}

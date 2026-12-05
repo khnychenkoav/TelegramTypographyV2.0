@@ -1,0 +1,369 @@
+package org.example.desktop
+
+import com.formdev.flatlaf.FlatLightLaf
+import kotlinx.coroutines.runBlocking
+import org.example.bot.TypographyBot
+import org.example.services.HttpModelService
+import java.awt.BorderLayout
+import java.awt.CardLayout
+import java.awt.Color
+import java.awt.Component
+import java.awt.Desktop
+import java.awt.Dimension
+import java.awt.Font
+import java.awt.GridLayout
+import java.awt.Insets
+import java.awt.event.WindowAdapter
+import java.awt.event.WindowEvent
+import java.time.Duration
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.concurrent.ExecutionException
+import javax.swing.*
+import javax.swing.border.EmptyBorder
+
+internal class DesktopWindow(private val files: AppFiles) {
+    init {
+        FlatLightLaf.setup()
+        UIManager.put("defaultFont", Font("Segoe UI", Font.PLAIN, 14))
+        UIManager.put("Component.arc", 10)
+        UIManager.put("Button.arc", 10)
+        UIManager.put("TextComponent.arc", 8)
+        UIManager.put("Button.margin", Insets(7, 13, 7, 13))
+    }
+
+    private val saved = files.readSettings()
+    private val catalogFile = files.directory.resolve("prices.json")
+    private val runtime = BotRuntime(files.directory)
+    private val frame = JFrame("Панель типографии")
+    private val cardLayout = CardLayout()
+    private val pages = JPanel(cardLayout)
+    private val status = label("Бот остановлен", 14f, true)
+    private val feedback = label("Настройки хранятся на этом компьютере.", 13f, color = muted)
+    private val sections = ButtonGroup()
+    private var busy = false
+    private var applying = false
+    private var firstTick = 0
+
+    private val token = JPasswordField(saved.token, 31)
+    private val operator = field(saved.operatorChat.takeUnless { it == 0L }?.toString().orEmpty())
+    private val shop = field(saved.shop)
+    private val greeting = area(saved.greeting)
+    private val contacts = area(saved.information, 4)
+    private val requirements = area(saved.fileRequirements, 4)
+    private val instructions = area(saved.instructions, 4)
+    private val originalFaqs = JCheckBox("Включить встроенные ответы типографии «Азарин»", saved.originalFaqs)
+    private val prices = PriceEditor(PriceCatalog.load(catalogFile))
+    private val faqs = FaqEditor(saved.faqs)
+    private val flows = FlowEditor(saved.flows)
+    private val fast = ModelEditor("Быстрая модель", saved.fast, ::testModel)
+    private val smart = ModelEditor("Экспертная модель", saved.smart, ::testModel)
+    private val live = label("Подключите Telegram, чтобы начать.", 15f)
+    private val users = label("0", 25f, true)
+    private val values = Metric.entries.associateWith { label("0", 17f, true) }
+    private val queue = label("0", 17f, true)
+    private val average = label("—", 17f, true)
+    private val saveButton = action("Сохранить") { save() }
+    private val startButton = action("Запустить бота", true) { start() }
+    private val stopButton = action("Остановить") {
+        background("Останавливаю бота…", "Бот остановлен.") { runtime.stop() }
+    }
+    private val timer = Timer(1000) { refreshStatus() }
+
+    fun show() {
+        frame.defaultCloseOperation = WindowConstants.DO_NOTHING_ON_CLOSE
+        frame.addWindowListener(object : WindowAdapter() {
+            override fun windowClosing(event: WindowEvent?) {
+                if (busy) {
+                    status("Дождитесь завершения операции.")
+                    return
+                }
+                if (runtime.startedAt != null && JOptionPane.showConfirmDialog(frame,
+                        "Закрытие панели остановит бота. Закрыть приложение?", "Выход",
+                        JOptionPane.OK_CANCEL_OPTION) != JOptionPane.OK_OPTION) return
+                timer.stop()
+                background("Закрываю панель…", "") {
+                    runtime.stop()
+                }.whenDone {
+                    frame.dispose()
+                    System.exit(0)
+                }
+            }
+        })
+        frame.contentPane = JPanel(BorderLayout()).apply {
+            background = paper
+            add(navigation(), BorderLayout.WEST)
+            add(JPanel(BorderLayout()).apply {
+                background = paper
+                add(top(), BorderLayout.NORTH)
+                add(pages.apply { isOpaque = false }, BorderLayout.CENTER)
+                add(bottom(), BorderLayout.SOUTH)
+            }, BorderLayout.CENTER)
+        }
+        frame.minimumSize = Dimension(1000, 670)
+        frame.setSize(1220, 805)
+        frame.setLocationRelativeTo(null)
+        frame.isVisible = true
+        refreshStatus()
+        if (runtime.metrics.lastIssue.isNotEmpty()) status(runtime.metrics.lastIssue)
+        timer.start()
+    }
+
+    private fun navigation(): JPanel {
+        val dark = Color(0x102c32)
+        val neutral = Color(0xc0d7d2)
+        val brand = label("ТИПОГРАФИЯ", 13f, true, neutral)
+        val heading = label("Панель", 29f, true, Color.WHITE)
+        val nav = column().apply {
+            isOpaque = true
+            background = dark
+            border = EmptyBorder(31, 17, 15, 17)
+            preferredSize = Dimension(200, 470)
+            add(brand)
+            add(heading)
+            space(34)
+        }
+        val entries = listOf(
+            Page("Обзор", "Работа бота", "Состояние Telegram и показатели с первого запуска на этом компьютере.", overview()),
+            Page("Telegram", "Подключение Telegram", "Проверьте токен, затем укажите чат, куда должны приходить заявки.", telegram()),
+            Page("Модели", "Модели ИИ", "Короткие вопросы идут быстрой модели, сложные — экспертной. У каждой свой провайдер.", pageBody(split(fast.panel, smart.panel))),
+            Page("Прайс", "Прайс-лист", "Дважды нажмите значение, чтобы изменить цену. Новые расчёты используют прайс после применения.", prices),
+            Page("Автоответы", "Автоответы", "Бот использует первый подходящий ответ сверху. Если совпадения нет, вопрос идёт дальше.", pageBody(card(originalFaqs), faqs)),
+            Page("Сценарии", "Сценарии заявок", "Соберите вопросы по услуге. Клиент проверит ответы, а заявка уйдёт менеджеру.", flows),
+            Page("Оформление", "Оформление бота", "Эти тексты видят клиенты в меню и в разделе «Контакты и макеты».", profile())
+        )
+        entries.forEach { entry ->
+            val toggle = JToggleButton(entry.tab).apply {
+                horizontalAlignment = SwingConstants.LEFT
+                foreground = Color.WHITE
+                background = Color(0x1e4249)
+                isOpaque = true
+                margin = Insets(9, 12, 9, 12)
+                alignmentX = Component.LEFT_ALIGNMENT
+                maximumSize = Dimension(Int.MAX_VALUE, 42)
+                addActionListener { cardLayout.show(pages, entry.tab) }
+            }
+            sections.add(toggle)
+            nav.add(toggle)
+            nav.space(5)
+            pages.add(page(entry), entry.tab)
+            if (entry.tab == if (saved.token.isBlank()) "Telegram" else "Обзор") toggle.doClick(0)
+        }
+        return nav
+    }
+
+    private data class Page(val tab: String, val title: String, val subtitle: String, val body: JComponent)
+
+    private fun page(info: Page) = JPanel(BorderLayout(0, 17)).apply {
+        background = paper
+        border = EmptyBorder(18, 30, 12, 30)
+        add(column().apply {
+            add(label(info.title, 29f, true).apply { alignmentX = Component.LEFT_ALIGNMENT })
+            space(5)
+            add(note(info.subtitle).apply { alignmentX = Component.LEFT_ALIGNMENT })
+        }, BorderLayout.NORTH)
+        add(if (info.body === prices || info.body === flows) info.body else scroll(info.body).apply {
+            viewport.background = paper
+        }, BorderLayout.CENTER)
+    }
+
+    private fun top() = JPanel(BorderLayout()).apply {
+        background = Color.WHITE
+        border = BorderFactory.createCompoundBorder(BorderFactory.createMatteBorder(0, 0, 1, 0, line),
+            EmptyBorder(12, 30, 12, 22))
+        add(status, BorderLayout.WEST)
+        add(row(saveButton, stopButton, startButton), BorderLayout.EAST)
+    }
+
+    private fun bottom() = JPanel(BorderLayout()).apply {
+        background = Color.WHITE
+        border = BorderFactory.createCompoundBorder(BorderFactory.createMatteBorder(1, 0, 0, 0, line),
+            EmptyBorder(8, 30, 8, 18))
+        add(feedback, BorderLayout.CENTER)
+        add(action("Папка данных") {
+            try {
+                Desktop.getDesktop().open(files.directory.toFile())
+            } catch (_: Exception) {
+                status(files.directory.toString())
+            }
+        }, BorderLayout.EAST)
+    }
+
+    private fun overview(): JPanel {
+        val highlights = JPanel(GridLayout(1, 4, 12, 0)).apply {
+            isOpaque = false
+            add(card(label("Пользователи"), Box.createVerticalStrut(8), users))
+            listOf(Metric.MESSAGES, Metric.QUOTES, Metric.ORDERS).forEach {
+                val value = values.getValue(it)
+                value.font = value.font.deriveFont(25f)
+                add(card(label(it.label), Box.createVerticalStrut(8), value))
+            }
+        }
+        val list = JPanel(GridLayout(0, 2, 20, 10)).apply {
+            isOpaque = false
+            fun item(name: String, value: JLabel) = JPanel(BorderLayout(8, 0)).apply {
+                isOpaque = false
+                add(label(name), BorderLayout.CENTER)
+                add(value, BorderLayout.EAST)
+            }
+            listOf(Metric.FAQ, Metric.CLICKS, Metric.OPERATOR, Metric.DELIVERY_ERRORS, Metric.FAST,
+                Metric.SMART, Metric.AI_ERRORS).forEach { add(item(it.label, values.getValue(it))) }
+            add(item("В очереди или обработке", queue))
+            add(item("Средний ответ ИИ", average))
+        }
+        return pageBody(card(live), highlights, card(list))
+    }
+
+    private fun telegram() = pageBody(card(
+        label("Доступ к боту", 19f, true), Box.createVerticalStrut(9),
+        fields("Токен от @BotFather" to token),
+        row(action("Проверить токен") {
+            val value = String(token.password).trim()
+            background("Проверяю токен…", "") {
+                AppSettings(token = value).validateTelegram()
+                TypographyBot.checkToken(value)
+            }.whenDone { account -> status("Токен подтверждён: $account") }
+        }),
+        Box.createVerticalStrut(18),
+        fields("ID чата менеджера" to operator),
+        note("Сначала запустите бота и выполните /chatid в личном чате с ним или в группе заявок. Скопируйте число целиком, включая минус."),
+        Box.createVerticalStrut(8),
+        row(action("Отправить тест в чат менеджера") {
+            val value = String(token.password).trim()
+            val chat = check { chatId() } ?: return@action
+            background("Отправляю тестовое сообщение…", "Тестовое сообщение доставлено.") {
+                AppSettings(token = value).validateTelegram()
+                TypographyBot.checkOperator(value, chat)
+            }
+        })
+    ))
+
+    private fun profile() = pageBody(card(fields("Название типографии" to shop, "Приветствие" to scroll(greeting),
+        "Адреса, график и способы связи" to scroll(contacts), "Требования к макету" to scroll(requirements),
+        "Дополнительные инструкции для моделей ИИ" to scroll(instructions))))
+
+    private fun chatId(): Long {
+        val content = operator.text.trim()
+        return if (content.isEmpty()) 0L else requireNotNull(content.toLongOrNull()) { "В ID чата менеджера должно быть целое число." }
+    }
+
+    private fun settings() = AppSettings(String(token.password).trim(), chatId(), shop.text.trim(),
+        greeting.text.trim(), contacts.text.trim(), requirements.text.trim(), instructions.text.trim(),
+        fast.value(), smart.value(), faqs.value(), flows.value(), originalFaqs.isSelected).also { it.validate() }
+
+    private fun save() {
+        val settings = check { settings() } ?: return
+        val catalog = check { prices.value() } ?: return
+        background("Сохраняю настройки…",
+            if (runtime.startedAt == null) "Настройки сохранены." else "Настройки сохранены. Нажмите «Применить и перезапустить».") {
+            catalog.save(catalogFile)
+            files.writeSettings(settings)
+        }
+    }
+
+    private fun start() {
+        val settings = check { settings().also { it.validateTelegram() } } ?: return
+        val catalog = check { prices.value() } ?: return
+        if (runtime.startedAt != null && JOptionPane.showConfirmDialog(frame,
+                "При применении настроек клиенты начнут незаконченные диалоги заново. Применить настройки?",
+                "Перезапуск бота", JOptionPane.OK_CANCEL_OPTION) != JOptionPane.OK_OPTION) return
+        applying = true
+        background("Подключаюсь к Telegram…", "Настройки применены.") {
+            runtime.start(settings, catalog)
+            catalog.save(catalogFile)
+            files.writeSettings(settings)
+        }
+    }
+
+    private fun testModel(settings: ModelSettings) {
+        background("Проверяю подключение к модели…", "Модель ответила на тестовый запрос.") {
+            settings.validate()
+            require(settings.provider != Provider.OFF) { "Выберите провайдера." }
+            runBlocking { HttpModelService(settings).generateWithHistory("Ответь словом «Готово».", emptyList(), "Проверка связи.") }
+        }
+    }
+
+    private fun refreshStatus() {
+        val started = runtime.startedAt
+        val running = started != null
+        status.text = when {
+            applying && busy -> "Подключение"
+            !running -> "Бот остановлен"
+            runtime.issue.isNotEmpty() -> "Сбой Telegram · ${runtime.username}"
+            else -> "Бот запущен · ${runtime.username}"
+        }
+        status.foreground = if (running && runtime.issue.isEmpty()) accent else ink
+        startButton.text = if (running) "Применить и перезапустить" else "Запустить бота"
+        startButton.isEnabled = !busy
+        stopButton.isEnabled = running && !busy
+        saveButton.isEnabled = !busy
+        users.text = runtime.users.count().toString()
+        values.forEach { (key, value) -> value.text = runtime.metrics[key].toString() }
+        queue.text = runtime.metrics.pending.get().toString()
+        val completed = runtime.metrics[Metric.FAST] + runtime.metrics[Metric.SMART]
+        average.text = if (completed == 0L) "—" else "%.1f с".format(runtime.metrics[Metric.AI_TOTAL_MS] / completed / 1000.0)
+        val time = DateTimeFormatter.ofPattern("dd.MM HH:mm:ss").withZone(ZoneId.systemDefault())
+        live.text = when {
+            !running -> "Заполните подключение Telegram и нажмите «Запустить бота»."
+            runtime.issue.isNotEmpty() -> runtime.issue
+            else -> {
+                val minutes = Duration.between(started, Instant.now()).toMinutes()
+                val update = runtime.lastUpdate?.let { time.format(it) } ?: "ожидается"
+                "В работе ${minutes / 60} ч ${minutes % 60} мин    ·    Последнее обновление: $update"
+            }
+        }
+        if (++firstTick % 15 == 0) runCatching { runtime.metrics.flush() }.onFailure {
+            if (!busy) status("Не удалось записать метрики.")
+        }
+    }
+
+    private fun status(text: String) {
+        feedback.text = text
+        feedback.toolTipText = text
+    }
+
+    private fun <T> check(work: () -> T): T? = try {
+        work()
+    } catch (error: IllegalArgumentException) {
+        warn(frame, error.message.orEmpty())
+        null
+    }
+
+    private fun <T> background(message: String, success: String, work: () -> T): UiResult<T> {
+        val result = UiResult<T>()
+        if (busy) return result
+        busy = true
+        status(message)
+        refreshStatus()
+        object : SwingWorker<T, Unit>() {
+            override fun doInBackground(): T = work()
+            override fun done() {
+                busy = false
+                applying = false
+                refreshStatus()
+                try {
+                    val value = get()
+                    if (success.isNotEmpty()) status(success)
+                    result.callback(value)
+                } catch (failure: ExecutionException) {
+                    val reason = when (val cause = failure.cause) {
+                        is IllegalArgumentException, is IllegalStateException -> cause.message
+                        is java.net.http.HttpTimeoutException -> "Сервис не ответил вовремя. Проверьте адрес и подключение."
+                        is javax.net.ssl.SSLException -> "Ошибка TLS. Проверьте сертификат и адрес сервиса."
+                        is java.net.ConnectException -> "Не удалось подключиться. Проверьте адрес и запущен ли сервер."
+                        else -> "Операция завершилась ошибкой. Проверьте подключение и доступ к папке данных."
+                    }.orEmpty()
+                    status(reason)
+                    warn(frame, reason)
+                }
+            }
+        }.execute()
+        return result
+    }
+
+    private class UiResult<T> {
+        var callback: (T) -> Unit = {}
+        fun whenDone(action: (T) -> Unit) { callback = action }
+    }
+}

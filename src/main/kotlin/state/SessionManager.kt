@@ -13,6 +13,13 @@ class SessionManager {
         sessions[userId] = newSession
     }
 
+    fun updateMessage(chatId: Long, expected: UserSession, messageId: Long) {
+        sessions.computeIfPresent(chatId) { _, current ->
+            if (current === expected) current.lastBotMessageId = messageId
+            current
+        }
+    }
+
     fun resetSession(userId: Long) {
         sessions[userId] = UserSession()
     }

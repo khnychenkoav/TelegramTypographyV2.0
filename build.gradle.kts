@@ -5,22 +5,20 @@ plugins {
 }
 
 group = "com.example"
-version = "1.0-SNAPSHOT"
+version = providers.gradleProperty("releaseVersion").getOrElse("2.1.0")
 
 
 dependencies {
-    implementation(kotlin("reflect"))
+    implementation("com.formdev:flatlaf:3.6.1")
+    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.6.3")
     implementation("io.github.kotlin-telegram-bot.kotlin-telegram-bot:telegram:6.3.0")
-    implementation("io.github.kotlin-telegram-bot.kotlin-telegram-bot:dispatcher:6.3.0")
+    implementation("com.squareup.retrofit2:retrofit:2.9.0")
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("org.slf4j:slf4j-simple:2.0.13")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.8.1")
-    val ktorVersion = "2.3.12"
-    implementation("io.ktor:ktor-client-core:$ktorVersion")
-    implementation("io.ktor:ktor-client-cio:$ktorVersion")
-    implementation("io.ktor:ktor-client-content-negotiation:$ktorVersion")
-    implementation("io.ktor:ktor-serialization-kotlinx-json:$ktorVersion")
-    implementation("chat.giga:langchain4j-gigachat:0.1.10")
-    testImplementation(kotlin("test"))
+    testImplementation(platform("org.junit:junit-bom:5.10.3"))
+    testImplementation(kotlin("test-junit5"))
+    testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 }
 
 tasks.test {
@@ -29,16 +27,10 @@ tasks.test {
 
 kotlin {
     jvmToolchain(21)
+    compilerOptions { freeCompilerArgs.add("-Xjvm-default=all") }
 }
 
 application {
-    mainClass.set("MainKt")
+    mainClass.set("org.example.MainKt")
     applicationDefaultJvmArgs = listOf("-Dfile.encoding=UTF-8")
-}
-
-tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {
-    kotlinOptions {
-        freeCompilerArgs += "-Xjvm-default=all"
-        jvmTarget = "21"
-    }
 }
