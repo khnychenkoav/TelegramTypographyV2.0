@@ -36,6 +36,14 @@ class ConversationJourneyTest {
                 val question = modelHistory.last().jsonObject.getValue("content").jsonPrimitive.content
                 val answer = when (question) {
                     "Анна" -> """{"reply":"Спасибо, Анна.","preferred_name":"Анна"}"""
+                    "Сколько стоят 600 листовок A6 на бумаге 150 г с двух сторон?" -> """
+                        {"reply":"Приведу предварительный расчёт.","pricing":{"lines":[
+                          {"type":"digital_printing","code":"мелованная_200-300г","quantity":600,"sides":2,"width_mm":105,"height_mm":148,
+                           "reference":true,"basis":"Тариф для бумаги 200–300 г/м² взят как ориентир для 150 г/м²."},
+                          {"type":"custom","code":"lamination","quantity":"600"}
+                        ]}}
+                    """.trimIndent()
+                    "У меня нестандартный заказ" -> """{"reply":"Подключу менеджера.","handoff":{"reason":"Заказ сложный"}}"""
                     "Нужно подтвердить оплату" -> """{"reply":"Подключу менеджера.","handoff":{"reason":"Нужно проверить оплату"}}"""
                     "100 штук" -> """
                         {"reply":"Подготовил черновик.","order":{"product":"наклейки","quantity":"100 шт.","details":"50×50 мм, для витрины"}}
@@ -93,9 +101,13 @@ class ConversationJourneyTest {
             })
         }
         fun next(chat: Long): Sent = assertNotNull(sent.poll(6, TimeUnit.SECONDS)).also { assertEquals(chat, it.chat) }
+        fun button(message: Sent, action: String) =
+            assertNotNull(Regex("manager:$action:99:[0-9a-f]{12}").find(message.markup)).value
         fun modelRequest() = assertNotNull(modelCalls.poll(3, TimeUnit.SECONDS))
         try {
-            runtime.start(settings, PriceCatalog.defaults())
+            runtime.start(settings, PriceCatalog.defaults().withCustomItems(listOf(
+                CustomPriceItem("Ламинация", PriceUnit.PIECE, "2,50", id = "lamination")
+            )))
             input(99, client, "/start")
             val welcome = next(99)
             assertEquals("sendPhoto", welcome.method)
@@ -142,7 +154,7 @@ class ConversationJourneyTest {
             assertContains(ticket.text, "Имя: Анна")
             assertContains(ticket.text, "Контакт: +7 900 123-45-67")
             assertContains(next(99).text, "Заявка у менеджера")
-            tap(ticket, manager, "manager:open:99")
+            tap(ticket, manager, button(ticket, "open"))
             assertContains(next(123).text, "Следующие сообщения")
 
             input(99, client, "Можно на пятницу?")
@@ -166,7 +178,10 @@ class ConversationJourneyTest {
             val directTicket = next(123)
             assertContains(directTicket.text, "Клиент попросил подключить менеджера")
             assertContains(next(99).text, "Передал ваш вопрос менеджеру")
-            tap(directTicket, manager, "manager:close:99")
+            tap(ticket, manager, button(ticket, "close"))
+            input(99, client, "Я всё ещё здесь")
+            assertContains(next(123).text, "Я всё ещё здесь")
+            tap(directTicket, manager, button(directTicket, "close"))
             assertContains(next(99).text, "Менеджер завершил диалог")
 
             input(99, client, "Нужно подтвердить оплату")
@@ -174,12 +189,11 @@ class ConversationJourneyTest {
             assertContains(aiTicket.text, "Нужно проверить оплату")
             assertContains(next(99).text, "Передал ваш вопрос менеджеру")
             modelRequest()
-            tap(aiTicket, manager, "manager:close:99")
+            tap(aiTicket, manager, button(aiTicket, "close"))
             assertContains(next(99).text, "Менеджер завершил диалог")
 
-            input(99, client, "На самом деле меня зовут Мария")
-            next(99)
-            modelRequest()
+            input(99, client, "На самом деле меня зовут Мария. Пожалуйста, обращайтесь ко мне так.")
+            assertContains(next(99).text, "Мария")
             assertEquals("Мария", ChatArchive(folder.resolve("chats")).profile(99)?.preferredName)
 
             input(99, client, "/start")
@@ -193,6 +207,29 @@ class ConversationJourneyTest {
             val newDialog = modelRequest()
             assertEquals(2, newDialog.size)
             assertContains(newDialog.first().jsonObject.getValue("content").jsonPrimitive.content, "Имя для обращения: Мария")
+
+            input(99, client, "У меня нестандартный заказ")
+            assertContains(next(99).text, "Помогу посчитать по прайсу")
+            modelRequest()
+            assertTrue(sent.isEmpty())
+
+            input(99, client, "Сколько стоят 600 листовок A6 на бумаге 150 г с двух сторон?")
+            val estimate = next(99)
+            assertContains(estimate.text, "75 листов")
+            assertContains(estimate.text, "Оценка по аналогу")
+            assertContains(estimate.text, "Ламинация")
+            assertContains(estimate.text, "Ориентировочная стоимость: 10875 ₽")
+            val pricePrompt = modelRequest().first().jsonObject.getValue("content").jsonPrimitive.content
+            assertContains(pricePrompt, "custom | lamination | Ламинация | 2,50")
+            assertEquals(1L, runtime.metrics[Metric.QUOTES])
+            val managerButton = assertNotNull(Regex("contact_operator").find(estimate.markup)).value
+            tap(estimate, client, managerButton)
+            assertContains(next(99).text, "передам ваше сообщение")
+            input(99, client, "Уточните, пожалуйста, сроки")
+            val contextualTicket = next(123)
+            assertContains(contextualTicket.text, "600 листовок A6")
+            assertContains(contextualTicket.text, "75 листов")
+            assertContains(next(99).text, "Передал ваше сообщение")
         } finally {
             runtime.stop()
             server.stop(0)
@@ -216,6 +253,17 @@ class ConversationJourneyTest {
         assertNull(orderContact("123"))
         assertNull(likelyName("Test999__"))
         assertEquals("Артём", likelyName("Артём"))
+    }
+
+    @Test
+    fun sizeQuestionRequiresActualDimensions() {
+        val question = FlowQuestion("Какой размер готового изделия в мм?")
+        assertFalse(question.accepts("как ладонь 🙃"))
+        assertFalse(question.accepts("0×10 мм"))
+        assertTrue(question.accepts("105×148 мм"))
+        assertTrue(question.accepts("А6"))
+        assertTrue(question.accepts("Ø50 мм"))
+        assertEquals(PrintDimensions(100.0, 150.0, null), parsePrintDimensions("10 15", defaultMillimetres = false))
     }
 
     private fun person(id: Long, name: String, bot: Boolean = false) = buildJsonObject {

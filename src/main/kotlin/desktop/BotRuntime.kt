@@ -51,7 +51,7 @@ class BotRuntime(private val directory: Path, private val apiAddress: String = "
             runCatching { chats.append(chatId, ChatAuthor.BOT, text) }
         }
         val handler = ResponseHandler(SessionManager(), messages, queue, CalculatorService(prices, messages),
-            prices, ComplexityAnalyzer(), users, broadcast, settings, models, metrics, catalog.customItems, chats,
+            prices, ComplexityAnalyzer(), users, broadcast, settings, models, metrics, catalog, chats,
             SupportInbox(directory.resolve("support-${telegramToken(settings.token)?.substringBefore(':')}-${settings.operatorChat}.json")))
         val telegram = TypographyBot(handler, requireNotNull(telegramToken(settings.token)), settings.operatorChat,
             account.removePrefix("@"), onIssue = { issue = it },

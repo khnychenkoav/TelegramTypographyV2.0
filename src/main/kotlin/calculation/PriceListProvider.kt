@@ -11,5 +11,7 @@ class PriceListProvider(documents: JsonObject) {
     private val json = Json { ignoreUnknownKeys = true }
     val products = json.decodeFromJsonElement<ProductPriceList>(documents.getValue("products"))
     val materials = json.decodeFromJsonElement<MaterialPriceList>(documents.getValue("materials"))
+    val allMaterials = materials.wood + materials.plastic + materials.composite + materials.film +
+        materials.magnetic + materials.foam + materials.adhesive
     val operations = json.decodeFromJsonElement<OperationPriceList>(documents.getValue("operations"))
 }

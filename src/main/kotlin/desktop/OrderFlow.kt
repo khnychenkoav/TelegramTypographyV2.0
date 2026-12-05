@@ -68,8 +68,12 @@ data class FlowQuestion(
     val whenAnswer: String = "",
     val id: String = UUID.randomUUID().toString().take(8)
 ) {
+    internal val expectsDimensions: Boolean
+        get() = type == QuestionType.TEXT && Regex("(?iu)размер(?:ы)?.*(?:в мм|в сложенном виде)").containsMatchIn(prompt)
+
     fun accepts(answer: String): Boolean = when (type) {
-        QuestionType.TEXT -> answer.isNotBlank() && answer.length <= 140
+        QuestionType.TEXT -> answer.isNotBlank() && answer.length <= 140 &&
+            (!expectsDimensions || parsePrintDimensions(answer, defaultMillimetres = true) != null)
         QuestionType.NUMBER -> answer.length <= 24 &&
             answer.replace(',', '.').toBigDecimalOrNull()?.let { it > BigDecimal.ZERO && it <= BigDecimal("1000000000") && it.scale() in 0..6 } == true
         QuestionType.CHOICE -> answer in options

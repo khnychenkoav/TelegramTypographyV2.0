@@ -5,7 +5,7 @@ plugins {
 }
 
 group = "com.example"
-version = providers.gradleProperty("releaseVersion").getOrElse("2.3.1")
+version = providers.gradleProperty("releaseVersion").getOrElse("2.4.0")
 
 
 dependencies {

@@ -72,7 +72,7 @@ class FlowHandler(private val flows: List<OrderFlow>) {
             render(run, show)
         } else {
             val help = when (question?.type) {
-                QuestionType.TEXT -> "Напишите, пожалуйста, ответ до 140 символов."
+                QuestionType.TEXT -> if (question.expectsDimensions) "Укажите размер, например 105×148 мм, А6 или Ø50 мм." else "Напишите, пожалуйста, ответ до 140 символов."
                 QuestionType.NUMBER -> "Для этого шага подойдёт число. Например, 25."
                 QuestionType.CHOICE -> "Для этого вопроса можно выбрать один из вариантов ниже."
                 null -> "Проверьте ответы и нажмите «Отправить заявку»."

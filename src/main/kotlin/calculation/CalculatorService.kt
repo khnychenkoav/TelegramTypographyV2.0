@@ -205,11 +205,7 @@ class CalculatorService(
         }
     }
 
-    private fun findMaterialPricePerSqm(originalKey: String): Double? {
-        val allMaterials = prices.materials.wood + prices.materials.plastic + prices.materials.composite +
-                prices.materials.film + prices.materials.magnetic + prices.materials.foam + prices.materials.adhesive
-        return allMaterials[originalKey]
-    }
+    private fun findMaterialPricePerSqm(originalKey: String): Double? = prices.allMaterials[originalKey]
 
     private fun findCuttingPricePerMeter(material: String, thickness: Double): Double? {
         val cuttingPricesByMaterial = prices.operations.cutting.frezernaya.pricesByMaterial

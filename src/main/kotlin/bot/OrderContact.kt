@@ -18,7 +18,7 @@ private val nameWords = Regex("[\\p{L}][\\p{L}\\u2019' -]{0,62}[\\p{L}]")
 private val nonNames = setOf("admin", "user", "test", "anon", "unknown", "none", "нет", "клиент", "админ", "администратор",
     "да", "ок", "окей", "мем", "хаха", "бумага", "тираж", "аноним", "тест", "пользователь", "никто", "хз", "аватар", "кот", "без имени", "не важно", "неважно")
 private val introductions = Regex(
-    """(?iu)^\s*(?:(?:нет|на самом деле)[, ]+)?(?:меня зовут|мо[её] имя\s*[:—-]?|(?:пожалуйста,?\s*)?(?:зовите|зови|называйте|называй) меня|обращайтесь ко мне как к)\s+(.+?)\s*[.!]*$"""
+    """(?iu)^\s*(?:(?:нет|на самом деле)[, ]+)?(?:меня зовут|мо[её] имя\s*[:—-]?|(?:пожалуйста,?\s*)?(?:зовите|зови|называйте|называй) меня|обращайтесь ко мне как к)\s+([^.!?,\n]+)(.*)$"""
 )
 
 internal fun likelyName(value: String): String? {
@@ -32,6 +32,11 @@ internal fun likelyName(value: String): String? {
 }
 
 internal fun introducedName(text: String): String? = introductions.matchEntire(text)?.groupValues?.get(1)?.let(::likelyName)
+
+internal fun isNameOnlyMessage(text: String): Boolean {
+    val tail = introductions.matchEntire(text)?.groupValues?.get(2)?.trim(' ', '.', ',', '!', '?') ?: return false
+    return tail.isEmpty() || Regex("""(?iu)^(?:пожалуйста,?\s*)?(?:обращайтесь|запомните|подтвердите)(?:\s.*)?$""").matches(tail)
+}
 
 internal fun validatedNameReply(text: String, proposed: String?, askedForName: Boolean): String? {
     val candidate = likelyName(proposed.orEmpty()) ?: return null

@@ -36,8 +36,11 @@ data class CustomPriceItem(
         it.signum() > 0 && it <= BigDecimal("1000000") && (if (unit.isWhole) it.stripTrailingZeros().scale() <= 0 else it.scale() in 0..3)
     }
 
+    fun amount(quantity: BigDecimal): BigDecimal =
+        requireNotNull(decimal(price)).multiply(quantity).setScale(2, RoundingMode.HALF_UP)
+
     fun quote(quantity: BigDecimal): String {
-        val total = requireNotNull(decimal(price)).multiply(quantity).setScale(2, RoundingMode.HALF_UP)
+        val total = amount(quantity)
         val count = if (unit == PriceUnit.ORDER) "" else "${quantity.stripTrailingZeros().toPlainString()} ${unit.label} × $price ₽\n"
         return listOf(name, description, "${count}Предварительная стоимость: ${total.toPlainString().replace('.', ',')} ₽")
             .filter(String::isNotBlank).joinToString("\n\n")
