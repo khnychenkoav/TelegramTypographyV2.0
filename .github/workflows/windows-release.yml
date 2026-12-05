@@ -50,7 +50,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          $version = $env:GITHUB_REF_NAME.Substring(1)
           $assets = @(Get-ChildItem build/release -File | ForEach-Object FullName)
           if ($assets.Count -ne 3) { throw 'Expected an installer, ZIP and checksum file.' }
+          $guide = "docs/AzarinBotGuide-$version.pdf"
+          if (Test-Path -LiteralPath $guide -PathType Leaf) {
+            $hash = (Get-FileHash -LiteralPath $guide -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $(Split-Path -Leaf $guide)" | Add-Content -LiteralPath "build/release/SHA256SUMS-$version.txt" -Encoding ASCII
+            $assets += (Resolve-Path -LiteralPath $guide).Path
+          }
           gh release create $env:GITHUB_REF_NAME @assets --verify-tag --generate-notes --title "TypographyBot $($env:GITHUB_REF_NAME)"
           if ($LASTEXITCODE -ne 0) { throw 'GitHub release could not be published.' }
