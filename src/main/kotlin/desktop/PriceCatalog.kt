@@ -1,6 +1,7 @@
 package org.example.desktop
 
 import kotlinx.serialization.json.*
+import kotlinx.serialization.builtins.ListSerializer
 import org.example.calculation.PriceListProvider
 import org.example.utils.TextProvider
 import kotlin.io.path.exists
@@ -11,6 +12,15 @@ data class PriceRow(val document: String, val path: List<String>, val group: Str
                     val range: String, val unit: String, val value: String)
 
 class PriceCatalog(val documents: JsonObject) {
+    val customItems = documents["custom_items"]?.let { AppFiles.json.decodeFromJsonElement(customSerializer, it) }.orEmpty()
+
+    fun withCustomItems(items: List<CustomPriceItem>): PriceCatalog {
+        require(items.size <= 100 && items.map { it.id }.distinct().size == items.size) { "Проверьте список дополнительных позиций." }
+        items.forEach(CustomPriceItem::validate)
+        return PriceCatalog(JsonObject(documents +
+            ("custom_items" to AppFiles.json.encodeToJsonElement(customSerializer, items))))
+    }
+
     fun edit(rows: List<PriceRow>): PriceCatalog {
         val updated = rows.fold(documents as JsonElement) { catalog, row ->
             val number = row.value.trim().replace(',', '.').toDoubleOrNull()
@@ -37,7 +47,7 @@ class PriceCatalog(val documents: JsonObject) {
 
     fun rows(): List<PriceRow> = buildList {
         val texts = TextProvider("messages_ru.properties")
-        documents.forEach { (document, root) ->
+        documents.filterKeys { it in setOf("products", "materials", "operations") }.forEach { (document, root) ->
             fun visit(value: JsonElement, path: List<String>, range: String = "") {
                 when (value) {
                     is JsonObject -> value.forEach { (key, child) ->
@@ -67,7 +77,7 @@ class PriceCatalog(val documents: JsonObject) {
                             document == "materials" || "prices" in path -> "₽/м²"
                             else -> "₽"
                         }
-                        add(PriceRow(document, path, group, name, range, unit, value.content))
+                        add(PriceRow(document, path, group, name, range, unit, value.jsonPrimitive.double.toString()))
                     }
                 }
             }
@@ -78,6 +88,7 @@ class PriceCatalog(val documents: JsonObject) {
     fun save(file: Path) = AppFiles.write(file, AppFiles.json.encodeToString(JsonObject.serializer(), documents))
 
     companion object {
+        private val customSerializer = ListSerializer(CustomPriceItem.serializer())
         private val structural = setOf("badges", "digital_printing", "types", "paper_type", "general_rules",
             "cutting", "printing", "prices_by_material", "prices", "surcharges", "price_per_item", "price", "price_per_meter")
         private val names = mapOf(

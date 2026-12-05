@@ -10,6 +10,7 @@ import org.slf4j.LoggerFactory
 
 class BroadcastService(
     private val userRepository: UserRepository,
+    private val onDelivered: (Long, String) -> Unit,
 ) : AutoCloseable {
     private val logger = LoggerFactory.getLogger(javaClass)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -40,7 +41,11 @@ class BroadcastService(
                         fromChatId = ChatId.fromId(messageToBroadcast.chat.id),
                         messageId = messageToBroadcast.messageId
                     ).fold(
-                        { successful++ },
+                        {
+                            successful++
+                            val text = messageToBroadcast.text ?: messageToBroadcast.caption ?: "Вложение из рассылки"
+                            onDelivered(userId, "Рассылка\n\n$text")
+                        },
                         {
                             failed++
                             logger.warn("Не удалось доставить сообщение пользователю {}: {}", userId, it.errorBody)

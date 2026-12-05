@@ -3,6 +3,7 @@ package org.example.desktop
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
 import java.net.URI
 import java.nio.file.Files
 import java.nio.file.Path
@@ -66,46 +67,88 @@ data class AppSettings(
     val operatorChat: Long = 0,
     val shop: String = "Азарин",
     val greeting: String = "Помогу рассчитать стоимость, принять макет или передать вопрос менеджеру.",
-    val information: String = "",
-    val fileRequirements: String = "",
-    val instructions: String = "",
+    val information: String = AzarinDefaults.contacts,
+    val fileRequirements: String = AzarinDefaults.files,
+    val instructions: String = AzarinDefaults.assistant,
     val fast: ModelSettings = ModelSettings(),
     val smart: ModelSettings = ModelSettings(),
-    val faqs: List<Faq> = emptyList(),
-    val flows: List<OrderFlow> = emptyList(),
-    val originalFaqs: Boolean = true
+    val faqs: List<Faq> = AzarinDefaults.faqs,
+    val flows: List<OrderFlow> = AzarinDefaults.flows(),
+    val originalFaqs: Boolean = false,
+    val image: ModelSettings = ModelSettings(),
+    val starterPackVersion: Int = 1
 ) {
     fun validate() {
         require(shop.isNotBlank() && shop.length <= 100) { "Введите название типографии (до 100 символов)." }
         require(greeting.length <= 1500 && information.length <= 3500 && fileRequirements.length <= 3500) {
             "Сократите приветствие до 1500, контакты и требования до 3500 символов."
         }
-        listOf("Быстрая" to fast, "Экспертная" to smart).forEach { (name, model) ->
+        listOf("Быстрая" to fast, "Экспертная" to smart, "Генерация изображений" to image).forEach { (name, model) ->
             try {
                 model.validate()
             } catch (error: IllegalArgumentException) {
                 throw IllegalArgumentException("$name модель. ${error.message}")
             }
         }
+        require(image.provider in imageProviders) { "Выберите провайдера изображений." }
         faqs.forEach {
             require(it.triggers.isNotEmpty() && it.triggers.all(String::isNotBlank) && it.answer.length in 1..3500) {
                 "Для каждого автоответа нужны фразы и ответ до 3500 символов."
             }
         }
-        require(flows.size <= 12) { "Можно добавить до 12 сценариев." }
+        require(flows.size <= 30) { "Можно добавить до 30 сценариев." }
         require(flows.map { it.id }.distinct().size == flows.size) { "Сценарии должны иметь разные идентификаторы." }
         flows.forEach(OrderFlow::validate)
     }
 
     fun validateTelegram() {
-        require(token.matches(Regex("[0-9]+:[A-Za-z0-9_-]+"))) { "Введите токен Telegram от @BotFather." }
+        require(!telegramToken(token).isNullOrEmpty()) { "Вставьте токен от @BotFather целиком в формате цифры:ключ." }
     }
+}
+
+val imageProviders = arrayOf(Provider.OFF, Provider.GIGA, Provider.OPENAI, Provider.COMPATIBLE)
+
+fun telegramToken(text: String): String? {
+    val clean = text.filterNot { Character.getType(it) == Character.FORMAT.toInt() }
+    return Regex("(?<![A-Za-z0-9_-])(?:bot)?([0-9]+:[A-Za-z0-9_-]+)(?![A-Za-z0-9_-])")
+        .findAll(clean).map { it.groupValues[1] }.distinct().singleOrNull()
 }
 
 class AppFiles(val directory: Path) {
     private val config = directory.resolve("settings.json")
 
-    fun readSettings() = if (config.exists()) json.decodeFromString<AppSettings>(config.readText()) else AppSettings()
+    init {
+        if (directory == defaultDirectory()) {
+            val old = directory.resolveSibling("TypographyBot")
+            Files.createDirectories(directory)
+            listOf("settings.json", "prices.json", "metrics.json", "users.txt").forEach { name ->
+                val source = old.resolve(name)
+                val target = directory.resolve(name)
+                if (Files.isRegularFile(source) && !target.exists()) Files.copy(source, target)
+            }
+        }
+    }
+
+    fun readSettings(): AppSettings {
+        if (!config.exists()) return AppSettings()
+        val document = json.parseToJsonElement(config.readText()).jsonObject
+        val saved = json.decodeFromString<AppSettings>(document.toString())
+        if ("starterPackVersion" in document) return saved
+        val existingTriggers = saved.faqs.flatMap(Faq::triggers).map { it.trim().lowercase() }.toSet()
+        val existingNames = saved.flows.map { it.name.trim().lowercase() }.toSet()
+        val priorImage = listOf(saved.smart, saved.fast).firstOrNull { it.provider == Provider.GIGA }
+        return saved.copy(
+            information = saved.information.ifBlank { AzarinDefaults.contacts },
+            fileRequirements = saved.fileRequirements.ifBlank { AzarinDefaults.files },
+            instructions = saved.instructions.ifBlank { AzarinDefaults.assistant },
+            faqs = saved.faqs + AzarinDefaults.faqs.filter { preset ->
+                preset.triggers.none { it.lowercase() in existingTriggers }
+            }.filterNot { it in saved.faqs },
+            flows = (saved.flows + AzarinDefaults.flows().filter { it.name.lowercase() !in existingNames }).take(30),
+            originalFaqs = false,
+            image = priorImage ?: saved.image
+        )
+    }
 
     fun writeSettings(settings: AppSettings) = write(config, json.encodeToString(settings))
 
@@ -113,7 +156,7 @@ class AppFiles(val directory: Path) {
         val json = Json { prettyPrint = true; ignoreUnknownKeys = true; encodeDefaults = true }
 
         fun defaultDirectory(): Path = Path.of(
-            System.getenv("LOCALAPPDATA") ?: System.getProperty("user.home"), "TypographyBot"
+            System.getenv("LOCALAPPDATA") ?: System.getProperty("user.home"), "TypographyBotData"
         )
 
         fun write(path: Path, text: String) {

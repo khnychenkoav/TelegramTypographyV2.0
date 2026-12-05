@@ -14,6 +14,29 @@ import kotlin.test.*
 
 class ModelRoutingTest {
     @Test
+    fun aDedicatedImageProviderReceivesTheImageRequest() {
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val payload = LinkedBlockingQueue<String>()
+        server.createContext("/v1/images/generations") { exchange ->
+            payload.add(exchange.requestBody.bufferedReader().use { it.readText() })
+            val response = """{"data":[{"b64_json":"aW1hZ2U="}]}""".toByteArray()
+            exchange.sendResponseHeaders(200, response.size.toLong())
+            exchange.responseBody.use { it.write(response) }
+        }
+        server.start()
+        try {
+            val image = ModelSettings(Provider.COMPATIBLE, "http://127.0.0.1:${server.address.port}/v1", "image-test")
+            val router = ModelRouter(ModelSettings(), ModelSettings(), image)
+            val data = runBlocking { router.imageService?.generateImage("Цветок") }
+            assertContentEquals("image".toByteArray(), data)
+            assertContains(assertNotNull(payload.poll()), "\"model\":\"image-test\"")
+            assertNull(router.select(ModelRole.SMART))
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
     fun eachQueuedRequestKeepsItsOwnRole() {
         val requests = LinkedBlockingQueue<Pair<String, String?>>()
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)

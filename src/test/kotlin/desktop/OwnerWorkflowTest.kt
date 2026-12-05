@@ -9,6 +9,38 @@ import kotlin.test.*
 
 class OwnerWorkflowTest {
     @Test
+    fun presetLibraryAndLegacySettingsCanBeOpened() {
+        val folder = Files.createTempDirectory("typography-preset-test")
+        val files = AppFiles(folder)
+        files.readSettings().validate()
+        val path = folder.resolve("settings.json")
+        AppFiles.write(path, """{"shop":"Азарин","information":"Мой адрес","flows":[],"faqs":[]}""")
+        val upgraded = files.readSettings()
+        assertTrue(upgraded.faqs.size >= 25)
+        assertTrue(upgraded.flows.size >= 15)
+        assertEquals("Мой адрес", upgraded.information)
+        upgraded.validate()
+        files.writeSettings(upgraded.copy(faqs = emptyList()))
+        assertTrue(files.readSettings().faqs.isEmpty())
+        assertEquals("12345:ABC_d", telegramToken("Use this token: bot12345:ABC_d\u200b"))
+        assertNull(telegramToken("123:a and 456:b"))
+    }
+
+    @Test
+    fun customPricePersistsWithoutAffectingBuiltInRates() {
+        val original = PriceCatalog.defaults()
+        val item = CustomPriceItem("Баннер", PriceUnit.SQUARE_METER, "702,50")
+        val updated = original.withCustomItems(listOf(item))
+        val path = Files.createTempDirectory("typography-custom-price").resolve("prices.json")
+        updated.save(path)
+        val restored = PriceCatalog.load(path)
+        assertEquals(listOf(item), restored.customItems)
+        assertEquals(original.rows(), restored.rows())
+        assertContains(item.quote(assertNotNull(item.quantity("2,1"))), "1475,25 ₽")
+        assertNull(item.copy(unit = PriceUnit.PIECE).quantity("2,1"))
+    }
+
+    @Test
     fun savedPriceChangesTheStandardQuote() {
         val path = Files.createTempDirectory("typography-price-test").resolve("prices.json")
         val original = PriceCatalog.defaults()

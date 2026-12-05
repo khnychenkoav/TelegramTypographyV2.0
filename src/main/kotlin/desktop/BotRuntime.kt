@@ -18,6 +18,7 @@ class BotRuntime(private val directory: Path, private val apiAddress: String = "
     private var running: ActiveBot? = null
     val users = UserRepository(directory.resolve("users.txt").toString())
     val metrics = Metrics(directory.resolve("metrics.json"))
+    val chats = ChatArchive(directory.resolve("chats"))
 
     @Volatile var startedAt: Instant? = null
         private set
@@ -34,16 +35,18 @@ class BotRuntime(private val directory: Path, private val apiAddress: String = "
         settings.validateTelegram()
         val account = TypographyBot.checkToken(settings.token, apiAddress)
         val prices = PriceListProvider(catalog.documents)
-        val models = ModelRouter(settings.fast, settings.smart)
+        val models = ModelRouter(settings.fast, settings.smart, settings.image)
         val messages = TextProvider("messages_ru.properties")
         stop()
 
         val queue = JobQueue(models, metrics)
-        val broadcast = BroadcastService(users)
+        val broadcast = BroadcastService(users) { chatId, text ->
+            runCatching { chats.append(chatId, ChatAuthor.BOT, text) }
+        }
         val handler = ResponseHandler(SessionManager(), messages, queue, CalculatorService(prices, messages),
-            prices, ComplexityAnalyzer(), users, broadcast, settings, models, metrics)
-        val telegram = TypographyBot(handler, settings.token, settings.operatorChat,
-            onIssue = { issue = "Сбой получения обновлений Telegram. Проверьте интернет и другие запуски бота." },
+            prices, ComplexityAnalyzer(), users, broadcast, settings, models, metrics, catalog.customItems, chats)
+        val telegram = TypographyBot(handler, requireNotNull(telegramToken(settings.token)), settings.operatorChat,
+            account.removePrefix("@"), onIssue = { issue = "Сбой получения обновлений Telegram. Проверьте интернет и другие запуски бота." },
             onUpdate = { lastUpdate = Instant.now(); issue = "" }, apiAddress = apiAddress)
         val active = ActiveBot(telegram, handler, queue, broadcast)
         try {

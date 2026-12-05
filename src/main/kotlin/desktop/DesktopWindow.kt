@@ -58,11 +58,19 @@ internal class DesktopWindow(private val files: AppFiles) {
     private val requirements = area(saved.fileRequirements, 4)
     private val instructions = area(saved.instructions, 4)
     private val originalFaqs = JCheckBox("Включить встроенные ответы типографии «Азарин»", saved.originalFaqs)
-    private val prices = PriceEditor(PriceCatalog.load(catalogFile))
+    private val initialCatalog = PriceCatalog.load(catalogFile)
+    private val prices = PriceEditor(initialCatalog)
+    private val customPrices = CustomPriceEditor(initialCatalog.customItems)
+    private val chats = ChatsPanel(runtime.chats)
+    private val priceTabs = JTabbedPane().apply {
+        addTab("Готовые расчёты", prices)
+        addTab("Свои позиции", customPrices)
+    }
     private val faqs = FaqEditor(saved.faqs)
     private val flows = FlowEditor(saved.flows)
-    private val fast = ModelEditor("Быстрая модель", saved.fast, ::testModel)
-    private val smart = ModelEditor("Экспертная модель", saved.smart, ::testModel)
+    private val fast = ModelEditor("Быстрая модель", saved.fast, test = ::testModel)
+    private val smart = ModelEditor("Экспертная модель", saved.smart, test = ::testModel)
+    private val images = ModelEditor("Генератор изображений", saved.image, imageProviders, "Проверить генерацию", ::testImage)
     private val live = label("Подключите Telegram, чтобы начать.", 15f)
     private val users = label("0", 25f, true)
     private val values = Metric.entries.associateWith { label("0", 17f, true) }
@@ -142,7 +150,10 @@ internal class DesktopWindow(private val files: AppFiles) {
             Page("Обзор", "Работа бота", "Состояние Telegram и показатели с первого запуска на этом компьютере.", overview()),
             Page("Telegram", "Подключение Telegram", "Проверьте токен, затем укажите чат, куда должны приходить заявки.", telegram()),
             Page("Модели", "Модели ИИ", "Короткие вопросы идут быстрой модели, сложные — экспертной. У каждой свой провайдер.", pageBody(split(fast.panel, smart.panel))),
-            Page("Прайс", "Прайс-лист", "Дважды нажмите значение, чтобы изменить цену. Новые расчёты используют прайс после применения.", prices),
+            Page("Изображения", "Генерация изображений", "Подключите отдельную модель для кнопки «Придумать дизайн» в Telegram.",
+                pageBody(images.panel, card(note("OpenAI и совместимый сервер должны поддерживать /images/generations с ответом b64_json. Для GigaChat выберите модель с генерацией изображений.")))),
+            Page("Прайс", "Прайс-лист", "Изменяйте ставки калькулятора или добавляйте новые позиции со своей единицей расчёта.", priceTabs),
+            Page("Диалоги", "Переписка с клиентами", "Здесь сохраняются новые сообщения, ответы бота и менеджера. История хранится на этом ПК.", chats),
             Page("Автоответы", "Автоответы", "Бот использует первый подходящий ответ сверху. Если совпадения нет, вопрос идёт дальше.", pageBody(card(originalFaqs), faqs)),
             Page("Сценарии", "Сценарии заявок", "Соберите вопросы по услуге. Клиент проверит ответы, а заявка уйдёт менеджеру.", flows),
             Page("Оформление", "Оформление бота", "Эти тексты видят клиенты в меню и в разделе «Контакты и макеты».", profile())
@@ -177,7 +188,7 @@ internal class DesktopWindow(private val files: AppFiles) {
             space(5)
             add(note(info.subtitle).apply { alignmentX = Component.LEFT_ALIGNMENT })
         }, BorderLayout.NORTH)
-        add(if (info.body === prices || info.body === flows) info.body else scroll(info.body).apply {
+        add(if (info.body === priceTabs || info.body === flows || info.body === chats) info.body else scroll(info.body).apply {
             viewport.background = paper
         }, BorderLayout.CENTER)
     }
@@ -241,7 +252,14 @@ internal class DesktopWindow(private val files: AppFiles) {
         }),
         Box.createVerticalStrut(18),
         fields("ID чата менеджера" to operator),
-        note("Сначала запустите бота и выполните /chatid в личном чате с ним или в группе заявок. Скопируйте число целиком, включая минус."),
+        note("1. Проверьте токен и нажмите «Запустить бота». Пока оставьте ID пустым.\n\n" +
+            "2. Для личной приёмной откройте бота по имени из проверки и отправьте /chatid. " +
+            "Для общей приёмной создайте группу, добавьте именно этого бота и отправьте /chatid@ИмяВашегоБота. " +
+            "После @ укажите username бота без пробелов. Боту нужны права отправлять сообщения.\n\n" +
+            "3. Из ответа «ID этого чата» скопируйте только целое число, включая минус. " +
+            "Например, -1001234567890 для группы. Вставьте его выше, отправьте тест и нажмите «Применить и перезапустить».\n\n" +
+            "Если бот молчит, проверьте, что панель показывает «Бот запущен», команда адресована вашему боту, " +
+            "а другой экземпляр с этим токеном остановлен."),
         Box.createVerticalStrut(8),
         row(action("Отправить тест в чат менеджера") {
             val value = String(token.password).trim()
@@ -262,13 +280,13 @@ internal class DesktopWindow(private val files: AppFiles) {
         return if (content.isEmpty()) 0L else requireNotNull(content.toLongOrNull()) { "В ID чата менеджера должно быть целое число." }
     }
 
-    private fun settings() = AppSettings(String(token.password).trim(), chatId(), shop.text.trim(),
+    private fun settings() = AppSettings(telegramToken(String(token.password)) ?: String(token.password).trim(), chatId(), shop.text.trim(),
         greeting.text.trim(), contacts.text.trim(), requirements.text.trim(), instructions.text.trim(),
-        fast.value(), smart.value(), faqs.value(), flows.value(), originalFaqs.isSelected).also { it.validate() }
+        fast.value(), smart.value(), faqs.value(), flows.value(), originalFaqs.isSelected, images.value()).also { it.validate() }
 
     private fun save() {
         val settings = check { settings() } ?: return
-        val catalog = check { prices.value() } ?: return
+        val catalog = check { prices.value().withCustomItems(customPrices.value()) } ?: return
         background("Сохраняю настройки…",
             if (runtime.startedAt == null) "Настройки сохранены." else "Настройки сохранены. Нажмите «Применить и перезапустить».") {
             catalog.save(catalogFile)
@@ -278,7 +296,7 @@ internal class DesktopWindow(private val files: AppFiles) {
 
     private fun start() {
         val settings = check { settings().also { it.validateTelegram() } } ?: return
-        val catalog = check { prices.value() } ?: return
+        val catalog = check { prices.value().withCustomItems(customPrices.value()) } ?: return
         if (runtime.startedAt != null && JOptionPane.showConfirmDialog(frame,
                 "При применении настроек клиенты начнут незаконченные диалоги заново. Применить настройки?",
                 "Перезапуск бота", JOptionPane.OK_CANCEL_OPTION) != JOptionPane.OK_OPTION) return
@@ -298,7 +316,24 @@ internal class DesktopWindow(private val files: AppFiles) {
         }
     }
 
+    private fun testImage(settings: ModelSettings) {
+        background("Проверяю генерацию. Платный провайдер может списать стоимость изображения…", "") {
+            settings.validate()
+            require(settings.provider != Provider.OFF) { "Выберите провайдера изображений." }
+            val image = runBlocking { HttpModelService(settings).generateImage("Минималистичный синий цветок на белом фоне.") }
+                ?: error("Провайдер не вернул изображение. Проверьте возможности модели.")
+            requireNotNull(javax.imageio.ImageIO.read(image.inputStream())) { "Получен неподдерживаемый формат изображения." }
+        }.whenDone { bitmap ->
+            status("Модель сгенерировала тестовое изображение.")
+            val scale = minOf(1.0, 360.0 / maxOf(bitmap.width, bitmap.height))
+            val preview = bitmap.getScaledInstance((bitmap.width * scale).toInt().coerceAtLeast(1),
+                (bitmap.height * scale).toInt().coerceAtLeast(1), java.awt.Image.SCALE_SMOOTH)
+            JOptionPane.showMessageDialog(frame, JLabel(ImageIcon(preview)), "Проверка генерации", JOptionPane.PLAIN_MESSAGE)
+        }
+    }
+
     private fun refreshStatus() {
+        chats.refresh()
         val started = runtime.startedAt
         val running = started != null
         status.text = when {

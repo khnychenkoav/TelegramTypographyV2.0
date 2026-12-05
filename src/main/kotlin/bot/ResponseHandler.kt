@@ -31,6 +31,12 @@ import org.example.state.UserMode
 import org.example.state.UserRepository
 import org.example.state.UserSession
 import org.example.desktop.AppSettings
+import org.example.desktop.ChatArchive
+import org.example.desktop.ChatAuthor
+import org.example.desktop.ChatClient
+import org.example.desktop.CustomPriceItem
+import org.example.desktop.telegramToken
+import com.github.kotlintelegrambot.entities.Message
 import org.example.desktop.Metric
 import org.example.desktop.Metrics
 import org.example.services.ModelRole
@@ -53,15 +59,18 @@ class ResponseHandler(
     private val settings: AppSettings,
     private val models: ModelRouter,
     private val metrics: Metrics,
+    customItems: List<CustomPriceItem>,
+    private val archive: ChatArchive,
 ) : AutoCloseable {
     private val operatorChat = settings.operatorChat
-    private val botId = settings.token.substringBefore(':').toLongOrNull()
+    private val botId = telegramToken(settings.token)?.substringBefore(':')?.toLongOrNull()
     private val flows = FlowHandler(settings.flows)
+    private val customPrices = CustomPriceHandler(customItems)
     override fun close() = scope.cancel()
 
     private val logger = LoggerFactory.getLogger(javaClass)
     private val keyboardFactory = KeyboardFactory(textProvider, priceListProvider, settings.flows.isNotEmpty(), models.imageService != null,
-        models.select(ModelRole.SMART) != null)
+        models.select(ModelRole.SMART) != null, customItems.isNotEmpty())
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private companion object {
@@ -120,7 +129,10 @@ class ResponseHandler(
             )
         }
 
-        finalMessageId?.let { sessionManager.updateMessage(chatId, session, it) }
+        finalMessageId?.let {
+            sessionManager.updateMessage(chatId, session, it)
+            archiveMessage(chatId, ChatAuthor.BOT, text)
+        }
     }
 
     private fun escapeMarkdownV1(text: String): String {
@@ -136,6 +148,8 @@ class ResponseHandler(
         val user = env.message.from ?: return
         if (chatId != operatorChat) userRepository.addUser(chatId)
         flows.clear(chatId)
+        customPrices.clear(chatId)
+        archiveClient(env.message)
         sessionManager.updateSession(chatId, UserSession(userId = user.id, name = user.firstName, mode = UserMode.MAIN_MENU))
         showMainMenu(env.bot, chatId, editPrevious = false)
     }
@@ -198,7 +212,8 @@ class ResponseHandler(
                         val delivered = bot.sendMessage(
                             ChatId.fromId(userId), "Ответ менеджера:\n\n$operatorText".take(4096)
                         ).fold({ true }, { false })
-                        if (!delivered) metrics.add(Metric.DELIVERY_ERRORS)
+                        if (delivered) archiveMessage(userId, ChatAuthor.OPERATOR, operatorText)
+                        else metrics.add(Metric.DELIVERY_ERRORS)
                         bot.sendMessage(
                             chatId = ChatId.fromId(chatId),
                             text = if (delivered) "Ответ доставлен." else "Telegram не доставил ответ.",
@@ -219,6 +234,7 @@ class ResponseHandler(
         }
 
         if (env.message.chat.type != "private") return
+        archiveClient(message)
         if (env.message.text != null) {
             onTextMessage(env.toTextHandlerEnvironment())
         } else {
@@ -230,6 +246,9 @@ class ResponseHandler(
         val chatId = env.message.chat.id
         val text = env.message.text.orEmpty()
         if (flows.text(chatId, text) { body, buttons -> showFlow(env.bot, chatId, body, buttons) }) return
+        if (customPrices.text(chatId, text, { body, buttons -> showFlow(env.bot, chatId, body, buttons) }) {
+            metrics.add(Metric.QUOTES)
+        }) return
         val session = sessionManager.getSession(chatId)
         sessionManager.updateSession(chatId, session.copy(lastUserTextMessage = text))
 
@@ -304,14 +323,21 @@ class ResponseHandler(
             return
         }
         env.bot.answerCallbackQuery(env.callbackQuery.id)
-        if (callbackData == "flow:menu" || callbackData.startsWith("flow:open:")) {
+        if (callbackData == "flow:menu" || callbackData.startsWith("flow:open:") || callbackData.startsWith("price:list:")) {
             sessionManager.updateSession(chatId, current.copy(mode = UserMode.MAIN_MENU, currentCalculation = null,
                 quotedTotal = null, conversationHistory = mutableListOf(), creativeOrder = null))
         }
-        if (flows.callback(chatId, callbackData, { body, buttons -> showFlow(env.bot, chatId, body, buttons) }) { body ->
-            deliver(env.bot, chatId, body).also { delivered -> if (delivered) metrics.add(Metric.ORDERS) }
-        }) return
+        val show: (String, InlineKeyboardMarkup) -> Unit = { body, buttons -> showFlow(env.bot, chatId, body, buttons) }
+        val sendOrder: (String) -> Boolean = { body ->
+            deliver(env.bot, chatId, body).also { if (it) metrics.add(Metric.ORDERS) }
+        }
+        if (flows.callback(chatId, callbackData, show, sendOrder)) {
+            customPrices.clear(chatId)
+            return
+        }
         flows.clear(chatId)
+        if (customPrices.callback(chatId, callbackData, show, sendOrder)) return
+        customPrices.clear(chatId)
 
         when {
             callbackData == KeyboardFactory.START_CHAT_CALLBACK -> startLlmChat(env.bot, chatId)
@@ -454,6 +480,7 @@ class ResponseHandler(
         ).fold({ true }, { false })
         if (sent && deliver(env.bot, chatId, "Получен макет от клиента. Ответьте на это сообщение.")) {
             flows.clear(chatId)
+            customPrices.clear(chatId)
             sessionManager.updateSession(chatId, session.copy(mode = UserMode.AWAITING_FILE_CAPTION))
             sendOrEditMessage(env.bot, chatId, "Макет передан менеджеру. Можете добавить комментарий.",
                 keyboardFactory.buildBackToMainMenuKeyboard(), editPrevious = false)
@@ -461,6 +488,24 @@ class ResponseHandler(
             if (!sent) metrics.add(Metric.DELIVERY_ERRORS)
             sendOrEditMessage(env.bot, chatId, "Не удалось передать макет. Попробуйте позже.",
                 keyboardFactory.buildBackToMainMenuKeyboard(), editPrevious = false)
+        }
+    }
+
+    private fun archiveClient(message: Message) {
+        if (message.chat.type != "private") return
+        val user = message.from ?: return
+        val name = listOfNotNull(user.firstName, user.lastName).joinToString(" ")
+        val content = message.text ?: listOfNotNull(
+            message.document?.let { "Файл: ${it.fileName ?: "документ"}" }
+                ?: if (message.photo.isNullOrEmpty()) "Вложение Telegram" else "Фото",
+            message.caption
+        ).joinToString("\n")
+        archiveMessage(message.chat.id, ChatAuthor.CLIENT, content, ChatClient(message.chat.id, name, user.username.orEmpty()))
+    }
+
+    private fun archiveMessage(chatId: Long, author: ChatAuthor, body: String, client: ChatClient? = null) {
+        runCatching { archive.append(chatId, author, body, client) }.onFailure {
+            logger.warn("Не удалось сохранить сообщение в локальную историю.")
         }
     }
 
@@ -905,7 +950,10 @@ class ResponseHandler(
             )
         }
 
-        finalMessageId?.let { sessionManager.updateMessage(chatId, session, it) }
+        finalMessageId?.let {
+            sessionManager.updateMessage(chatId, session, it)
+            archiveMessage(chatId, ChatAuthor.BOT, text)
+        }
     }
 
     private fun handleSubmitOrder(bot: Bot, chatId: Long) {
@@ -983,6 +1031,7 @@ class ResponseHandler(
                 ).first?.body()?.result
 
                 if (sentMessage != null) {
+                    archiveMessage(chatId, ChatAuthor.BOT, "Сгенерировано изображение для заявки.")
                     val photoFileId = sentMessage.photo?.last()?.fileId
                     val session = sessionManager.getSession(chatId)
                     session.creativeOrder?.let {

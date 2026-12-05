@@ -15,6 +15,7 @@ import java.security.KeyStore
 import java.security.cert.CertificateFactory
 import java.time.Duration
 import java.util.UUID
+import java.util.Base64
 import javax.net.ssl.SSLContext
 import javax.net.ssl.TrustManagerFactory
 import javax.net.ssl.X509TrustManager
@@ -51,8 +52,8 @@ class HttpModelService(private val settings: ModelSettings) : LlmService {
     }
 
     override suspend fun generateImage(prompt: String): ByteArray? {
-        if (!giga) return null
         return runInterruptible(Dispatchers.IO) {
+            if (!giga) return@runInterruptible generateCompatibleImage(prompt)
             val content = complete(listOf("user" to "Нарисуй: $prompt"), image = true)
             val id = Regex("<img[^>]+src=\"([A-Za-z0-9_-]+)\"").find(content)?.groupValues?.get(1)
                 ?: return@runInterruptible null
@@ -61,6 +62,17 @@ class HttpModelService(private val settings: ModelSettings) : LlmService {
             checkStatus(response.statusCode())
             response.body()
         }
+    }
+
+    private fun generateCompatibleImage(prompt: String): ByteArray {
+        val payload = buildJsonObject { put("model", settings.model); put("prompt", prompt); put("n", 1) }
+        val call = request("$base/images/generations", settings.key, 180).header("Content-Type", "application/json")
+            .POST(HttpRequest.BodyPublishers.ofString(payload.toString())).build()
+        val image = sendJson(call)["data"]?.jsonArray?.firstOrNull()?.jsonObject?.get("b64_json")?.jsonPrimitive?.contentOrNull
+        require(image != null && image.length <= 18_000_000) {
+            "Сервис изображений должен вернуть изображение в поле b64_json."
+        }
+        return Base64.getDecoder().decode(image)
     }
 
     private fun complete(messages: List<Pair<String, String>>, image: Boolean = false): String {

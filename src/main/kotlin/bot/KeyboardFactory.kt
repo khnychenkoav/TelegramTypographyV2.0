@@ -10,7 +10,8 @@ class KeyboardFactory(
     private val prices: PriceListProvider,
     private val hasFlows: Boolean,
     private val hasImages: Boolean,
-    private val hasAi: Boolean
+    private val hasAi: Boolean,
+    private val hasCustomPrices: Boolean = false
 ) {
 
     companion object {
@@ -73,6 +74,7 @@ class KeyboardFactory(
         add(listOf(InlineKeyboardButton.CallbackData("Цифровая печать", CALC_PT_DIGITAL_PRINTING_CALLBACK)))
         add(listOf(InlineKeyboardButton.CallbackData("Резка материалов", CALC_PT_CUTTING_CALLBACK)))
         add(listOf(InlineKeyboardButton.CallbackData("Резка и печать", CALC_PT_CUTTING_AND_PRINTING_CALLBACK)))
+        if (hasCustomPrices) add(listOf(InlineKeyboardButton.CallbackData("Прайс типографии", "price:list:0")))
         if (hasAi) add(listOf(InlineKeyboardButton.CallbackData("Консультация по другой услуге", CALC_PT_AI_ESTIMATION_CALLBACK)))
         add(listOf(InlineKeyboardButton.CallbackData("Главное меню", BACK_TO_MAIN_MENU_CALLBACK)))
     })

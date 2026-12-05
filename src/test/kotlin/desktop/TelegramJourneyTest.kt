@@ -37,7 +37,8 @@ class TelegramJourneyTest {
         val chat = """{"id":99,"type":"private","first_name":"Клиент"}"""
         val customer = """{"id":99,"is_bot":false,"first_name":"Клиент"}"""
         val flow = OrderFlow("Наклейки", listOf(FlowQuestion("Какой тираж?", QuestionType.NUMBER)))
-        val settings = AppSettings(token = "12345:mock", operatorChat = 123, flows = listOf(flow), originalFaqs = false)
+        val settings = AppSettings(token = "bot12345:mock", operatorChat = 123, flows = listOf(flow), originalFaqs = false)
+        val price = CustomPriceItem("Печать на холсте", PriceUnit.SQUARE_METER, "1200,00")
         fun textUpdate(id: Int, text: String, entities: String = "[]") =
             """{"update_id":$id,"message":{"message_id":$id,"date":1700000000,"chat":$chat,"from":$customer,"text":"$text","entities":$entities}}"""
         fun buttonUpdate(id: Int, data: String) =
@@ -45,7 +46,7 @@ class TelegramJourneyTest {
         fun nextText() = assertNotNull(sent.poll(5, TimeUnit.SECONDS)).getValue("text")
 
         try {
-            runtime.start(settings, PriceCatalog.defaults())
+            runtime.start(settings, PriceCatalog.defaults().withCustomItems(listOf(price)))
             assertEquals("@typography_test_bot", runtime.username)
             updates.add(textUpdate(101, "/start", """[{"type":"bot_command","offset":0,"length":6}]"""))
             assertContains(nextText(), "Азарин")
@@ -62,6 +63,25 @@ class TelegramJourneyTest {
             assertContains(order.getValue("text"), "100")
             assertContains(nextText(), "Заявка отправлена")
             assertEquals(1L, runtime.metrics[Metric.ORDERS])
+
+            updates.add(buttonUpdate(106, "price:list:0"))
+            assertContains(nextText(), "Выберите позицию")
+            updates.add(buttonUpdate(107, "price:item:${price.id}:0"))
+            assertContains(nextText(), "Какая площадь")
+            updates.add(textUpdate(108, "1,5"))
+            assertContains(nextText(), "1800,00 ₽")
+            updates.add(buttonUpdate(109, "price:order:${price.id}"))
+            assertContains(nextText(), "Новая заявка по прайсу")
+            assertContains(nextText(), "Заявка отправлена")
+
+            val group = """{"id":-1001234567890,"type":"supergroup","title":"Приёмная"}"""
+            updates.add(textUpdate(110, "/chatid@typography_test_bot").replace(chat, group))
+            assertContains(nextText(), "-1001234567890")
+
+            assertEquals(99L, runtime.chats.clients().single().chatId)
+            val history = runtime.chats.read(99, 300).first
+            assertTrue(history.any { it.author == ChatAuthor.CLIENT && it.text == "1,5" })
+            assertTrue(history.any { it.author == ChatAuthor.BOT && it.text.contains("1800,00 ₽") })
         } finally {
             runtime.stop()
             server.stop(0)

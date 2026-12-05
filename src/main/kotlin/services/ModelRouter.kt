@@ -5,14 +5,10 @@ import org.example.desktop.Provider
 
 enum class ModelRole { FAST, SMART }
 
-class ModelRouter(fast: ModelSettings, smart: ModelSettings) {
+class ModelRouter(fast: ModelSettings, smart: ModelSettings, image: ModelSettings = ModelSettings()) {
     private val fastService = fast.takeUnless { it.provider == Provider.OFF }?.let(::HttpModelService)
     private val smartService = smart.takeUnless { it.provider == Provider.OFF }?.let(::HttpModelService)
-    val imageService = when (Provider.GIGA) {
-        smart.provider -> smartService
-        fast.provider -> fastService
-        else -> null
-    }
+    val imageService = image.takeUnless { it.provider == Provider.OFF }?.let(::HttpModelService)
 
     fun select(role: ModelRole): Pair<ModelRole, LlmService>? = when (role) {
         ModelRole.FAST -> fastService?.let { ModelRole.FAST to it } ?: smartService?.let { ModelRole.SMART to it }

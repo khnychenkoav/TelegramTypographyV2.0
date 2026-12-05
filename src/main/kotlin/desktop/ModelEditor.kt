@@ -3,9 +3,10 @@ package org.example.desktop
 import javax.swing.*
 
 internal class ModelEditor(
-    title: String, initial: ModelSettings, test: (ModelSettings) -> Unit
+    title: String, initial: ModelSettings, providers: Array<Provider> = Provider.entries.toTypedArray(),
+    testLabel: String = "Проверить модель", test: (ModelSettings) -> Unit
 ) {
-    private val provider = JComboBox(Provider.entries.toTypedArray()).apply { selectedItem = initial.provider }
+    private val provider = JComboBox(providers).apply { selectedItem = initial.provider }
     private val url = field(initial.url)
     private val model = field(initial.model)
     private val key = JPasswordField(initial.key, 24)
@@ -19,7 +20,7 @@ internal class ModelEditor(
         giga, row(action("Выбрать сертификат") {
             val chooser = JFileChooser()
             if (chooser.showOpenDialog(provider) == JFileChooser.APPROVE_OPTION) certificate.text = chooser.selectedFile.path
-        }).apply { name = "certificateButton" }, row(action("Проверить модель") { test(value()) }).apply {
+        }).apply { name = "certificateButton" }, row(action(testLabel) { test(value()) }).apply {
             name = "testButton"
         })
 

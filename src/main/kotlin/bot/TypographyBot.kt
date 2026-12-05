@@ -9,9 +9,17 @@ import com.github.kotlintelegrambot.dispatcher.telegramError
 import com.github.kotlintelegrambot.dispatcher.message
 import com.github.kotlintelegrambot.entities.Chat
 import com.github.kotlintelegrambot.entities.ChatId
+import com.github.kotlintelegrambot.entities.Message
 import com.github.kotlintelegrambot.extensions.filters.Filter
 import com.github.kotlintelegrambot.logging.LogLevel
 import com.github.kotlintelegrambot.network.fold
+import kotlinx.serialization.json.*
+import org.example.desktop.telegramToken
+import java.net.URI
+import java.net.http.HttpClient
+import java.net.http.HttpRequest
+import java.net.http.HttpResponse
+import java.time.Duration
 
 private const val TELEGRAM_API = "https://api.telegram.org/"
 
@@ -19,11 +27,17 @@ class TypographyBot(
     private val handler: ResponseHandler,
     botToken: String,
     private val operatorChat: Long,
+    private val username: String,
     onIssue: () -> Unit,
     onUpdate: () -> Unit,
     apiAddress: String = TELEGRAM_API
 ) {
     private fun Chat.accepted() = type == "private" || id == operatorChat
+
+    private fun Message.addressedHere(): Boolean {
+        val target = text.orEmpty().takeWhile { !it.isWhitespace() }.substringAfter('@', "")
+        return target.isEmpty() || target.equals(username, ignoreCase = true)
+    }
 
     private val client = bot {
         apiUrl = apiAddress
@@ -31,10 +45,10 @@ class TypographyBot(
         logLevel = LogLevel.None
         dispatch {
             telegramError { onIssue() }
-            command("start") { if (message.chat.type == "private") { onUpdate(); handler.onStartCommand(this) } }
-            command("chatid") { onUpdate(); handler.onChatIdCommand(this) }
-            command("news_message") { if (message.chat.accepted()) handler.onNewsMessageCommand(this) }
-            command("cancel") { if (message.chat.accepted()) handler.onCancelCommand(this) }
+            command("start") { if (message.chat.type == "private" && message.addressedHere()) { onUpdate(); handler.onStartCommand(this) } }
+            command("chatid") { if (message.addressedHere()) { onUpdate(); handler.onChatIdCommand(this) } }
+            command("news_message") { if (message.chat.accepted() && message.addressedHere()) handler.onNewsMessageCommand(this) }
+            command("cancel") { if (message.chat.accepted() && message.addressedHere()) handler.onCancelCommand(this) }
             callbackQuery {
                 if (callbackQuery.message?.chat?.type == "private") {
                     onUpdate()
@@ -60,14 +74,35 @@ class TypographyBot(
             logLevel = LogLevel.None
         }
 
-        fun checkToken(token: String, apiAddress: String = TELEGRAM_API): String = probe(token, apiAddress).getMe().fold(
-            { it.username?.let { name -> "@$name" } ?: it.firstName },
-            { error("Telegram не подтвердил токен. Проверьте токен и подключение к интернету.") }
-        )
+        fun checkToken(token: String, apiAddress: String = TELEGRAM_API): String {
+            val value = requireNotNull(telegramToken(token)) { "Вставьте токен от @BotFather целиком." }
+            val client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(8)).build()
+            val request = HttpRequest.newBuilder(URI.create("${apiAddress.trimEnd('/')}/bot$value/getMe"))
+                .timeout(Duration.ofSeconds(12)).GET().build()
+            val response = try {
+                client.send(request, HttpResponse.BodyHandlers.ofString())
+            } catch (_: java.net.http.HttpTimeoutException) {
+                error("Telegram не ответил вовремя. Проверьте интернет или прокси и повторите тест.")
+            } catch (_: javax.net.ssl.SSLException) {
+                error("Не удалось установить защищённое соединение с Telegram. Проверьте системное время, сертификаты и прокси.")
+            } catch (_: java.io.IOException) {
+                error("Нет соединения с api.telegram.org. Проверьте интернет и настройки прокси.")
+            }
+            val body = runCatching { Json.parseToJsonElement(response.body()).jsonObject }.getOrNull()
+            val apiError = body?.get("error_code")?.jsonPrimitive?.intOrNull
+            when {
+                apiError == 401 || apiError == 404 -> error("Telegram отклонил токен (HTTP $apiError). Сверьте его с токеном этого бота в @BotFather.")
+                apiError == 429 || response.statusCode() == 429 -> error("Telegram ограничил число проверок. Повторите немного позже.")
+                response.statusCode() !in 200..299 || body == null -> error("Сервер Telegram ответил HTTP ${response.statusCode()}. Проверьте сетевое подключение и прокси.")
+            }
+            val identity = body["result"] as? JsonObject ?: error("Telegram не прислал данные бота.")
+            return identity["username"]?.jsonPrimitive?.contentOrNull?.let { "@$it" }
+                ?: identity["first_name"]?.jsonPrimitive?.contentOrNull ?: "Бот Telegram"
+        }
 
         fun checkOperator(token: String, chat: Long) {
             require(chat != 0L) { "Введите ID чата менеджера." }
-            probe(token).sendMessage(ChatId.fromId(chat), "Проверка связи с панелью типографии. Бот может отправлять заявки.")
+            probe(requireNotNull(telegramToken(token))).sendMessage(ChatId.fromId(chat), "Проверка связи с панелью типографии. Бот может отправлять заявки.")
                 .fold({}, { error("Сообщение не доставлено. Проверьте ID и доступ бота к чату.") })
         }
     }
