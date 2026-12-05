@@ -17,18 +17,26 @@ internal class SupportInbox(private val file: Path) {
     }
     private val selected = mutableMapOf<Long, Long>()
 
+    @Synchronized
     fun isOpen(chatId: Long) = chatId in active
+    @Synchronized
     fun selectedBy(managerId: Long) = selected[managerId]
+    @Synchronized
     fun select(managerId: Long, chatId: Long) { selected[managerId] = chatId }
+    @Synchronized
     fun clearSelection(managerId: Long) { selected.remove(managerId) }
 
+    @Synchronized
     fun open(chatId: Long) {
         if (active.add(chatId)) save()
     }
 
-    fun close(chatId: Long) {
-        if (active.remove(chatId)) save()
+    @Synchronized
+    fun close(chatId: Long): Boolean {
+        val closed = active.remove(chatId)
+        if (closed) save()
         selected.values.removeAll { it == chatId }
+        return closed
     }
 
     private fun save() {

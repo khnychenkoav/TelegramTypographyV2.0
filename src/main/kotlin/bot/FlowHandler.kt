@@ -19,7 +19,7 @@ class FlowHandler(private val flows: List<OrderFlow>) {
 
     fun callback(
         chat: Long, data: String, show: (String, InlineKeyboardMarkup) -> Unit,
-        deliver: (String) -> Boolean
+        beginOrder: (String) -> Unit
     ): Boolean {
         if (!data.startsWith("flow:")) return false
         if (data == "flow:menu") {
@@ -50,12 +50,7 @@ class FlowHandler(private val flows: List<OrderFlow>) {
                 render(run, show)
             }
             data == "flow:send" && question == null -> {
-                if (deliver("Новая заявка · ${run.flow.name}\n\n${run.summary()}")) {
-                    clear(chat)
-                    show("Заявка отправлена. Менеджер ответит в этом чате.", keyboard(listOf(mainMenu())))
-                } else {
-                    render(run, show, "Заявка пока не отправлена. Попробуйте ещё раз.")
-                }
+                beginOrder("Новая заявка · ${run.flow.name}\n\n${run.summary()}")
             }
             question?.type == QuestionType.CHOICE && data.startsWith("flow:pick:${question.id}:") -> {
                 val choice = data.substringAfterLast(':').toIntOrNull()?.let(question.options::getOrNull)

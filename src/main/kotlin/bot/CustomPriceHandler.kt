@@ -14,7 +14,7 @@ class CustomPriceHandler(private val items: List<CustomPriceItem>) {
         picks.remove(chat)
     }
 
-    fun callback(chat: Long, data: String, show: (String, InlineKeyboardMarkup) -> Unit, deliver: (String) -> Boolean): Boolean {
+    fun callback(chat: Long, data: String, show: (String, InlineKeyboardMarkup) -> Unit, beginOrder: (String) -> Unit): Boolean {
         if (!data.startsWith("price:")) return false
         val args = data.split(':')
         when (args.getOrNull(1)) {
@@ -32,10 +32,7 @@ class CustomPriceHandler(private val items: List<CustomPriceItem>) {
             "order" -> {
                 val selected = picks[chat]?.takeIf { it.item.id == args.getOrNull(2) } ?: return true
                 val quantity = selected.quantity ?: return true
-                if (deliver("Новая заявка по прайсу\n\n${selected.item.quote(quantity)}")) {
-                    clear(chat)
-                    show("Заявка отправлена. Менеджер подтвердит цену и сроки.", buttons(listOf(main())))
-                } else render(selected, show, "Заявка пока не доставлена. Попробуйте ещё раз.")
+                beginOrder("Новая заявка по прайсу\n\n${selected.item.quote(quantity)}")
             }
         }
         return true

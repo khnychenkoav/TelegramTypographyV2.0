@@ -80,7 +80,7 @@ internal class ChatsPanel(private val archive: ChatArchive) : JPanel(BorderLayou
         val selected = list.selectedValue?.chatId
         val value = query.text.trim().removePrefix("@")
         val filtered = loaded.filter {
-            it.name.contains(value, true) || it.username.contains(value, true) || it.chatId.toString().contains(value)
+            it.name.contains(value, true) || it.preferredName?.contains(value, true) == true || it.username.contains(value, true) || it.chatId.toString().contains(value)
         }
         updatingList = true
         list.setListData(filtered.toTypedArray())

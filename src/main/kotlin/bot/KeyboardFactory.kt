@@ -19,7 +19,9 @@ class KeyboardFactory(
         const val AI_CONFIRM_PREFIX = "ai:send:"
         const val SUPPORT_CLOSE = "support:leave"
         const val MANAGER_OPEN_PREFIX = "manager:open:"
-        const val MANAGER_CLOSE = "manager:leave"
+        const val MANAGER_CLOSE_PREFIX = "manager:close:"
+        const val MANAGER_DESELECT = "manager:leave"
+        const val ORDER_USE_USERNAME = "order:use-telegram"
         const val CALCULATE_ORDER_CALLBACK = "calculate_order"
         const val CONTACT_OPERATOR_CALLBACK = "contact_operator"
 
@@ -84,12 +86,19 @@ class KeyboardFactory(
     )
 
     fun managerTicket(chatId: Long): InlineKeyboardMarkup = InlineKeyboardMarkup.create(
-        listOf(InlineKeyboardButton.CallbackData("Открыть диалог", "$MANAGER_OPEN_PREFIX$chatId"))
+        listOf(InlineKeyboardButton.CallbackData("Открыть диалог", "$MANAGER_OPEN_PREFIX$chatId"),
+            InlineKeyboardButton.CallbackData("Завершить", "$MANAGER_CLOSE_PREFIX$chatId"))
     )
 
-    fun managerSelection(): InlineKeyboardMarkup = InlineKeyboardMarkup.create(
-        listOf(InlineKeyboardButton.CallbackData("Выйти из диалога", MANAGER_CLOSE))
+    fun managerSelection(client: Long): InlineKeyboardMarkup = InlineKeyboardMarkup.create(
+        listOf(InlineKeyboardButton.CallbackData("Завершить диалог с клиентом", "$MANAGER_CLOSE_PREFIX$client")),
+        listOf(InlineKeyboardButton.CallbackData("Снять выбор клиента", MANAGER_DESELECT))
     )
+
+    fun orderContact(username: String?): InlineKeyboardMarkup = InlineKeyboardMarkup.create(buttons = buildList {
+        if (username != null) add(listOf(InlineKeyboardButton.CallbackData("Мой Telegram $username", ORDER_USE_USERNAME)))
+        add(listOf(InlineKeyboardButton.CallbackData("Отменить заявку", BACK_TO_MAIN_MENU_CALLBACK)))
+    })
 
     fun buildCalcProductTypeMenu(): InlineKeyboardMarkup = InlineKeyboardMarkup.create(buttons = buildList {
         add(listOf(InlineKeyboardButton.CallbackData("Значки", CALC_PT_BADGE_CALLBACK)))

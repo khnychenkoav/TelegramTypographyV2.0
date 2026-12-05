@@ -4,6 +4,8 @@ import com.sun.net.httpserver.HttpServer
 import kotlinx.serialization.json.*
 import org.example.bot.AiReply
 import org.example.bot.SupportInbox
+import org.example.bot.orderContact
+import org.example.bot.likelyName
 import java.net.InetSocketAddress
 import java.net.URLDecoder
 import java.nio.file.Files
@@ -32,9 +34,14 @@ class ConversationJourneyTest {
                 val modelHistory = Json.parseToJsonElement(raw).jsonObject.getValue("messages").jsonArray
                 modelCalls.add(modelHistory)
                 val question = modelHistory.last().jsonObject.getValue("content").jsonPrimitive.content
-                val answer = if (question == "100 штук") """
-                    {"reply":"Подготовил черновик.","order":{"product":"наклейки","quantity":"100 шт.","details":"50×50 мм, для витрины"}}
-                """.trimIndent() else "**Спасибо за вопрос.**\n\n- Какой у вас тираж?"
+                val answer = when (question) {
+                    "Анна" -> """{"reply":"Спасибо, Анна.","preferred_name":"Анна"}"""
+                    "Нужно подтвердить оплату" -> """{"reply":"Подключу менеджера.","handoff":{"reason":"Нужно проверить оплату"}}"""
+                    "100 штук" -> """
+                        {"reply":"Подготовил черновик.","order":{"product":"наклейки","quantity":"100 шт.","details":"50×50 мм, для витрины"}}
+                    """.trimIndent()
+                    else -> "**Спасибо за вопрос.**\n\n- Какой у вас тираж?"
+                }
                 buildJsonObject { putJsonArray("choices") { add(buildJsonObject {
                     putJsonObject("message") { put("content", answer) }
                 }) } }
@@ -64,7 +71,7 @@ class ConversationJourneyTest {
         val runtime = BotRuntime(folder, "$base/")
         val settings = AppSettings(token = "12345:mock", operatorChat = 123,
             fast = ModelSettings(Provider.COMPATIBLE, "$base/v1", "mock"), originalFaqs = false)
-        val client = person(99, "Клиент")
+        val client = person(99, "xy_123")
         val manager = person(123, "Менеджер")
 
         fun input(chat: Long, sender: JsonObject, text: String) {
@@ -99,6 +106,7 @@ class ConversationJourneyTest {
             val answer = next(99)
             assertEquals("sendMessage", answer.method)
             assertContains(answer.text, "Спасибо за вопрос.")
+            assertContains(answer.text, "Как к вам можно обращаться?")
             assertFalse(answer.text.contains('*'))
             assertContains(answer.markup, "back_to_main_menu")
             assertFalse(answer.markup.contains("calculate_order"))
@@ -106,19 +114,33 @@ class ConversationJourneyTest {
             assertContains(instructions, "уважительно")
             assertContains(instructions, "без Markdown")
 
+            input(99, client, "Анна")
+            assertContains(next(99).text, "Спасибо, Анна.")
+            val nameContext = modelRequest().first().jsonObject.getValue("content").jsonPrimitive.content
+            assertContains(nameContext, "Клиента уже спросили")
+
             input(99, client, "100 штук")
             val proposal = next(99)
             assertContains(proposal.text, "Тираж: 100 шт.")
             val history = modelRequest().map { it.jsonObject.getValue("content").jsonPrimitive.content }
+            assertContains(history.first(), "Имя для обращения: Анна")
             assertTrue(unusual in history)
             assertTrue(history.any { it.contains("Какой у вас тираж?") })
             assertEquals(0L, runtime.metrics[Metric.ORDERS])
             assertTrue(sent.isEmpty())
             val approval = Regex("ai:send:[A-Za-z0-9_-]+").find(proposal.markup)?.value
             tap(proposal, client, assertNotNull(approval))
+            assertContains(next(99).text, "Оставьте контакт")
+            input(99, client, "потом оставлю")
+            assertContains(next(99).text, "Пришлите, пожалуйста, контакт")
+            assertEquals(0L, runtime.metrics[Metric.ORDERS])
+            assertTrue(sent.isEmpty())
+            input(99, client, "+7 900 123-45-67")
 
             val ticket = next(123)
             assertContains(ticket.text, "Новая заявка из консультации")
+            assertContains(ticket.text, "Имя: Анна")
+            assertContains(ticket.text, "Контакт: +7 900 123-45-67")
             assertContains(next(99).text, "Заявка у менеджера")
             tap(ticket, manager, "manager:open:99")
             assertContains(next(123).text, "Следующие сообщения")
@@ -130,8 +152,35 @@ class ConversationJourneyTest {
             input(99, client, "Тогда пришлю готовый макет.")
             assertContains(next(123).text, "Тогда пришлю готовый макет.")
             input(123, manager, "Жду файл, спасибо!")
-            assertContains(next(99).text, "Жду файл, спасибо!")
+            val managerReply = next(99)
+            assertContains(managerReply.text, "Жду файл, спасибо!")
             assertTrue(SupportInbox(folder.resolve("support-12345-123.json")).isOpen(99))
+
+            tap(managerReply, client, "support:leave")
+            val closed = next(123)
+            assertContains(closed.text, "Клиент завершил диалог")
+            assertContains(closed.text, "Анна · ID 99")
+            assertContains(next(99).text, "Диалог завершён")
+
+            input(99, client, "позовите менеджера")
+            val directTicket = next(123)
+            assertContains(directTicket.text, "Клиент попросил подключить менеджера")
+            assertContains(next(99).text, "Передал ваш вопрос менеджеру")
+            tap(directTicket, manager, "manager:close:99")
+            assertContains(next(99).text, "Менеджер завершил диалог")
+
+            input(99, client, "Нужно подтвердить оплату")
+            val aiTicket = next(123)
+            assertContains(aiTicket.text, "Нужно проверить оплату")
+            assertContains(next(99).text, "Передал ваш вопрос менеджеру")
+            modelRequest()
+            tap(aiTicket, manager, "manager:close:99")
+            assertContains(next(99).text, "Менеджер завершил диалог")
+
+            input(99, client, "На самом деле меня зовут Мария")
+            next(99)
+            modelRequest()
+            assertEquals("Мария", ChatArchive(folder.resolve("chats")).profile(99)?.preferredName)
 
             input(99, client, "/start")
             val fresh = next(99)
@@ -143,6 +192,7 @@ class ConversationJourneyTest {
             assertContains(next(99).text, "Какой у вас тираж?")
             val newDialog = modelRequest()
             assertEquals(2, newDialog.size)
+            assertContains(newDialog.first().jsonObject.getValue("content").jsonPrimitive.content, "Имя для обращения: Мария")
         } finally {
             runtime.stop()
             server.stop(0)
@@ -156,6 +206,16 @@ class ConversationJourneyTest {
         val missing = AiReply.read("""{"reply":"Уточните тираж.","order":{"product":"листовки"}}""")
         assertNull(missing.order)
         assertEquals("Уточните тираж.", missing.text)
+    }
+
+    @Test
+    fun contactAndProfileValidation() {
+        assertEquals("hello@example.com", orderContact("hello@example.com"))
+        assertEquals("https://t.me/print_test", orderContact("https://t.me/print_test"))
+        assertNull(orderContact("потом"))
+        assertNull(orderContact("123"))
+        assertNull(likelyName("Test999__"))
+        assertEquals("Артём", likelyName("Артём"))
     }
 
     private fun person(id: Long, name: String, bot: Boolean = false) = buildJsonObject {

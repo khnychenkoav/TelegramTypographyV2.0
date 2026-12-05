@@ -18,8 +18,8 @@ enum class ChatAuthor(val label: String) {
 }
 
 @Serializable
-data class ChatClient(val chatId: Long, val name: String, val username: String = "") {
-    override fun toString() = listOf(name.ifBlank { "Клиент $chatId" }, username.takeIf(String::isNotBlank)?.let { "@$it" })
+data class ChatClient(val chatId: Long, val name: String, val username: String = "", val preferredName: String? = null) {
+    override fun toString() = listOf(preferredName ?: name.ifBlank { "Клиент $chatId" }, username.takeIf(String::isNotBlank)?.let { "@$it" })
         .filterNotNull().joinToString(" · ")
 }
 
@@ -35,13 +35,34 @@ class ChatArchive(private val directory: Path) {
     fun append(chatId: Long, author: ChatAuthor, text: String, client: ChatClient? = null) {
         if (chatId <= 0L || text.isBlank()) return
         Files.createDirectories(directory)
-        if (client != null && cache[chatId] != client) {
-            AppFiles.write(profilePath(chatId), json.encodeToString(client))
-            cache[chatId] = client
+        if (client != null) {
+            val existing = profile(chatId)
+            val updated = client.copy(preferredName = existing?.preferredName)
+            if (existing != updated) saveProfile(updated)
         }
         val line = json.encodeToString(ChatMessage(Instant.now().toEpochMilli(), author, text.take(4096)))
         Files.writeString(historyPath(chatId), "$line\n", StandardOpenOption.CREATE, StandardOpenOption.APPEND)
         revision.incrementAndGet()
+    }
+
+    fun profile(chatId: Long): ChatClient? {
+        cache[chatId]?.let { return it }
+        val saved = runCatching { json.decodeFromString<ChatClient>(profilePath(chatId).readText()) }.getOrNull()
+            ?: return null
+        return cache.putIfAbsent(chatId, saved) ?: saved
+    }
+
+    @Synchronized
+    fun rememberName(chatId: Long, name: String) {
+        val existing = profile(chatId) ?: ChatClient(chatId, "")
+        if (existing.preferredName == name) return
+        saveProfile(existing.copy(preferredName = name))
+        revision.incrementAndGet()
+    }
+
+    private fun saveProfile(client: ChatClient) {
+        AppFiles.write(profilePath(client.chatId), json.encodeToString(client))
+        cache[client.chatId] = client
     }
 
     fun clients(): List<ChatClient> {
@@ -51,10 +72,7 @@ class ChatArchive(private val directory: Path) {
                 .map { path -> path.fileName.toString().substringBefore('.').toLongOrNull() }
                 .filter { it != null }.map { id ->
                     val chatId = requireNotNull(id)
-                    val client = cache.computeIfAbsent(chatId) {
-                        runCatching { json.decodeFromString<ChatClient>(profilePath(chatId).readText()) }
-                            .getOrElse { ChatClient(chatId, "") }
-                    }
+                    val client = profile(chatId) ?: ChatClient(chatId, "")
                     client to runCatching { Files.getLastModifiedTime(historyPath(chatId)).toMillis() }.getOrDefault(0)
                 }.toList().sortedByDescending { it.second }.map { it.first }
         }

@@ -1,0 +1,42 @@
+package org.example.bot
+
+internal data class PendingOrder(val text: String, val imageId: String? = null)
+
+private val email = Regex("[A-Za-z0-9.!#$%&'*+/=?^_{|}~-]+@[A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)+")
+private val telegramHandle = Regex("@[A-Za-z0-9_]{5,32}")
+private val phone = Regex("\\+?[0-9][0-9 ()-]{5,24}")
+private val contactLink = Regex("(?:https?://)?(?:t\\.me/[A-Za-z][A-Za-z0-9_]{4,31}|wa\\.me/[1-9][0-9]{6,14}|vk\\.com/[A-Za-z0-9_.-]{2,64})/?",
+    RegexOption.IGNORE_CASE)
+
+internal fun orderContact(value: String): String? {
+    val contact = value.trim().takeIf { it.length in 5..200 && '\n' !in it && '\r' !in it } ?: return null
+    if (email.matches(contact) || telegramHandle.matches(contact) || contactLink.matches(contact)) return contact
+    return contact.takeIf { phone.matches(it) && it.count(Char::isDigit) in 7..15 }
+}
+
+private val nameWords = Regex("[\\p{L}][\\p{L}\\u2019' -]{0,62}[\\p{L}]")
+private val nonNames = setOf("admin", "user", "test", "anon", "unknown", "none", "нет", "клиент", "админ", "администратор",
+    "да", "ок", "окей", "мем", "хаха", "бумага", "тираж", "аноним", "тест", "пользователь", "никто", "хз", "аватар", "кот", "без имени", "не важно", "неважно")
+private val introductions = Regex(
+    """(?iu)^\s*(?:(?:нет|на самом деле)[, ]+)?(?:меня зовут|мо[её] имя\s*[:—-]?|(?:пожалуйста,?\s*)?(?:зовите|зови|называйте|называй) меня|обращайтесь ко мне как к)\s+(.+?)\s*[.!]*$"""
+)
+
+internal fun likelyName(value: String): String? {
+    val name = value.trim().replace(Regex("\\s+"), " ")
+    val words = name.split(' ')
+    return name.takeIf {
+        nameWords.matches(it) && words.size in 1..3 && words.all { word -> word.count(Char::isLetter) >= 2 } &&
+            (words.size == 1 || words.none { word -> word.lowercase() in nonNames }) &&
+            it.lowercase() !in nonNames && it.lowercase().filter(Char::isLetter).toSet().size >= 2 && it.any { char -> char.lowercaseChar() in "аеёиоуыэюяaeiouy" }
+    }
+}
+
+internal fun introducedName(text: String): String? = introductions.matchEntire(text)?.groupValues?.get(1)?.let(::likelyName)
+
+internal fun validatedNameReply(text: String, proposed: String?, askedForName: Boolean): String? {
+    val candidate = likelyName(proposed.orEmpty()) ?: return null
+    if (askedForName && likelyName(text.trim().trimEnd('.', '!')).equals(candidate, ignoreCase = true)) return candidate
+    val change = Regex("(?iu)мо[её] имя|меня зовут|зовите меня|зови меня|называйте меня|называй меня")
+    val lastName = text.trim().trimEnd('.', '!').endsWith(" $candidate", ignoreCase = true)
+    return candidate.takeIf { lastName && change.containsMatchIn(text) }
+}
