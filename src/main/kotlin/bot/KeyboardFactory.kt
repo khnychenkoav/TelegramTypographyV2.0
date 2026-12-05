@@ -3,6 +3,7 @@ package org.example.bot
 import com.github.kotlintelegrambot.entities.InlineKeyboardMarkup
 import com.github.kotlintelegrambot.entities.keyboard.InlineKeyboardButton
 import org.example.calculation.PriceListProvider
+import org.example.desktop.OrderFlow
 import org.example.utils.TextProvider
 
 class KeyboardFactory(
@@ -67,7 +68,7 @@ class KeyboardFactory(
 
     fun buildMainMenu(): InlineKeyboardMarkup = InlineKeyboardMarkup.create(buttons = buildList {
         add(listOf(InlineKeyboardButton.CallbackData("Рассчитать стоимость", CALCULATE_ORDER_CALLBACK)))
-        if (hasFlows) add(listOf(InlineKeyboardButton.CallbackData("Оставить заявку", "flow:menu")))
+        if (hasFlows) add(listOf(InlineKeyboardButton.CallbackData("Услуги и заявки", "flow:menu")))
         add(listOf(InlineKeyboardButton.CallbackData("Передать макет", SEND_FILE_CALLBACK),
             InlineKeyboardButton.CallbackData("Написать менеджеру", CONTACT_OPERATOR_CALLBACK)))
         if (hasAi) add(listOf(InlineKeyboardButton.CallbackData("Спросить ИИ", START_CHAT_CALLBACK)))
@@ -279,7 +280,8 @@ class KeyboardFactory(
         )
     }
 
-    fun buildAfterCannedResponseMenu(): InlineKeyboardMarkup = InlineKeyboardMarkup.create(buttons = buildList {
+    fun buildAfterCannedResponseMenu(flow: OrderFlow? = null): InlineKeyboardMarkup = InlineKeyboardMarkup.create(buttons = buildList {
+        if (flow != null) add(listOf(InlineKeyboardButton.CallbackData("Оформить заявку", "flow:open:${flow.id}")))
         if (hasAi) add(listOf(InlineKeyboardButton.CallbackData("Уточнить у ИИ", ESCALATE_TO_LLM_CALLBACK)))
         add(listOf(InlineKeyboardButton.CallbackData("Написать менеджеру", CONTACT_OPERATOR_CALLBACK)))
         add(listOf(InlineKeyboardButton.CallbackData("Главное меню", BACK_TO_MAIN_MENU_CALLBACK)))

@@ -6,15 +6,27 @@ import java.math.RoundingMode
 import java.util.UUID
 
 @Serializable
-data class Faq(val triggers: List<String>, val answer: String, val exact: Boolean = false) {
-    fun matches(text: String): Boolean {
+data class Faq(val triggers: List<String>, val answer: String, val exact: Boolean = false, val flowId: String? = null) {
+    fun matches(text: String): Boolean = matchLength(text) > 0
+
+    internal fun matchLength(text: String): Int {
         val normalized = text.trim().lowercase()
-        return triggers.any { phrase ->
+        return triggers.mapNotNull { phrase ->
             val term = phrase.trim().lowercase()
-            if (exact) normalized.trimEnd('?', '.', '!') == term.trimEnd('?', '.', '!')
+            val matches = if (exact) normalized.trimEnd('?', '.', '!') == term.trimEnd('?', '.', '!')
             else Regex("(?<![\\p{L}\\p{N}])${Regex.escape(term)}(?![\\p{L}\\p{N}])").containsMatchIn(normalized)
-        }
+            term.length.takeIf { matches }
+        }.maxOrNull() ?: 0
     }
+}
+
+@Serializable
+enum class FlowCategory(val title: String) {
+    PRINT("Полиграфия"), BUSINESS("Для бизнеса и мероприятий"), LARGE("Вывески и широкоформатная печать"),
+    GIFTS("Сувениры и фото"), PRODUCTION("Резка, печать на деталях и отделка"),
+    SERVICE("Макеты и повторные заказы"), OTHER("Другие услуги");
+
+    override fun toString() = title
 }
 
 @Serializable
@@ -22,8 +34,18 @@ data class OrderFlow(
     val name: String,
     val questions: List<FlowQuestion>,
     val id: String = UUID.randomUUID().toString().take(12),
-    val price: FlowPrice? = null
+    val price: FlowPrice? = null,
+    val category: FlowCategory? = null
 ) {
+    val menuCategory: FlowCategory get() = category ?: when (id) {
+        "az-business-cards", "az-flyers", "az-booklets", "az-catalogs", "az-notebooks", "az-calendars" -> FlowCategory.PRINT
+        "az-stickers", "az-bags" -> FlowCategory.BUSINESS
+        "az-banners", "az-posters", "az-signs" -> FlowCategory.LARGE
+        "az-badges", "az-photo" -> FlowCategory.GIFTS
+        "az-cutting", "az-uv", "az-finish" -> FlowCategory.PRODUCTION
+        else -> FlowCategory.OTHER
+    }
+
     fun validate() {
         price?.validate(questions)
         require(name.isNotBlank() && name.length <= 48) { "Назовите сценарий (до 48 символов)." }

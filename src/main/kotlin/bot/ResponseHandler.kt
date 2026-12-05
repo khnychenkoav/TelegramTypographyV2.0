@@ -76,7 +76,11 @@ internal class ResponseHandler(
     private val customPrices = CustomPriceHandler(catalog.customItems)
     private val aiDrafts = ConcurrentHashMap<Long, AiOrderDraft>()
     private val pricing = AiPricing(catalog, priceListProvider, calculatorService, settings.flows)
-    private val aiPrompt = "${consultationPrompt(settings)}\n\n${pricing.guide}"
+    private val aiPrompt = "${consultationPrompt(settings)}\n\n${pricing.guide}" +
+        "\n\nСценарии заявок в меню «Услуги и заявки» (наличие сценария не означает наличие тарифа):\n" +
+        settings.flows.groupBy { it.menuCategory }.entries.joinToString("\n") { (category, flows) ->
+            "${category.title}: ${flows.joinToString { it.name }}"
+        }
     private val handoffContexts = ConcurrentHashMap<Long, String>()
     private val pendingOrders = ConcurrentHashMap<Long, PendingOrder>()
     private val askedName = ConcurrentHashMap.newKeySet<Long>()
@@ -371,11 +375,18 @@ internal class ResponseHandler(
                 val words = text.trim().split(Regex("\\s+")).size
                 val askPrice = models.select(ModelRole.FAST) != null && PRICE_INTENT.containsMatchIn(text)
                 val shortQuestion = words <= 6 && text.length <= 70 && !ORDER_INTENT.containsMatchIn(text) && text.none(Char::isDigit)
-                settings.faqs.firstOrNull {
-                    it.matches(text) && (it !in AzarinDefaults.faqs || !askPrice && (it.exact || shortQuestion))
-                }?.let {
+                val matches = settings.faqs.mapNotNull { faq ->
+                    val length = faq.matchLength(text)
+                    if (length == 0) null else faq to length
+                }
+                val configured = matches.firstOrNull { (faq, _) -> !AzarinDefaults.isPreset(faq) }
+                val preset = if (askPrice) null else matches
+                    .filter { (faq, _) -> faq.exact || shortQuestion }
+                    .maxByOrNull { (_, length) -> length }
+                (configured ?: preset)?.first?.let {
                     metrics.add(Metric.FAQ)
-                    sendOrEditMessage(env.bot, chatId, it.answer, keyboardFactory.buildAfterCannedResponseMenu(),
+                    val flow = settings.flows.firstOrNull { flow -> flow.id == it.flowId }
+                    sendOrEditMessage(env.bot, chatId, it.answer, keyboardFactory.buildAfterCannedResponseMenu(flow),
                         editPrevious = false, markdown = false)
                     return
                 }
@@ -446,7 +457,7 @@ internal class ResponseHandler(
             return
         }
         env.bot.answerCallbackQuery(env.callbackQuery.id)
-        if (callbackData == "flow:menu" || callbackData.startsWith("flow:open:") || callbackData.startsWith("price:list:")) {
+        if (callbackData == "flow:menu" || callbackData.startsWith("flow:group:") || callbackData.startsWith("flow:open:") || callbackData.startsWith("price:list:")) {
             sessionManager.updateSession(chatId, current.copy(mode = UserMode.MAIN_MENU, currentCalculation = null,
                 quotedTotal = null, conversationHistory = mutableListOf(), creativeOrder = null))
         }

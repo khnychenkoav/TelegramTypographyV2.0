@@ -5,7 +5,7 @@ import java.awt.Component
 import java.awt.Dimension
 import javax.swing.*
 
-internal class FaqEditor(initial: List<Faq>) : JPanel(BorderLayout(0, 12)) {
+internal class FaqEditor(initial: List<Faq>, private val availableFlows: () -> List<OrderFlow>) : JPanel(BorderLayout(0, 12)) {
     private val items = initial.toMutableList()
     private val list = JList<String>().apply { selectionMode = ListSelectionModel.SINGLE_SELECTION }
     private val preview = area("", 8).apply { isEditable = false }
@@ -41,20 +41,27 @@ internal class FaqEditor(initial: List<Faq>) : JPanel(BorderLayout(0, 12)) {
         }
     }
 
+    private data class FaqLink(val id: String?, val name: String) {
+        override fun toString() = name
+    }
+
     private fun edit(index: Int, add: Boolean = true) {
         if (index < 0 && !add) return
         val entry = items.getOrNull(index)
         val triggers = area(entry?.triggers?.joinToString("\n").orEmpty(), 4)
         val answer = area(entry?.answer.orEmpty(), 6)
         val exact = JCheckBox("Совпадение со всем сообщением", entry?.exact ?: false)
-        val form = fields("Фразы, по одной на строку" to scroll(triggers), "Ответ" to scroll(answer), "Условие" to exact)
+        val choices = listOf(FaqLink(null, "Без кнопки заявки")) + availableFlows().map { FaqLink(it.id, it.name) }
+        val link = JComboBox(choices.toTypedArray()).apply { selectedItem = choices.firstOrNull { it.id == entry?.flowId } ?: choices.first() }
+        val form = fields("Фразы, по одной на строку" to scroll(triggers), "Ответ" to scroll(answer), "Условие" to exact,
+            "Кнопка «Оформить заявку»" to link)
         while (confirm(this, form, if (entry == null) "Новый автоответ" else "Изменить автоответ")) {
             val phrases = triggers.text.lineSequence().map(String::trim).filter(String::isNotBlank).distinct().toList()
             if (phrases.isEmpty() || answer.text.trim().length !in 1..3500) {
                 warn(this, "Добавьте фразу и ответ до 3500 символов.")
                 continue
             }
-            val replacement = Faq(phrases, answer.text.trim(), exact.isSelected)
+            val replacement = Faq(phrases, answer.text.trim(), exact.isSelected, (link.selectedItem as FaqLink).id)
             if (entry == null) { items.add(replacement); refresh(items.lastIndex) }
             else { items[index] = replacement; refresh(index) }
             return
@@ -80,7 +87,7 @@ internal class FlowEditor(initial: List<OrderFlow>) : JPanel(BorderLayout(0, 12)
             }.orEmpty()
             preview.caretPosition = 0
         }
-        add(row(action("Добавить сценарий", true) { edit(-1) }, action("Изменить") {
+        add(row(action("Добавить сценарий", true) { edit(-1) }, action("Из шаблонов") { addTemplate() }, action("Изменить") {
             if (list.selectedIndex >= 0) edit(list.selectedIndex)
         }, action("Пройти сценарий") {
             items.getOrNull(list.selectedIndex)?.let(::tryFlow)
@@ -102,9 +109,25 @@ internal class FlowEditor(initial: List<OrderFlow>) : JPanel(BorderLayout(0, 12)
         if (index in items.indices) list.selectedIndex = index else preview.text = ""
     }
 
+    private fun addTemplate() {
+        val used = items.map(OrderFlow::id).toSet()
+        val names = items.map { it.name.lowercase() }.toSet()
+        val available = AzarinDefaults.flows().filter { it.id !in used && it.name.lowercase() !in names }
+        if (available.isEmpty()) {
+            warn(this, "Все готовые сценарии уже добавлены.")
+            return
+        }
+        val picker = JComboBox(available.map { "${it.menuCategory.title} · ${it.name}" }.toTypedArray())
+        if (confirm(this, fields("Шаблон" to picker), "Добавить сценарий из шаблона")) {
+            items.add(available[picker.selectedIndex])
+            refresh(items.lastIndex)
+        }
+    }
+
     private fun edit(index: Int) {
         val original = items.getOrNull(index) ?: OrderFlow("", emptyList())
         val name = field(original.name)
+        val category = JComboBox(FlowCategory.entries.toTypedArray()).apply { selectedItem = original.menuCategory }
         val questions = original.questions.toMutableList()
         var price = original.price
         val priceStatus = label(if (price == null) "Стоимость уточнит менеджер" else "Предварительный расчёт включён", 13f, color = muted)
@@ -123,7 +146,7 @@ internal class FlowEditor(initial: List<OrderFlow>) : JPanel(BorderLayout(0, 12)
             }
         }
 
-        val header = fields("Название услуги в Telegram" to name)
+        val header = fields("Название услуги в Telegram" to name, "Раздел в Telegram" to category)
         val form = pageBody(header, row(action("Добавить вопрос") {
             askQuestion(null, questions)?.let { questions.add(it); refreshQuestions(questions.lastIndex) }
         }, action("Изменить") {
@@ -145,7 +168,8 @@ internal class FlowEditor(initial: List<OrderFlow>) : JPanel(BorderLayout(0, 12)
         ))
         refreshQuestions(0)
         while (confirm(this, form, "Сценарий заявки")) {
-            val changed = original.copy(name = name.text.trim(), questions = questions.toList(), price = price)
+            val changed = original.copy(name = name.text.trim(), questions = questions.toList(), price = price,
+                category = category.selectedItem as FlowCategory)
             try {
                 changed.validate()
                 if (index < 0) { items.add(changed); refresh(items.lastIndex) }

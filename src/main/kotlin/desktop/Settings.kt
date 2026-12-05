@@ -64,6 +64,8 @@ data class ModelSettings(
 private const val OLD_GREETING = "Помогу рассчитать стоимость, принять макет или передать вопрос менеджеру."
 private const val FRIENDLY_GREETING = "Помогу подобрать печать, рассчитать тираж или передать заявку менеджеру. Напишите, что хотите сделать, или выберите пункт ниже. Если у вас уже есть макет, можете прикрепить его прямо здесь."
 
+internal const val STARTER_PACK_VERSION = 2
+
 @Serializable
 data class AppSettings(
     val token: String = "",
@@ -79,7 +81,7 @@ data class AppSettings(
     val flows: List<OrderFlow> = AzarinDefaults.flows(),
     val originalFaqs: Boolean = false,
     val image: ModelSettings = ModelSettings(),
-    val starterPackVersion: Int = 1
+    val starterPackVersion: Int = STARTER_PACK_VERSION
 ) {
     fun validate() {
         require(shop.isNotBlank() && shop.length <= 100) { "Введите название типографии (до 100 символов)." }
@@ -99,7 +101,7 @@ data class AppSettings(
                 "Для каждого автоответа нужны фразы и ответ до 3500 символов."
             }
         }
-        require(flows.size <= 30) { "Можно добавить до 30 сценариев." }
+        require(flows.size <= 120) { "Можно добавить до 120 сценариев." }
         require(flows.map { it.id }.distinct().size == flows.size) { "Сценарии должны иметь разные идентификаторы." }
         flows.forEach(OrderFlow::validate)
     }
@@ -137,20 +139,30 @@ class AppFiles(val directory: Path) {
         val document = json.parseToJsonElement(config.readText()).jsonObject
         val original = json.decodeFromString<AppSettings>(document.toString())
         val saved = if (original.greeting == OLD_GREETING) original.copy(greeting = FRIENDLY_GREETING) else original
-        if ("starterPackVersion" in document) return saved
-        val existingTriggers = saved.faqs.flatMap(Faq::triggers).map { it.trim().lowercase() }.toSet()
-        val existingNames = saved.flows.map { it.name.trim().lowercase() }.toSet()
+        if ("starterPackVersion" in document && saved.starterPackVersion >= STARTER_PACK_VERSION) return saved
+        val legacy = "starterPackVersion" !in document
+        val presetFaqs = if (legacy) AzarinDefaults.faqs else AzarinServices.faqs
+        val presetFlows = if (legacy) AzarinDefaults.flows() else AzarinServices.flows()
+        fun key(value: String) = value.trim().lowercase()
+        val usedPhrases = saved.faqs.flatMap(Faq::triggers).map(::key).toMutableSet()
+        val usedNames = saved.flows.map { key(it.name) }.toSet()
+        val usedIds = saved.flows.map(OrderFlow::id).toSet()
+        val newFaqs = presetFaqs.mapNotNull { preset ->
+            val triggers = preset.triggers.filter { usedPhrases.add(key(it)) }
+            preset.copy(triggers = triggers).takeIf { triggers.isNotEmpty() }
+        }
+        val newFlows = presetFlows.filter { it.id !in usedIds && key(it.name) !in usedNames }
+            .take((120 - saved.flows.size).coerceAtLeast(0))
         val priorImage = listOf(saved.smart, saved.fast).firstOrNull { it.provider == Provider.GIGA }
         return saved.copy(
-            information = saved.information.ifBlank { AzarinDefaults.contacts },
-            fileRequirements = saved.fileRequirements.ifBlank { AzarinDefaults.files },
-            instructions = saved.instructions.ifBlank { AzarinDefaults.assistant },
-            faqs = saved.faqs + AzarinDefaults.faqs.filter { preset ->
-                preset.triggers.none { it.lowercase() in existingTriggers }
-            }.filterNot { it in saved.faqs },
-            flows = (saved.flows + AzarinDefaults.flows().filter { it.name.lowercase() !in existingNames }).take(30),
-            originalFaqs = false,
-            image = priorImage ?: saved.image
+            information = saved.information.ifBlank { if (legacy) AzarinDefaults.contacts else "" },
+            fileRequirements = saved.fileRequirements.ifBlank { if (legacy) AzarinDefaults.files else "" },
+            instructions = saved.instructions.ifBlank { if (legacy) AzarinDefaults.assistant else "" },
+            faqs = saved.faqs + newFaqs,
+            flows = saved.flows + newFlows,
+            originalFaqs = !legacy && saved.originalFaqs,
+            image = if (legacy) priorImage ?: saved.image else saved.image,
+            starterPackVersion = STARTER_PACK_VERSION
         )
     }
 

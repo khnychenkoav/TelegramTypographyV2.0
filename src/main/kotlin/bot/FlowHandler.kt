@@ -3,6 +3,7 @@ package org.example.bot
 import com.github.kotlintelegrambot.entities.InlineKeyboardMarkup
 import com.github.kotlintelegrambot.entities.keyboard.InlineKeyboardButton
 import org.example.desktop.FlowRun
+import org.example.desktop.FlowCategory
 import org.example.desktop.OrderFlow
 import org.example.desktop.QuestionType
 
@@ -13,9 +14,34 @@ class FlowHandler(private val flows: List<OrderFlow>) {
         active.remove(chat)
     }
 
-    fun menu(): InlineKeyboardMarkup = keyboard(
-        flows.map { button(it.name, "flow:open:${it.id}") } + mainMenu()
-    )
+    private val sections = flows.groupBy(OrderFlow::menuCategory)
+    private val pageSize = 8
+
+    private fun showCatalog(show: (String, InlineKeyboardMarkup) -> Unit) {
+        val single = sections.keys.singleOrNull()
+        if (single != null) {
+            showSection(single, 0, show)
+            return
+        }
+        val buttons = FlowCategory.entries.filter { it in sections }.map { groupButton(it, 0, it.title) }
+        show("Выберите раздел услуг.", keyboard(buttons + mainMenu()))
+    }
+
+    private fun showSection(section: FlowCategory, page: Int, show: (String, InlineKeyboardMarkup) -> Unit) {
+        val available = sections[section] ?: return
+        if (page !in 0..available.lastIndex / pageSize) return
+        val buttons = buildList {
+            addAll(available.drop(page * pageSize).take(pageSize).map { button(it.name, "flow:open:${it.id}") })
+            if (page > 0) add(groupButton(section, page - 1, "Предыдущие услуги"))
+            if ((page + 1) * pageSize < available.size) add(groupButton(section, page + 1, "Ещё услуги"))
+            if (sections.size > 1) add(button("Все разделы", "flow:menu"))
+            add(mainMenu())
+        }
+        show("${section.title}\n\nВыберите услугу, чтобы оставить заявку.", keyboard(buttons))
+    }
+
+    private fun groupButton(section: FlowCategory, page: Int, label: String) =
+        button(label, "flow:group:${section.name}:$page")
 
     fun callback(
         chat: Long, data: String, show: (String, InlineKeyboardMarkup) -> Unit,
@@ -24,7 +50,14 @@ class FlowHandler(private val flows: List<OrderFlow>) {
         if (!data.startsWith("flow:")) return false
         if (data == "flow:menu") {
             clear(chat)
-            show("Выберите услугу, чтобы оставить заявку.", menu())
+            showCatalog(show)
+            return true
+        }
+        if (data.startsWith("flow:group:")) {
+            val (category, page) = data.removePrefix("flow:group:").split(':').takeIf { it.size == 2 } ?: return true
+            val section = FlowCategory.entries.firstOrNull { it.name == category } ?: return true
+            clear(chat)
+            showSection(section, page.toIntOrNull() ?: return true, show)
             return true
         }
         if (data.startsWith("flow:open:")) {
@@ -42,7 +75,9 @@ class FlowHandler(private val flows: List<OrderFlow>) {
                 if (run.back()) render(run, show)
                 else {
                     clear(chat)
-                    show("Выберите услугу, чтобы оставить заявку.", menu())
+                    val section = run.flow.menuCategory
+                    val index = sections.getValue(section).indexOf(run.flow)
+                    showSection(section, index / pageSize, show)
                 }
             }
             question?.optional == true && data == "flow:skip:${question.id}" -> {
@@ -94,10 +129,10 @@ class FlowHandler(private val flows: List<OrderFlow>) {
             add(mainMenu())
         }
         val body = if (question == null) {
-            "${run.flow.name}\nПроверьте заявку\n\n${run.summary()}"
+            "${run.flow.name}\nПроверьте заявку\n\n${run.summary()}\n\nМакет можно добавить после отправки заявки."
         } else {
-            val index = run.flow.questions.indexOf(question) + 1
-            "${run.flow.name} · Вопрос $index из ${run.flow.questions.size}\n\n${question.prompt}"
+            val step = run.answers.size + 1
+            "${run.flow.name} · Шаг $step\n\n${question.prompt}"
         }
         show(listOf(notice, body).filter(String::isNotEmpty).joinToString("\n\n"), keyboard(buttons))
     }

@@ -1,5 +1,6 @@
 package org.example.desktop
 
+import org.example.bot.FlowHandler
 import org.example.calculation.CalculatorService
 import org.example.calculation.PriceListProvider
 import org.example.calculation.models.OrderParameters
@@ -24,6 +25,55 @@ class OwnerWorkflowTest {
         assertTrue(files.readSettings().faqs.isEmpty())
         assertEquals("12345:ABC_d", telegramToken("Use this token: bot12345:ABC_d\u200b"))
         assertNull(telegramToken("123:a and 456:b"))
+    }
+
+    @Test
+    fun upgradeAddsOnlyNewTemplatesAndKeepsExistingEdits() {
+        val files = AppFiles(Files.createTempDirectory("typography-content-upgrade"))
+        val editedFlow = OrderFlow("Мои визитки", listOf(FlowQuestion("Мой вопрос")), "az-business-cards")
+        val editedFaq = Faq(listOf("печать меню"), "Мои условия")
+        files.writeSettings(AppSettings(shop = "Моя типография", faqs = listOf(editedFaq), flows = listOf(editedFlow),
+            starterPackVersion = 1))
+        val upgraded = files.readSettings()
+        upgraded.validate()
+        assertEquals("Моя типография", upgraded.shop)
+        assertEquals(editedFlow, upgraded.flows.first())
+        assertEquals(editedFaq, upgraded.faqs.first())
+        assertTrue(upgraded.faqs.any { it.flowId == "az-menus" && "ламинация для меню" in it.triggers })
+        assertEquals(1, upgraded.faqs.count { "печать меню" in it.triggers })
+        assertTrue(upgraded.flows.any { it.id == "az-menus" })
+        assertFalse(upgraded.flows.any { it.id == "az-flyers" })
+
+        files.writeSettings(upgraded.copy(flows = upgraded.flows.filterNot { it.id == "az-menus" }))
+        assertFalse(files.readSettings().flows.any { it.id == "az-menus" })
+    }
+
+    @Test
+    fun serviceCatalogGoesBackToTheCorrectPageAndShowsRelevantQuestions() {
+        val catalog = AzarinDefaults.flows()
+        val handler = FlowHandler(catalog)
+        var message = ""
+        val show: (String, com.github.kotlintelegrambot.entities.InlineKeyboardMarkup) -> Unit = { body, _ -> message = body }
+        fun tap(data: String) = handler.callback(1, data, show) { error("Unexpected order") }
+
+        tap("flow:menu")
+        assertContains(message, "Выберите раздел")
+        tap("flow:group:BUSINESS:0")
+        assertContains(message, "Для бизнеса и мероприятий")
+        val menu = catalog.single { it.id == "az-menus" }
+        tap("flow:open:az-menus")
+        assertContains(message, "Какое меню нужно")
+        tap("flow:pick:${menu.questions.first().id}:1")
+        tap("flow:skip:${menu.questions[1].id}")
+        handler.text(1, "10", show)
+        assertContains(message, "Сколько страниц")
+        tap("flow:back")
+        tap("flow:back")
+        tap("flow:back")
+        tap("flow:pick:${menu.questions.first().id}:0")
+        tap("flow:skip:${menu.questions[1].id}")
+        handler.text(1, "10", show)
+        assertContains(message, "Как будете использовать меню")
     }
 
     @Test

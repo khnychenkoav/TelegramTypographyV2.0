@@ -78,8 +78,8 @@ internal class DesktopWindow(private val files: AppFiles) {
         addTab("Готовые расчёты", prices)
         addTab("Свои позиции", customPrices)
     }
-    private val faqs = FaqEditor(saved.faqs)
     private val flows = FlowEditor(saved.flows)
+    private val faqs = FaqEditor(saved.faqs, flows::value)
     private val fast = ModelEditor("Быстрая модель", saved.fast, test = ::testModel)
     private val smart = ModelEditor("Экспертная модель", saved.smart, test = ::testModel)
     private val images = ModelEditor("Генератор изображений", saved.image, imageProviders, "Проверить генерацию", ::testImage)
@@ -166,7 +166,7 @@ internal class DesktopWindow(private val files: AppFiles) {
                 pageBody(images.panel, card(note("OpenAI и совместимый сервер должны поддерживать /images/generations с ответом b64_json. Для GigaChat выберите модель с генерацией изображений.")))),
             Page("Прайс", "Прайс-лист", "Изменяйте ставки калькулятора или добавляйте новые позиции со своей единицей расчёта.", priceTabs),
             Page("Диалоги", "Переписка с клиентами", "Здесь сохраняются новые сообщения, ответы бота и менеджера. История хранится на этом ПК.", chats),
-            Page("Автоответы", "Автоответы", "Бот использует первый подходящий ответ сверху. Если совпадения нет, вопрос идёт дальше.", pageBody(card(originalFaqs), faqs)),
+            Page("Автоответы", "Автоответы", "Сначала проверяются ваши ответы сверху вниз. Среди готовых ответов выбирается самый точный по фразе.", pageBody(card(originalFaqs), faqs)),
             Page("Сценарии", "Сценарии заявок", "Соберите вопросы по услуге. Клиент проверит ответы, а заявка уйдёт менеджеру.", flows),
             Page("Оформление", "Оформление бота", "Эти тексты видят клиенты в меню и в разделе «Контакты и макеты».", profile())
         )
