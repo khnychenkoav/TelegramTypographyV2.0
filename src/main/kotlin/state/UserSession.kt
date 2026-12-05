@@ -81,6 +81,8 @@ data class UserSession(
     val conversationHistory: MutableList<Pair<String, String>> = mutableListOf(),
     var currentCalculation: CalculationData? = null,
     @Volatile var lastBotMessageId: Long? = null,
+    val lastClientMessageId: Long = 0,
+    @Volatile var lastBotMessageWasPhoto: Boolean = false,
     var lastUserTextMessage: String? = null,
     var creativeOrder: CreativeOrderData? = null,
     val quotedTotal: Double? = null

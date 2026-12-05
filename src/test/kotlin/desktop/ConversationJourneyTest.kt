@@ -1,0 +1,183 @@
+package org.example.desktop
+
+import com.sun.net.httpserver.HttpServer
+import kotlinx.serialization.json.*
+import org.example.bot.AiReply
+import org.example.bot.SupportInbox
+import java.net.InetSocketAddress
+import java.net.URLDecoder
+import java.nio.file.Files
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.test.*
+
+class ConversationJourneyTest {
+    private data class Sent(val method: String, val id: Long, val chat: Long, val text: String, val markup: String)
+
+    @Test
+    fun welcomeAiOrderAndOngoingManagerConversation() {
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val updates = LinkedBlockingQueue<JsonObject>()
+        val sent = LinkedBlockingQueue<Sent>()
+        val modelCalls = LinkedBlockingQueue<JsonArray>()
+        val messages = AtomicLong(100)
+        val offsets = AtomicLong(1000)
+        val bot = person(12345, "Панель", true)
+
+        server.createContext("/") { exchange ->
+            val raw = exchange.requestBody.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            val method = exchange.requestURI.path.substringAfterLast('/')
+            val response = if (method == "completions") {
+                val modelHistory = Json.parseToJsonElement(raw).jsonObject.getValue("messages").jsonArray
+                modelCalls.add(modelHistory)
+                val question = modelHistory.last().jsonObject.getValue("content").jsonPrimitive.content
+                val answer = if (question == "100 штук") """
+                    {"reply":"Подготовил черновик.","order":{"product":"наклейки","quantity":"100 шт.","details":"50×50 мм, для витрины"}}
+                """.trimIndent() else "**Спасибо за вопрос.**\n\n- Какой у вас тираж?"
+                buildJsonObject { putJsonArray("choices") { add(buildJsonObject {
+                    putJsonObject("message") { put("content", answer) }
+                }) } }
+            } else {
+                val result = when (method) {
+                    "getMe" -> JsonObject(bot + ("username" to JsonPrimitive("typography_test_bot")))
+                    "getUpdates" -> updates.poll(90, TimeUnit.MILLISECONDS)?.let { JsonArray(listOf(it)) } ?: JsonArray(emptyList())
+                    "sendPhoto", "sendMessage", "editMessageText" -> {
+                        val args = parameters(raw.ifEmpty { exchange.requestURI.rawQuery.orEmpty() })
+                        val chatId = args["chat_id"]?.toLongOrNull() ?: error("No destination on $method.")
+                        val id = args["message_id"]?.toLongOrNull() ?: messages.incrementAndGet()
+                        sent.add(Sent(method, id, chatId, args["text"] ?: args["caption"].orEmpty(), args["reply_markup"].orEmpty()))
+                        message(id, chatId, bot, args["text"] ?: "")
+                    }
+                    else -> JsonPrimitive(true)
+                }
+                buildJsonObject { put("ok", true); put("result", result) }
+            }
+            val bytes = response.toString().toByteArray(Charsets.UTF_8)
+            exchange.responseHeaders.add("Content-Type", "application/json; charset=utf-8")
+            exchange.sendResponseHeaders(200, bytes.size.toLong())
+            exchange.responseBody.use { it.write(bytes) }
+        }
+        server.start()
+        val base = "http://127.0.0.1:${server.address.port}"
+        val folder = Files.createTempDirectory("typography-conversation")
+        val runtime = BotRuntime(folder, "$base/")
+        val settings = AppSettings(token = "12345:mock", operatorChat = 123,
+            fast = ModelSettings(Provider.COMPATIBLE, "$base/v1", "mock"), originalFaqs = false)
+        val client = person(99, "Клиент")
+        val manager = person(123, "Менеджер")
+
+        fun input(chat: Long, sender: JsonObject, text: String) {
+            updates.add(buildJsonObject {
+                put("update_id", offsets.incrementAndGet())
+                put("message", message(messages.incrementAndGet(), chat, sender, text))
+            })
+        }
+        fun tap(sentMessage: Sent, caller: JsonObject, callback: String) {
+            updates.add(buildJsonObject {
+                put("update_id", offsets.incrementAndGet())
+                putJsonObject("callback_query") {
+                    put("id", offsets.get().toString())
+                    put("from", caller)
+                    put("message", message(sentMessage.id, sentMessage.chat, bot, sentMessage.text))
+                    put("chat_instance", "test")
+                    put("data", callback)
+                }
+            })
+        }
+        fun next(chat: Long): Sent = assertNotNull(sent.poll(6, TimeUnit.SECONDS)).also { assertEquals(chat, it.chat) }
+        fun modelRequest() = assertNotNull(modelCalls.poll(3, TimeUnit.SECONDS))
+        try {
+            runtime.start(settings, PriceCatalog.defaults())
+            input(99, client, "/start")
+            val welcome = next(99)
+            assertEquals("sendPhoto", welcome.method)
+            assertContains(welcome.text, "Здравствуйте!")
+
+            val unusual = "Хочу заказать нестандартные наклейки для витрины, какой вариант подойдёт?"
+            input(99, client, unusual)
+            val answer = next(99)
+            assertEquals("sendMessage", answer.method)
+            assertContains(answer.text, "Спасибо за вопрос.")
+            assertFalse(answer.text.contains('*'))
+            assertContains(answer.markup, "back_to_main_menu")
+            assertFalse(answer.markup.contains("calculate_order"))
+            val instructions = modelRequest().first().jsonObject.getValue("content").jsonPrimitive.content
+            assertContains(instructions, "уважительно")
+            assertContains(instructions, "без Markdown")
+
+            input(99, client, "100 штук")
+            val proposal = next(99)
+            assertContains(proposal.text, "Тираж: 100 шт.")
+            val history = modelRequest().map { it.jsonObject.getValue("content").jsonPrimitive.content }
+            assertTrue(unusual in history)
+            assertTrue(history.any { it.contains("Какой у вас тираж?") })
+            assertEquals(0L, runtime.metrics[Metric.ORDERS])
+            assertTrue(sent.isEmpty())
+            val approval = Regex("ai:send:[A-Za-z0-9_-]+").find(proposal.markup)?.value
+            tap(proposal, client, assertNotNull(approval))
+
+            val ticket = next(123)
+            assertContains(ticket.text, "Новая заявка из консультации")
+            assertContains(next(99).text, "Заявка у менеджера")
+            tap(ticket, manager, "manager:open:99")
+            assertContains(next(123).text, "Следующие сообщения")
+
+            input(99, client, "Можно на пятницу?")
+            assertContains(next(123).text, "Можно на пятницу?")
+            input(123, manager, "Сейчас уточню срок.")
+            assertContains(next(99).text, "Сейчас уточню срок.")
+            input(99, client, "Тогда пришлю готовый макет.")
+            assertContains(next(123).text, "Тогда пришлю готовый макет.")
+            input(123, manager, "Жду файл, спасибо!")
+            assertContains(next(99).text, "Жду файл, спасибо!")
+            assertTrue(SupportInbox(folder.resolve("support-12345-123.json")).isOpen(99))
+
+            input(99, client, "/start")
+            val fresh = next(99)
+            val archived = runtime.chats.read(99, 100).first
+            assertEquals(2, archived.count { it.author == ChatAuthor.OPERATOR })
+            tap(fresh, client, "start_chat")
+            assertContains(next(99).text, "Расскажите")
+            input(99, client, "цена")
+            assertContains(next(99).text, "Какой у вас тираж?")
+            val newDialog = modelRequest()
+            assertEquals(2, newDialog.size)
+        } finally {
+            runtime.stop()
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun responseParsingKeepsPlainTextAndRejectsAnIncompleteDraft() {
+        val simple = AiReply.read("### Пример\n**Спасибо**!\n- `Визитки`\n- [Сайт](https://fp-azarin.com/)")
+        assertEquals("Пример\nСпасибо!\n• Визитки\n• Сайт (https://fp-azarin.com/)", simple.text)
+        val missing = AiReply.read("""{"reply":"Уточните тираж.","order":{"product":"листовки"}}""")
+        assertNull(missing.order)
+        assertEquals("Уточните тираж.", missing.text)
+    }
+
+    private fun person(id: Long, name: String, bot: Boolean = false) = buildJsonObject {
+        put("id", id); put("is_bot", bot); put("first_name", name)
+    }
+
+    private fun message(id: Long, chat: Long, user: JsonObject, text: String) = buildJsonObject {
+        put("message_id", id)
+        put("date", 1700000000)
+        putJsonObject("chat") { put("id", chat); put("type", "private"); put("first_name", "Клиент") }
+        put("from", user)
+        put("text", text)
+    }
+
+    private fun parameters(body: String): Map<String, String> {
+        if (body.startsWith("{")) return Json.parseToJsonElement(body).jsonObject.mapValues { (_, v) ->
+            (v as? JsonPrimitive)?.content ?: v.toString()
+        }
+        if (body.startsWith("--")) return Regex("name=\"([^\"]+)\"\\r\\n(?:[^\\r\\n]+\\r\\n)*\\r\\n([\\s\\S]*?)\\r\\n--")
+            .findAll(body).associate { it.groupValues[1] to it.groupValues[2] }
+        return body.split('&').filter { '=' in it }.associate {
+            it.substringBefore('=') to URLDecoder.decode(it.substringAfter('='), Charsets.UTF_8)
+        }
+    }
+}

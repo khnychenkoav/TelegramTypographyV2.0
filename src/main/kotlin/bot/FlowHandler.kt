@@ -77,9 +77,9 @@ class FlowHandler(private val flows: List<OrderFlow>) {
             render(run, show)
         } else {
             val help = when (question?.type) {
-                QuestionType.TEXT -> "Введите ответ до 140 символов."
-                QuestionType.NUMBER -> "Введите положительное число. Например, 25."
-                QuestionType.CHOICE -> "Выберите ответ кнопкой."
+                QuestionType.TEXT -> "Напишите, пожалуйста, ответ до 140 символов."
+                QuestionType.NUMBER -> "Для этого шага подойдёт число. Например, 25."
+                QuestionType.CHOICE -> "Для этого вопроса можно выбрать один из вариантов ниже."
                 null -> "Проверьте ответы и нажмите «Отправить заявку»."
             }
             render(run, show, help)

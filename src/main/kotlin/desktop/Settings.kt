@@ -61,12 +61,15 @@ data class ModelSettings(
     }
 }
 
+private const val OLD_GREETING = "Помогу рассчитать стоимость, принять макет или передать вопрос менеджеру."
+private const val FRIENDLY_GREETING = "Помогу подобрать печать, рассчитать тираж или передать заявку менеджеру. Напишите, что хотите сделать, или выберите пункт ниже. Если у вас уже есть макет, можете прикрепить его прямо здесь."
+
 @Serializable
 data class AppSettings(
     val token: String = "",
     val operatorChat: Long = 0,
     val shop: String = "Азарин",
-    val greeting: String = "Помогу рассчитать стоимость, принять макет или передать вопрос менеджеру.",
+    val greeting: String = FRIENDLY_GREETING,
     val information: String = AzarinDefaults.contacts,
     val fileRequirements: String = AzarinDefaults.files,
     val instructions: String = AzarinDefaults.assistant,
@@ -132,7 +135,8 @@ class AppFiles(val directory: Path) {
     fun readSettings(): AppSettings {
         if (!config.exists()) return AppSettings()
         val document = json.parseToJsonElement(config.readText()).jsonObject
-        val saved = json.decodeFromString<AppSettings>(document.toString())
+        val original = json.decodeFromString<AppSettings>(document.toString())
+        val saved = if (original.greeting == OLD_GREETING) original.copy(greeting = FRIENDLY_GREETING) else original
         if ("starterPackVersion" in document) return saved
         val existingTriggers = saved.faqs.flatMap(Faq::triggers).map { it.trim().lowercase() }.toSet()
         val existingNames = saved.flows.map { it.name.trim().lowercase() }.toSet()

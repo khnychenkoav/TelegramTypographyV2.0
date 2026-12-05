@@ -2,6 +2,7 @@ package org.example.desktop
 
 import org.example.analysis.ComplexityAnalyzer
 import org.example.bot.ResponseHandler
+import org.example.bot.SupportInbox
 import org.example.bot.TypographyBot
 import org.example.calculation.CalculatorService
 import org.example.calculation.PriceListProvider
@@ -50,7 +51,8 @@ class BotRuntime(private val directory: Path, private val apiAddress: String = "
             runCatching { chats.append(chatId, ChatAuthor.BOT, text) }
         }
         val handler = ResponseHandler(SessionManager(), messages, queue, CalculatorService(prices, messages),
-            prices, ComplexityAnalyzer(), users, broadcast, settings, models, metrics, catalog.customItems, chats)
+            prices, ComplexityAnalyzer(), users, broadcast, settings, models, metrics, catalog.customItems, chats,
+            SupportInbox(directory.resolve("support-${telegramToken(settings.token)?.substringBefore(':')}-${settings.operatorChat}.json")))
         val telegram = TypographyBot(handler, requireNotNull(telegramToken(settings.token)), settings.operatorChat,
             account.removePrefix("@"), onIssue = { issue = it },
             onHealthy = { lastPollAt = Instant.now(); issue = "" },

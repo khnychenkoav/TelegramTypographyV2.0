@@ -31,6 +31,7 @@ import org.example.state.UserMode
 import org.example.state.UserRepository
 import org.example.state.UserSession
 import org.example.desktop.AppSettings
+import org.example.desktop.AzarinDefaults
 import org.example.desktop.ChatArchive
 import org.example.desktop.ChatAuthor
 import org.example.desktop.ChatClient
@@ -45,9 +46,10 @@ import kotlinx.coroutines.cancel
 import org.example.utils.TextProvider
 import org.slf4j.LoggerFactory
 import java.text.DecimalFormat
+import java.util.concurrent.ConcurrentHashMap
 
 
-class ResponseHandler(
+internal class ResponseHandler(
     private val sessionManager: SessionManager,
     private val textProvider: TextProvider,
     private val jobQueue: JobQueue,
@@ -61,11 +63,14 @@ class ResponseHandler(
     private val metrics: Metrics,
     customItems: List<CustomPriceItem>,
     private val archive: ChatArchive,
+    private val support: SupportInbox,
 ) : AutoCloseable {
     private val operatorChat = settings.operatorChat
     private val botId = telegramToken(settings.token)?.substringBefore(':')?.toLongOrNull()
     private val flows = FlowHandler(settings.flows)
     private val customPrices = CustomPriceHandler(customItems)
+    private val aiDrafts = ConcurrentHashMap<Long, AiOrderDraft>()
+    private val aiPrompt = consultationPrompt(settings)
     override fun close() = scope.cancel()
 
     private val logger = LoggerFactory.getLogger(javaClass)
@@ -77,6 +82,7 @@ class ResponseHandler(
         const val MAX_WORDS_FOR_CANNED = 5
         const val MIN_WORDS_FOR_EXPERT = 7
         const val EXPERT_COMPLEXITY_THRESHOLD = 8
+        val ORDER_INTENT = Regex("хочу заказать|мне нужно|нужно напечатать|оформите|сделайте|срочно", RegexOption.IGNORE_CASE)
     }
 
     private fun sendOrEditMessage(
@@ -89,7 +95,9 @@ class ResponseHandler(
     ) {
         val parse = if (markdown) ParseMode.MARKDOWN else null
         val session = sessionManager.getSession(chatId)
-        val messageIdToEdit = if (editPrevious) session.lastBotMessageId else null
+        val messageIdToEdit = session.lastBotMessageId?.takeIf {
+            editPrevious && !session.lastBotMessageWasPhoto && it > session.lastClientMessageId
+        }
 
         var finalMessageId: Long? = null
 
@@ -147,11 +155,11 @@ class ResponseHandler(
         val chatId = env.message.chat.id
         val user = env.message.from ?: return
         if (chatId != operatorChat) userRepository.addUser(chatId)
-        flows.clear(chatId)
-        customPrices.clear(chatId)
         archiveClient(env.message)
-        sessionManager.updateSession(chatId, UserSession(userId = user.id, name = user.firstName, mode = UserMode.MAIN_MENU))
-        showMainMenu(env.bot, chatId, editPrevious = false)
+        resetConversation(chatId, UserSession(userId = user.id, name = user.firstName,
+            lastClientMessageId = env.message.messageId))
+        val welcome = "Здравствуйте! Вы в типографии «${settings.shop}».\n\n${settings.greeting}"
+        sendPhotoMessage(env.bot, chatId, "img/TypographyBotLogo.png", welcome, keyboardFactory.buildMainMenu(), markdown = false)
     }
 
     fun onChatIdCommand(env: CommandHandlerEnvironment) {
@@ -179,72 +187,130 @@ class ResponseHandler(
     fun onCancelCommand(env: CommandHandlerEnvironment) {
         val chatId = env.message.chat.id
         val session = sessionManager.getSession(chatId)
-        if (session.mode == UserMode.AWAITING_NEWS_MESSAGE) {
+        if (chatId == operatorChat && session.mode == UserMode.AWAITING_NEWS_MESSAGE) {
             sessionManager.updateSession(chatId, session.copy(mode = UserMode.MAIN_MENU))
             env.bot.sendMessage(ChatId.fromId(chatId), "Рассылка отменена.")
+            return
         }
-        if (env.message.chat.type == "private") onStartCommand(env)
+        if (chatId == operatorChat) env.message.from?.id?.let(support::clearSelection)
+        if (env.message.chat.type == "private") {
+            resetConversation(chatId, session.copy(lastClientMessageId = env.message.messageId))
+            showMainMenu(env.bot, chatId, editPrevious = false)
+        }
+    }
+
+    private fun resetConversation(chatId: Long, session: UserSession = sessionManager.getSession(chatId)) {
+        support.close(chatId)
+        flows.clear(chatId)
+        customPrices.clear(chatId)
+        aiDrafts.remove(chatId)
+        sessionManager.updateSession(chatId, session.copy(mode = UserMode.MAIN_MENU,
+            conversationHistory = mutableListOf(), currentCalculation = null, quotedTotal = null, creativeOrder = null))
     }
 
     fun handleAnyMessage(env: MessageHandlerEnvironment) {
         val message = env.message
-        val chatId = env.message.chat.id
-        if (chatId != operatorChat) metrics.add(Metric.MESSAGES)
-        if (chatId != operatorChat) userRepository.addUser(chatId)
-        val current = sessionManager.getSession(chatId)
-        if (current.userId == 0L) sessionManager.updateSession(
-            chatId, current.copy(userId = message.from?.id ?: chatId, name = message.from?.firstName)
-        )
-        val bot = env.bot
-
+        val chatId = message.chat.id
         val session = sessionManager.getSession(chatId)
+        if (chatId == operatorChat && handleManagerMessage(env, session)) return
+        if (message.chat.type != "private") return
 
-        if (chatId == operatorChat) {
-            logger.info("Сообщение от оператора. Текущий режим: {}", session.mode)
-            val repliedToMessage = message.replyToMessage
-            if (repliedToMessage != null) {
-                val originalMessageText = repliedToMessage.text ?: repliedToMessage.caption ?: ""
-                val userId = if (repliedToMessage.from?.id == botId && botId != null) parseUserIdFromMessage(originalMessageText) else null
-
-                if (userId != null) {
-                    val operatorText = message.text
-                    if (operatorText != null) {
-                        val delivered = bot.sendMessage(
-                            ChatId.fromId(userId), "Ответ менеджера:\n\n$operatorText".take(4096)
-                        ).fold({ true }, { false })
-                        if (delivered) archiveMessage(userId, ChatAuthor.OPERATOR, operatorText)
-                        else metrics.add(Metric.DELIVERY_ERRORS)
-                        bot.sendMessage(
-                            chatId = ChatId.fromId(chatId),
-                            text = if (delivered) "Ответ доставлен." else "Telegram не доставил ответ.",
-                            replyToMessageId = message.messageId
-                        )
-                    }
-                    return
-                }
-            }
-        }
-
-        if (session.mode == UserMode.AWAITING_NEWS_MESSAGE && chatId == operatorChat) {
-            logger.info("Поймано сообщение для рассылки от оператора {}.", chatId)
-            broadcastService.startBroadcast(env.message, env.bot)
-            sessionManager.updateSession(chatId, session.copy(mode = UserMode.MAIN_MENU))
-            logger.info("Оператор {} возвращен в режим {}", chatId, UserMode.MAIN_MENU)
-            return
-        }
-
-        if (env.message.chat.type != "private") return
+        metrics.add(Metric.MESSAGES)
+        if (chatId != operatorChat) userRepository.addUser(chatId)
+        sessionManager.updateSession(chatId, session.copy(
+            userId = if (session.userId != 0L) session.userId else message.from?.id ?: chatId,
+            name = session.name ?: message.from?.firstName,
+            lastClientMessageId = maxOf(session.lastClientMessageId, message.messageId)
+        ))
         archiveClient(message)
-        if (env.message.text != null) {
+        if (support.isOpen(chatId)) {
+            handleSupportMessage(env)
+        } else if (message.text != null) {
             onTextMessage(env.toTextHandlerEnvironment())
         } else {
             onFileReceived(env)
         }
     }
 
+    private fun handleManagerMessage(env: MessageHandlerEnvironment, session: UserSession): Boolean {
+        val message = env.message
+        val managerId = message.from?.id ?: return false
+        val anchor = message.replyToMessage?.takeIf { botId != null && it.from?.id == botId }
+        val repliedClient = anchor?.let { parseUserIdFromMessage(it.text ?: it.caption.orEmpty()) }
+        if (repliedClient != null) {
+            support.select(managerId, repliedClient)
+            relayManagerMessage(env, repliedClient)
+            return true
+        }
+        if (session.mode == UserMode.AWAITING_NEWS_MESSAGE) {
+            broadcastService.startBroadcast(message, env.bot)
+            sessionManager.updateSession(message.chat.id, session.copy(mode = UserMode.MAIN_MENU))
+            return true
+        }
+        if (message.chat.type == "private" && anchor == null) {
+            support.selectedBy(managerId)?.takeUnless { it == operatorChat }?.let {
+                relayManagerMessage(env, it)
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun relayManagerMessage(env: MessageHandlerEnvironment, client: Long) {
+        val message = env.message
+        val text = message.text
+        var deliveredId: Long? = null
+        if (text != null) {
+            env.bot.sendMessage(ChatId.fromId(client), "Менеджер:\n\n$text".take(4096), replyMarkup = keyboardFactory.customerSupport())
+                .fold({ deliveredId = it.messageId }, {})
+        } else {
+            env.bot.copyMessage(ChatId.fromId(client), ChatId.fromId(message.chat.id), message.messageId,
+                replyMarkup = keyboardFactory.customerSupport()).fold({ deliveredId = it?.result?.messageId }, {})
+        }
+        if (deliveredId == null) {
+            metrics.add(Metric.DELIVERY_ERRORS)
+            env.bot.sendMessage(ChatId.fromId(operatorChat), "Сообщение пока не доставлено. Его можно отправить ещё раз.",
+                replyToMessageId = message.messageId)
+            return
+        }
+        val current = sessionManager.getSession(client)
+        aiDrafts.remove(client)
+        flows.clear(client)
+        customPrices.clear(client)
+        sessionManager.updateSession(client, current.copy(mode = UserMode.AWAITING_OPERATOR_QUERY,
+            conversationHistory = mutableListOf(), lastBotMessageId = deliveredId, lastBotMessageWasPhoto = text == null))
+        support.open(client)
+        archiveMessage(client, ChatAuthor.OPERATOR, text ?: message.caption ?: "Вложение от менеджера")
+    }
+
+    private fun handleSupportMessage(env: MessageHandlerEnvironment) {
+        val message = env.message
+        val chatId = message.chat.id
+        val name = sessionManager.getSession(chatId).name.orEmpty()
+        if (message.text != null) {
+            if (!deliver(env.bot, chatId, "Продолжение диалога · $name\n\n${message.text}")) {
+                sendOrEditMessage(env.bot, chatId, "Пока не удалось передать сообщение менеджеру. Можно отправить его ещё раз.",
+                    keyboardFactory.customerSupport(), editPrevious = false)
+            }
+        } else {
+            var copied = false
+            if (operatorChat != 0L) env.bot.copyMessage(
+                ChatId.fromId(operatorChat), ChatId.fromId(chatId), message.messageId
+            ).fold({ copied = it?.result != null }, {})
+            if (!copied) {
+                metrics.add(Metric.DELIVERY_ERRORS)
+                sendOrEditMessage(env.bot, chatId, "Не получилось передать вложение. Попробуйте прикрепить его как файл.",
+                    keyboardFactory.customerSupport(), editPrevious = false)
+            } else {
+                deliver(env.bot, chatId, "Вложение от клиента · $name")
+            }
+        }
+    }
+
     fun onTextMessage(env: TextHandlerEnvironment) {
         val chatId = env.message.chat.id
         val text = env.message.text.orEmpty()
+        aiDrafts.remove(chatId)
         if (flows.text(chatId, text) { body, buttons -> showFlow(env.bot, chatId, body, buttons) }) return
         if (customPrices.text(chatId, text, { body, buttons -> showFlow(env.bot, chatId, body, buttons) }) {
             metrics.add(Metric.QUOTES)
@@ -254,25 +320,28 @@ class ResponseHandler(
 
         when (session.mode) {
             UserMode.AWAITING_NAME -> handleNameInput(env, text)
-            UserMode.MAIN_MENU, UserMode.LLM_CHAT -> {
-                settings.faqs.firstOrNull { it.matches(text) }?.let {
+            UserMode.MAIN_MENU -> {
+                val words = text.trim().split(Regex("\\s+")).size
+                val shortQuestion = words <= 6 && text.length <= 70 && !ORDER_INTENT.containsMatchIn(text) && text.none(Char::isDigit)
+                settings.faqs.firstOrNull {
+                    it.matches(text) && (it.exact || shortQuestion || it !in AzarinDefaults.faqs)
+                }?.let {
                     metrics.add(Metric.FAQ)
                     sendOrEditMessage(env.bot, chatId, it.answer, keyboardFactory.buildAfterCannedResponseMenu(),
                         editPrevious = false, markdown = false)
                     return
                 }
-                val wordCount = text.split(Regex("\\s+")).count()
-                if (settings.originalFaqs && wordCount <= MAX_WORDS_FOR_CANNED) {
-                    val cannedResponse = CannedResponses.findResponse(text)
-                    if (cannedResponse != null) {
+                if (settings.originalFaqs && shortQuestion && words <= MAX_WORDS_FOR_CANNED) {
+                    CannedResponses.findResponse(text)?.let {
                         metrics.add(Metric.FAQ)
-                        sendOrEditMessage(env.bot, chatId, cannedResponse, keyboardFactory.buildAfterCannedResponseMenu(), editPrevious = false)
+                        sendOrEditMessage(env.bot, chatId, it, keyboardFactory.buildAfterCannedResponseMenu(), editPrevious = false)
                         return
                     }
                 }
-
                 handleLlmChat(env, text)
             }
+            UserMode.LLM_CHAT -> handleLlmChat(env, text)
+
             UserMode.AWAITING_OPERATOR_QUERY -> handleOperatorQuery(env, text)
             UserMode.CALC_AWAITING_QUANTITY -> handleQuantitySelected(env.bot, chatId, text)
             UserMode.CALC_AWAITING_DIMENSIONS -> handleDimensionsSelected(env.bot, chatId, text)
@@ -308,7 +377,8 @@ class ResponseHandler(
 
             else -> {
                 logger.warn("Получено текстовое сообщение в необрабатываемом режиме: {}", session.mode)
-                sendOrEditMessage(env.bot, chatId, "Пожалуйста, используйте кнопки для выбора.", null, editPrevious = false)
+                sendOrEditMessage(env.bot, chatId, "Я могу продолжить расчёт по кнопкам. Если у вас другой вопрос, напишите его консультанту.",
+                    keyboardFactory.buildAfterCannedResponseMenu(), editPrevious = false)
             }
         }
     }
@@ -316,10 +386,15 @@ class ResponseHandler(
     fun onCallbackQuery(env: CallbackQueryHandlerEnvironment) {
         val chatId = env.callbackQuery.message?.chat?.id ?: return
         val callbackData = env.callbackQuery.data
+        if (chatId == operatorChat && callbackData.startsWith("manager:")) {
+            handleManagerCallback(env)
+            return
+        }
+        if (env.callbackQuery.message?.chat?.type != "private") return
         metrics.add(Metric.CLICKS)
         val current = sessionManager.getSession(chatId)
         if (env.callbackQuery.message?.messageId != current.lastBotMessageId) {
-            env.bot.answerCallbackQuery(env.callbackQuery.id, text = "Эта кнопка устарела. Откройте /start.")
+            env.bot.answerCallbackQuery(env.callbackQuery.id, text = "Эта кнопка из предыдущего сообщения. Используйте кнопки внизу чата.")
             return
         }
         env.bot.answerCallbackQuery(env.callbackQuery.id)
@@ -340,6 +415,13 @@ class ResponseHandler(
         customPrices.clear(chatId)
 
         when {
+            callbackData.startsWith(KeyboardFactory.AI_CONFIRM_PREFIX) ->
+                confirmAiOrder(env.bot, chatId, callbackData.removePrefix(KeyboardFactory.AI_CONFIRM_PREFIX))
+            callbackData == KeyboardFactory.SUPPORT_CLOSE -> {
+                resetConversation(chatId)
+                sendOrEditMessage(env.bot, chatId, "Диалог завершён. Если понадобится помощь, напишите нам снова.",
+                    keyboardFactory.buildMainMenu(), editPrevious = false, markdown = false)
+            }
             callbackData == KeyboardFactory.START_CHAT_CALLBACK -> startLlmChat(env.bot, chatId)
             callbackData == KeyboardFactory.CONTACT_OPERATOR_CALLBACK -> startOperatorQuery(env.bot, chatId)
             callbackData == KeyboardFactory.CALCULATE_ORDER_CALLBACK -> startCalculation(env.bot, chatId)
@@ -383,9 +465,7 @@ class ResponseHandler(
             }
 
             callbackData == KeyboardFactory.BACK_TO_MAIN_MENU_CALLBACK -> {
-                val session = sessionManager.getSession(chatId)
-                sessionManager.updateSession(chatId, session.copy(mode = UserMode.MAIN_MENU, currentCalculation = null,
-                    conversationHistory = mutableListOf(), creativeOrder = null))
+                resetConversation(chatId)
                 showMainMenu(env.bot, chatId)
             }
 
@@ -468,6 +548,25 @@ class ResponseHandler(
         }
     }
 
+    private fun handleManagerCallback(env: CallbackQueryHandlerEnvironment) {
+        val message = env.callbackQuery.message ?: return
+        val sender = env.callbackQuery.from.id
+        val value = env.callbackQuery.data
+        if (value == KeyboardFactory.MANAGER_CLOSE) {
+            support.clearSelection(sender)
+            env.bot.answerCallbackQuery(env.callbackQuery.id, text = "Активный диалог снят.")
+            return
+        }
+        val client = value.removePrefix(KeyboardFactory.MANAGER_OPEN_PREFIX).toLongOrNull() ?: return
+        if (client != parseUserIdFromMessage(message.text ?: message.caption.orEmpty())) return
+        support.select(sender, client)
+        env.bot.answerCallbackQuery(env.callbackQuery.id, text = "Диалог открыт.")
+        val how = if (message.chat.type == "private" && client != operatorChat) "Следующие сообщения в этом чате будут переданы клиенту."
+            else "Ответьте на это сообщение, чтобы передать текст или файл клиенту."
+        env.bot.sendMessage(ChatId.fromId(operatorChat), "Диалог с клиентом\n$how\n\n👤 UserID::$client::",
+            replyMarkup = keyboardFactory.managerSelection())
+    }
+
     fun onFileReceived(env: MessageHandlerEnvironment) {
         val chatId = env.message.chat.id
         val session = sessionManager.getSession(chatId)
@@ -514,7 +613,8 @@ class ResponseHandler(
 
     private fun deliver(bot: Bot, chatId: Long, text: String): Boolean {
         val delivered = operatorChat != 0L && bot.sendMessage(
-            ChatId.fromId(operatorChat), "${text.take(3900)}\n\n👤 UserID::$chatId::"
+            ChatId.fromId(operatorChat), "${text.take(3900)}\n\n👤 UserID::$chatId::",
+            replyMarkup = keyboardFactory.managerTicket(chatId)
         ).fold({ true }, { false })
         if (!delivered) metrics.add(Metric.DELIVERY_ERRORS)
         return delivered
@@ -542,24 +642,25 @@ class ResponseHandler(
 
     private fun startLlmChat(bot: Bot, chatId: Long) {
         val session = sessionManager.getSession(chatId)
-        sessionManager.updateSession(chatId, session.copy(mode = UserMode.LLM_CHAT))
-        sendOrEditMessage(
-            bot = bot,
-            chatId = chatId,
-            text = textProvider.get("callback.chat.prompt"),
-            replyMarkup = keyboardFactory.buildBackToMainMenuKeyboard()
-        )
+        if (session.mode != UserMode.LLM_CHAT) {
+            resetConversation(chatId, session)
+            sessionManager.updateSession(chatId, sessionManager.getSession(chatId).copy(mode = UserMode.LLM_CHAT))
+        }
+        sendOrEditMessage(bot, chatId, "Расскажите, что хотите напечатать или узнать. Можно написать своими словами — я уточню детали и при необходимости соберу заявку.",
+            keyboardFactory.aiChat(), editPrevious = false, markdown = false)
     }
 
     private fun startOperatorQuery(bot: Bot, chatId: Long) {
+        if (operatorChat == 0L) {
+            sendOrEditMessage(bot, chatId, "Чат менеджера сейчас недоступен. Контакты типографии есть в меню.",
+                keyboardFactory.buildMainMenu(), editPrevious = false, markdown = false)
+            return
+        }
+        resetConversation(chatId)
         val session = sessionManager.getSession(chatId)
         sessionManager.updateSession(chatId, session.copy(mode = UserMode.AWAITING_OPERATOR_QUERY))
-        sendOrEditMessage(
-            bot = bot,
-            chatId = chatId,
-            text = textProvider.get("callback.operator.prompt"),
-            replyMarkup = keyboardFactory.buildBackToMainMenuKeyboard()
-        )
+        sendOrEditMessage(bot, chatId, "Напишите, с чем помочь, и я передам ваше сообщение менеджеру. Ответ появится здесь, в этом же диалоге.",
+            keyboardFactory.customerSupport(), editPrevious = false, markdown = false)
     }
 
     private fun handleOperatorQuery(env: TextHandlerEnvironment, text: String) {
@@ -567,12 +668,12 @@ class ResponseHandler(
         val session = sessionManager.getSession(chatId)
         if (deliver(env.bot, chatId, "Вопрос менеджеру · ${session.name.orEmpty()}\n\n$text")) {
             metrics.add(Metric.OPERATOR)
-            sessionManager.updateSession(chatId, session.copy(mode = UserMode.MAIN_MENU))
-            sendOrEditMessage(env.bot, chatId, "Сообщение отправлено. Менеджер ответит в этом чате.",
-                keyboardFactory.buildMainMenu(), editPrevious = false)
+            support.open(chatId)
+            sendOrEditMessage(env.bot, chatId, "Передал ваше сообщение. Менеджер ответит здесь. Если хотите что-то добавить, просто напишите следом.",
+                keyboardFactory.customerSupport(), editPrevious = false, markdown = false)
         } else {
-            sendOrEditMessage(env.bot, chatId, "Сообщение пока не доставлено. Можете отправить его ещё раз.",
-                keyboardFactory.buildBackToMainMenuKeyboard(), editPrevious = false)
+            sendOrEditMessage(env.bot, chatId, "Пока не удалось передать сообщение. Попробуйте отправить его ещё раз.",
+                keyboardFactory.customerSupport(), editPrevious = false, markdown = false)
         }
     }
 
@@ -584,19 +685,18 @@ class ResponseHandler(
             currentCalculation = CalculationData(), quotedTotal = null
         ))
 
-        sendOrEditPhotoMessage(
+        sendPhotoMessage(
             bot = bot,
             chatId = chatId,
             photoResourcePath = "img/TypographyBotLogo.png",
             text = textProvider.get("calc.prompt.choose_product"),
-            replyMarkup = keyboardFactory.buildCalcProductTypeMenu(),
-            editPrevious = true
+            replyMarkup = keyboardFactory.buildCalcProductTypeMenu()
         )
     }
 
     private fun handleLlmChat(env: TextHandlerEnvironment, text: String) {
         val chatId = env.message.chat.id
-        requestAi(env.bot, chatId, text, roleFor(chatId, text), remember = true)
+        requestAi(env.bot, chatId, text, roleFor(chatId, text))
     }
 
     private fun roleFor(chatId: Long, text: String): ModelRole {
@@ -605,28 +705,63 @@ class ResponseHandler(
         return if (complex && RequestLimiter.isAllowed(chatId, LimitType.COMPLEX_LLM_REQUEST)) ModelRole.SMART else ModelRole.FAST
     }
 
-    private fun requestAi(bot: Bot, chatId: Long, text: String, role: ModelRole, remember: Boolean = false) {
-        val session = sessionManager.getSession(chatId)
-        val prompt = "Ты консультант типографии ${settings.shop}. Контакты: ${settings.information}. " +
-            "Цены и сроки подтверждает менеджер. Предлагай калькулятор или обращение к менеджеру.\n${settings.instructions}"
-        val history = synchronized(session.conversationHistory) { session.conversationHistory.toList() }
-        val submitted = jobQueue.submit(LlmJob(chatId, prompt, if (remember) history else emptyList(), text, role) { answer ->
-            val current = sessionManager.getSession(chatId)
-            if (current.conversationHistory !== session.conversationHistory || current.mode != session.mode) return@LlmJob
-            if (remember && answer != null) synchronized(current.conversationHistory) {
-                current.conversationHistory.add(text to answer)
-                while (current.conversationHistory.size > 4) current.conversationHistory.removeFirst()
-            }
-            sendOrEditMessage(bot, chatId,
-                answer?.take(3700)?.plus("\n\nОтвет ИИ. Детали заказа подтвердит менеджер.")
-                    ?: "Модель недоступна. Попробуйте ещё раз или напишите менеджеру.",
+    private fun requestAi(bot: Bot, chatId: Long, text: String, role: ModelRole) {
+        if (models.select(role) == null) {
+            sendOrEditMessage(bot, chatId, "Для такого вопроса лучше подключить менеджера. Нажмите «Написать менеджеру», и я помогу передать сообщение.",
                 keyboardFactory.buildMainMenu(), editPrevious = false, markdown = false)
-        })
-        if (!submitted) {
-            val message = if (models.select(role) == null) "Вы можете задать этот вопрос менеджеру."
-                else "Предыдущий запрос ещё обрабатывается или очередь заполнена. Попробуйте чуть позже."
-            sendOrEditMessage(bot, chatId, message, keyboardFactory.buildMainMenu(), editPrevious = false)
+            return
         }
+        val starting = sessionManager.getSession(chatId)
+        if (starting.mode != UserMode.LLM_CHAT) {
+            resetConversation(chatId, starting)
+            sessionManager.updateSession(chatId, sessionManager.getSession(chatId).copy(mode = UserMode.LLM_CHAT))
+        }
+        val session = sessionManager.getSession(chatId)
+        val history = session.conversationHistory
+        val submitted = jobQueue.submit(LlmJob(
+            chatId, aiPrompt, emptyList(), text, role,
+            historyFrom = { synchronized(history) { history.toList() } },
+            isCurrent = {
+                val current = sessionManager.getSession(chatId)
+                current.mode == UserMode.LLM_CHAT && current.conversationHistory === history
+            }
+        ) { answer ->
+            val current = sessionManager.getSession(chatId)
+            val reply = answer?.let(AiReply::read)
+            val draft = reply?.order?.takeIf { current.lastClientMessageId == session.lastClientMessageId }
+            val message = if (draft != null) {
+                aiDrafts[chatId] = draft
+                "${reply.text.take(1800).ifBlank { "Подготовил черновик. Проверьте детали." }}\n\n${draft.summary()}\n\nЕсли всё верно, отправьте заявку кнопкой. Правки можно написать здесь."
+            } else {
+                val plain = reply?.text.orEmpty()
+                if (reply?.order != null) "Спасибо, учту следующее сообщение и обновлю детали заявки."
+                else plain.ifBlank { "Пока не получилось подготовить ответ. Можете повторить вопрос или написать менеджеру." }
+            }
+            if (reply != null && (reply.text.isNotBlank() || reply.order != null)) synchronized(history) {
+                val turn = if (draft == null) reply.text else listOf(reply.text, draft.summary()).joinToString("\n")
+                history.add(text.take(2400) to turn.take(2400))
+                while (history.size > 24) history.removeFirst()
+            }
+            sendOrEditMessage(bot, chatId, message, keyboardFactory.aiChat(draft?.id), editPrevious = false, markdown = false)
+        })
+        if (!submitted) sendOrEditMessage(bot, chatId,
+            "Я ещё разбираю предыдущие сообщения. Попробуйте добавить детали через несколько секунд.",
+            keyboardFactory.aiChat(), editPrevious = false, markdown = false)
+    }
+
+    private fun confirmAiOrder(bot: Bot, chatId: Long, id: String) {
+        val current = sessionManager.getSession(chatId)
+        val draft = aiDrafts[chatId]?.takeIf { it.id == id && current.mode == UserMode.LLM_CHAT } ?: return
+        if (!deliver(bot, chatId, "Новая заявка из консультации · ${current.name.orEmpty()}\n\n${draft.summary()}")) {
+            sendOrEditMessage(bot, chatId, "Пока не удалось передать заявку. Черновик сохранён, его можно отправить ещё раз.",
+                keyboardFactory.aiChat(draft.id), editPrevious = false, markdown = false)
+            return
+        }
+        metrics.add(Metric.ORDERS)
+        resetConversation(chatId)
+        support.open(chatId)
+        sendOrEditMessage(bot, chatId, "Заявка у менеджера. Если хотите добавить детали, напишите их здесь — я передам.",
+            keyboardFactory.customerSupport(), editPrevious = false, markdown = false)
     }
 
     private fun handleProductTypeSelected(bot: Bot, chatId: Long, productType: String) {
@@ -673,7 +808,7 @@ class ResponseHandler(
                 return
             }
         }
-        sendOrEditPhotoMessage(
+        sendPhotoMessage(
             bot = bot,
             chatId = chatId,
             photoResourcePath = photoPath,
@@ -890,70 +1025,34 @@ class ResponseHandler(
         }
     }
 
-    private fun sendOrEditPhotoMessage(
+    private fun sendPhotoMessage(
         bot: Bot,
         chatId: Long,
         photoResourcePath: String?,
         text: String,
         replyMarkup: InlineKeyboardMarkup?,
-        editPrevious: Boolean = true
+        markdown: Boolean = true
     ) {
         val session = sessionManager.getSession(chatId)
-        val messageIdToDelete = if (editPrevious) session.lastBotMessageId else null
-
-        if (messageIdToDelete != null) {
-            bot.deleteMessage(chatId = ChatId.fromId(chatId), messageId = messageIdToDelete)
-        }
-
-        var finalMessageId: Long? = null
-
-        if (photoResourcePath != null) {
-            val photoStream = javaClass.classLoader.getResourceAsStream(photoResourcePath)
-
-            if (photoStream == null) {
-                logger.error("Не удалось найти ресурс изображения: $photoResourcePath. Отправляю только текст.")
-                sendOrEditMessage(bot, chatId, text, replyMarkup, editPrevious = false)
-                return
-            }
-
-            val photoBytes = photoStream.readBytes()
-            photoStream.close()
-
-            val telegramFile = TelegramFile.ByByteArray(
-                fileBytes = photoBytes,
-                filename = "photo.png"
-            )
-
+        val photo = photoResourcePath?.let { javaClass.classLoader.getResourceAsStream(it)?.use { stream -> stream.readBytes() } }
+        if (photo != null) {
+            val fitsCaption = text.length <= 1024
+            var photoId: Long? = null
             bot.sendPhoto(
                 chatId = ChatId.fromId(chatId),
-                photo = telegramFile,
-                caption = text,
-                replyMarkup = replyMarkup,
-                parseMode = ParseMode.MARKDOWN
-            ).fold(
-                { response -> finalMessageId = response?.result?.messageId },
-                { error ->
-                    logger.error("Не удалось отправить сообщение с фото: $error")
-                }
-            )
-        } else {
-            bot.sendMessage(
-                chatId = ChatId.fromId(chatId),
-                text = text,
-                replyMarkup = replyMarkup,
-                parseMode = ParseMode.MARKDOWN
-            ).fold(
-                { response -> finalMessageId = response.messageId },
-                { error ->
-                    logger.error("Не удалось отправить текстовое сообщение: $error")
-                }
-            )
+                photo = TelegramFile.ByByteArray(photo, "typography.png"),
+                caption = text.takeIf { fitsCaption },
+                replyMarkup = replyMarkup.takeIf { fitsCaption },
+                parseMode = ParseMode.MARKDOWN.takeIf { markdown }
+            ).fold({ photoId = it?.result?.messageId }, {})
+            val sentId = photoId
+            if (sentId != null && fitsCaption) {
+                sessionManager.updateMessage(chatId, session, sentId, photo = true)
+                archiveMessage(chatId, ChatAuthor.BOT, text)
+                return
+            }
         }
-
-        finalMessageId?.let {
-            sessionManager.updateMessage(chatId, session, it)
-            archiveMessage(chatId, ChatAuthor.BOT, text)
-        }
+        sendOrEditMessage(bot, chatId, text, replyMarkup, editPrevious = false, markdown = markdown)
     }
 
     private fun handleSubmitOrder(bot: Bot, chatId: Long) {
@@ -978,7 +1077,7 @@ class ResponseHandler(
             sendOrEditMessage(bot, chatId, "Задайте вопрос ещё раз.", keyboardFactory.buildMainMenu())
             return
         }
-        requestAi(bot, chatId, question, roleFor(chatId, question), remember = true)
+        requestAi(bot, chatId, question, roleFor(chatId, question))
     }
 
     private fun startImageGeneration(bot: Bot, chatId: Long) {
@@ -1039,7 +1138,7 @@ class ResponseHandler(
                         sessionManager.updateSession(chatId, session.copy(
                             mode = UserMode.IMAGE_GEN_AWAITING_ACTION,
                             creativeOrder = it,
-                            lastBotMessageId = sentMessage.messageId
+                            lastBotMessageId = sentMessage.messageId, lastBotMessageWasPhoto = true
                         ))
                     }
                 }

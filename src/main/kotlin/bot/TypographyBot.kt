@@ -23,7 +23,7 @@ import java.time.Duration
 
 private const val TELEGRAM_API = "https://api.telegram.org/"
 
-class TypographyBot(
+class TypographyBot internal constructor(
     private val handler: ResponseHandler,
     botToken: String,
     private val operatorChat: Long,
@@ -60,7 +60,7 @@ class TypographyBot(
             command("news_message") { if (message.chat.accepted() && message.addressedHere()) handler.onNewsMessageCommand(this) }
             command("cancel") { if (message.chat.accepted() && message.addressedHere()) handler.onCancelCommand(this) }
             callbackQuery {
-                if (callbackQuery.message?.chat?.type == "private") {
+                if (callbackQuery.message?.chat?.accepted() == true) {
                     onUpdate()
                     handler.onCallbackQuery(this)
                 }

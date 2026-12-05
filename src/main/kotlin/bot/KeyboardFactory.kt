@@ -16,6 +16,10 @@ class KeyboardFactory(
 
     companion object {
         const val START_CHAT_CALLBACK = "start_chat"
+        const val AI_CONFIRM_PREFIX = "ai:send:"
+        const val SUPPORT_CLOSE = "support:leave"
+        const val MANAGER_OPEN_PREFIX = "manager:open:"
+        const val MANAGER_CLOSE = "manager:leave"
         const val CALCULATE_ORDER_CALLBACK = "calculate_order"
         const val CONTACT_OPERATOR_CALLBACK = "contact_operator"
 
@@ -63,11 +67,29 @@ class KeyboardFactory(
         add(listOf(InlineKeyboardButton.CallbackData("Рассчитать стоимость", CALCULATE_ORDER_CALLBACK)))
         if (hasFlows) add(listOf(InlineKeyboardButton.CallbackData("Оставить заявку", "flow:menu")))
         add(listOf(InlineKeyboardButton.CallbackData("Передать макет", SEND_FILE_CALLBACK),
-            InlineKeyboardButton.CallbackData("Менеджер", CONTACT_OPERATOR_CALLBACK)))
+            InlineKeyboardButton.CallbackData("Написать менеджеру", CONTACT_OPERATOR_CALLBACK)))
         if (hasAi) add(listOf(InlineKeyboardButton.CallbackData("Спросить ИИ", START_CHAT_CALLBACK)))
         if (hasImages) add(listOf(InlineKeyboardButton.CallbackData("Придумать дизайн", GENERATE_IMAGE_CALLBACK)))
         add(listOf(InlineKeyboardButton.CallbackData("Контакты и макеты", INFO_CALLBACK)))
     })
+
+    fun aiChat(draftId: String? = null): InlineKeyboardMarkup = InlineKeyboardMarkup.create(buttons = buildList {
+        if (draftId != null) add(listOf(InlineKeyboardButton.CallbackData("Отправить заявку менеджеру", "$AI_CONFIRM_PREFIX$draftId")))
+        add(listOf(InlineKeyboardButton.CallbackData("Написать менеджеру", CONTACT_OPERATOR_CALLBACK)))
+        add(listOf(InlineKeyboardButton.CallbackData("Завершить чат с ИИ", BACK_TO_MAIN_MENU_CALLBACK)))
+    })
+
+    fun customerSupport(): InlineKeyboardMarkup = InlineKeyboardMarkup.create(
+        listOf(InlineKeyboardButton.CallbackData("Завершить диалог", SUPPORT_CLOSE))
+    )
+
+    fun managerTicket(chatId: Long): InlineKeyboardMarkup = InlineKeyboardMarkup.create(
+        listOf(InlineKeyboardButton.CallbackData("Открыть диалог", "$MANAGER_OPEN_PREFIX$chatId"))
+    )
+
+    fun managerSelection(): InlineKeyboardMarkup = InlineKeyboardMarkup.create(
+        listOf(InlineKeyboardButton.CallbackData("Выйти из диалога", MANAGER_CLOSE))
+    )
 
     fun buildCalcProductTypeMenu(): InlineKeyboardMarkup = InlineKeyboardMarkup.create(buttons = buildList {
         add(listOf(InlineKeyboardButton.CallbackData("Значки", CALC_PT_BADGE_CALLBACK)))
