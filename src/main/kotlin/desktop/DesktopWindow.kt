@@ -52,6 +52,18 @@ internal class DesktopWindow(private val files: AppFiles) {
 
     private val token = JPasswordField(saved.token, 31)
     private val operator = field(saved.operatorChat.takeUnless { it == 0L }?.toString().orEmpty())
+    private var verifiedBot: String? = null
+    private val detected = label("Жду команду /chatid в Telegram.", 13f, color = muted)
+    private val useDetected = action("Подставить ID") {
+        runtime.detectedChat?.let { operator.text = it.id.toString() }
+    }.apply { isEnabled = false }
+    private val openBot = action("Открыть бота в Telegram") {
+        val username = verifiedBot ?: runtime.username
+        if (username != null && username.matches(Regex("@[A-Za-z0-9_]+"))) {
+            runCatching { Desktop.getDesktop().browse(java.net.URI.create("https://t.me/${username.drop(1)}")) }
+                .onFailure { status("Найдите $username в Telegram.") }
+        }
+    }.apply { isEnabled = false }
     private val shop = field(saved.shop)
     private val greeting = area(saved.greeting)
     private val contacts = area(saved.information, 4)
@@ -248,15 +260,21 @@ internal class DesktopWindow(private val files: AppFiles) {
             background("Проверяю токен…", "") {
                 AppSettings(token = value).validateTelegram()
                 TypographyBot.checkToken(value)
-            }.whenDone { account -> status("Токен подтверждён: $account") }
-        }),
+            }.whenDone { account ->
+                verifiedBot = account
+                refreshStatus()
+                status("Токен подтверждён: $account")
+            }
+        }, openBot),
         Box.createVerticalStrut(18),
         fields("ID чата менеджера" to operator),
+        row(detected, useDetected),
+        Box.createVerticalStrut(8),
         note("1. Проверьте токен и нажмите «Запустить бота». Пока оставьте ID пустым.\n\n" +
             "2. Для личной приёмной откройте бота по имени из проверки и отправьте /chatid. " +
             "Для общей приёмной создайте группу, добавьте именно этого бота и отправьте /chatid@ИмяВашегоБота. " +
             "После @ укажите username бота без пробелов. Боту нужны права отправлять сообщения.\n\n" +
-            "3. Из ответа «ID этого чата» скопируйте только целое число, включая минус. " +
+            "3. Когда появится чат, нажмите «Подставить ID». Можно также скопировать число из ответа бота вместе с минусом. " +
             "Например, -1001234567890 для группы. Вставьте его выше, отправьте тест и нажмите «Применить и перезапустить».\n\n" +
             "Если бот молчит, проверьте, что панель показывает «Бот запущен», команда адресована вашему боту, " +
             "а другой экземпляр с этим токеном остановлен."),
@@ -336,10 +354,21 @@ internal class DesktopWindow(private val files: AppFiles) {
         chats.refresh()
         val started = runtime.startedAt
         val running = started != null
+        openBot.isEnabled = (verifiedBot ?: runtime.username)?.startsWith('@') == true
+        val chat = runtime.detectedChat
+        useDetected.isEnabled = chat != null && !busy
+        detected.text = when {
+            chat != null -> "${chat.name.ifBlank { if (chat.type == "private") "Личный чат" else "Группа" }} · ID ${chat.id}"
+            runtime.issue.isNotEmpty() -> runtime.issue
+            else -> "Жду команду /chatid в Telegram."
+        }
+        detected.toolTipText = detected.text
+        status.toolTipText = runtime.issue.takeIf(String::isNotEmpty)
         status.text = when {
             applying && busy -> "Подключение"
             !running -> "Бот остановлен"
-            runtime.issue.isNotEmpty() -> "Сбой Telegram · ${runtime.username}"
+            runtime.issue.isNotEmpty() -> "Сбой Bot API · ${runtime.username}"
+            runtime.lastPollAt == null -> "Подключение Bot API · ${runtime.username}"
             else -> "Бот запущен · ${runtime.username}"
         }
         status.foreground = if (running && runtime.issue.isEmpty()) accent else ink

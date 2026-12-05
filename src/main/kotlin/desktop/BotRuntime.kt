@@ -14,6 +14,8 @@ import org.example.utils.TextProvider
 import java.time.Instant
 import java.nio.file.Path
 
+data class ChatDetection(val id: Long, val type: String, val name: String)
+
 class BotRuntime(private val directory: Path, private val apiAddress: String = "https://api.telegram.org/") {
     private var running: ActiveBot? = null
     val users = UserRepository(directory.resolve("users.txt").toString())
@@ -25,6 +27,10 @@ class BotRuntime(private val directory: Path, private val apiAddress: String = "
     @Volatile var username: String? = null
         private set
     @Volatile var lastUpdate: Instant? = null
+        private set
+    @Volatile var lastPollAt: Instant? = null
+        private set
+    @Volatile var detectedChat: ChatDetection? = null
         private set
     @Volatile var issue: String = ""
         private set
@@ -46,8 +52,11 @@ class BotRuntime(private val directory: Path, private val apiAddress: String = "
         val handler = ResponseHandler(SessionManager(), messages, queue, CalculatorService(prices, messages),
             prices, ComplexityAnalyzer(), users, broadcast, settings, models, metrics, catalog.customItems, chats)
         val telegram = TypographyBot(handler, requireNotNull(telegramToken(settings.token)), settings.operatorChat,
-            account.removePrefix("@"), onIssue = { issue = "Сбой получения обновлений Telegram. Проверьте интернет и другие запуски бота." },
-            onUpdate = { lastUpdate = Instant.now(); issue = "" }, apiAddress = apiAddress)
+            account.removePrefix("@"), onIssue = { issue = it },
+            onHealthy = { lastPollAt = Instant.now(); issue = "" },
+            onUpdate = { lastUpdate = Instant.now() },
+            onChatDetected = { detectedChat = ChatDetection(it.id, it.type, it.title ?: it.firstName.orEmpty()) },
+            apiAddress = apiAddress)
         val active = ActiveBot(telegram, handler, queue, broadcast)
         try {
             telegram.start()
@@ -66,6 +75,8 @@ class BotRuntime(private val directory: Path, private val apiAddress: String = "
         running = null
         startedAt = null
         lastUpdate = null
+        lastPollAt = null
+        detectedChat = null
         issue = ""
         metrics.flush()
     }

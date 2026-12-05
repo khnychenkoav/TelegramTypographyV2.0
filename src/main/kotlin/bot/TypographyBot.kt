@@ -28,8 +28,10 @@ class TypographyBot(
     botToken: String,
     private val operatorChat: Long,
     private val username: String,
-    onIssue: () -> Unit,
+    onIssue: (String) -> Unit,
+    onHealthy: () -> Unit,
     onUpdate: () -> Unit,
+    onChatDetected: (Chat) -> Unit,
     apiAddress: String = TELEGRAM_API
 ) {
     private fun Chat.accepted() = type == "private" || id == operatorChat
@@ -43,10 +45,18 @@ class TypographyBot(
         apiUrl = apiAddress
         token = botToken
         logLevel = LogLevel.None
+        timeout = POLL_SECONDS
+        httpClientInterceptors = listOf(PollingTransport(onHealthy))
         dispatch {
-            telegramError { onIssue() }
+            telegramError { onIssue(describePollingError(error.getErrorMessage())) }
             command("start") { if (message.chat.type == "private" && message.addressedHere()) { onUpdate(); handler.onStartCommand(this) } }
-            command("chatid") { if (message.addressedHere()) { onUpdate(); handler.onChatIdCommand(this) } }
+            command("chatid") {
+                if (message.addressedHere()) {
+                    onUpdate()
+                    onChatDetected(message.chat)
+                    handler.onChatIdCommand(this)
+                }
+            }
             command("news_message") { if (message.chat.accepted() && message.addressedHere()) handler.onNewsMessageCommand(this) }
             command("cancel") { if (message.chat.accepted() && message.addressedHere()) handler.onCancelCommand(this) }
             callbackQuery {

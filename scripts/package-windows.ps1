@@ -1,6 +1,6 @@
 param(
     [ValidatePattern('^\d+\.\d+\.\d+$')]
-    [string]$Version = '2.2.0'
+    [string]$Version = '2.2.2'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -48,8 +48,14 @@ try {
     & $jpackage --type app-image --dest $imageDir --name TypographyBot --app-version $Version `
         --input 'build/install/TypographyBot/lib' --main-jar "TypographyBot-$Version.jar" `
         --main-class org.example.MainKt --vendor 'TypographyBot' --java-options '-Dfile.encoding=UTF-8' `
-        --add-modules 'java.base,java.desktop,java.logging,java.net.http,java.naming,java.sql,java.management,java.xml,jdk.crypto.ec'
+        --add-modules 'java.base,java.desktop,java.logging,java.net.http,java.naming,java.sql,java.management,java.xml,jdk.crypto.ec,jdk.unsupported'
     if ($LASTEXITCODE -ne 0) { throw 'Failed to build the portable Windows app.' }
+
+    # Gson in the Telegram SDK uses jdk.unsupported to decode updates with no no-argument constructor.
+    $runtimeModules = Get-Content -LiteralPath (Join-Path $bundle 'runtime/release') | Where-Object { $_ -like 'MODULES=*' }
+    if ($runtimeModules -notmatch '(?:[" ])jdk\.unsupported(?:[" ]|$)') {
+        throw 'The packaged runtime is missing jdk.unsupported (required by the Telegram SDK).'
+    }
 
     $generatedInstaller = Join-Path $installers "TypographyBot-$Version.exe"
     if (Test-Path -LiteralPath $generatedInstaller) { Remove-Item -LiteralPath $generatedInstaller -Force }

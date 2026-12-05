@@ -15,12 +15,16 @@ class TelegramJourneyTest {
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         val updates = LinkedBlockingQueue<String>()
         val sent = LinkedBlockingQueue<Map<String, String>>()
+        val polls = LinkedBlockingQueue<Pair<String, Map<String, String>>>()
         val message = """{"message_id":77,"date":1700000000,"chat":{"id":99,"type":"private","first_name":"Клиент"}}"""
         server.createContext("/") { exchange ->
             val rawBody = exchange.requestBody.bufferedReader(Charsets.UTF_8).use { it.readText() }
             val result = when (exchange.requestURI.path.substringAfterLast('/')) {
                 "getMe" -> """{"id":12345,"is_bot":true,"first_name":"Панель","username":"typography_test_bot"}"""
-                "getUpdates" -> updates.poll(250, TimeUnit.MILLISECONDS)?.let { "[$it]" } ?: "[]"
+                "getUpdates" -> {
+                    polls.add(exchange.requestMethod to parameters(rawBody))
+                    updates.poll(250, TimeUnit.MILLISECONDS)?.let { "[$it]" } ?: "[]"
+                }
                 "sendMessage", "editMessageText" -> {
                     sent.add(parameters(rawBody.ifEmpty { exchange.requestURI.rawQuery.orEmpty() }))
                     message
@@ -77,6 +81,8 @@ class TelegramJourneyTest {
             val group = """{"id":-1001234567890,"type":"supergroup","title":"Приёмная"}"""
             updates.add(textUpdate(110, "/chatid@typography_test_bot").replace(chat, group))
             assertContains(nextText(), "-1001234567890")
+            assertEquals(-1001234567890L, runtime.detectedChat?.id)
+            assertTrue(polls.any { (method, query) -> method == "POST" && query["offset"] == "110" })
 
             assertEquals(99L, runtime.chats.clients().single().chatId)
             val history = runtime.chats.read(99, 300).first
