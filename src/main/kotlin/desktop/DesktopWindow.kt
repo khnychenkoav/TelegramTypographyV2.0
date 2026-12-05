@@ -4,6 +4,7 @@ import com.formdev.flatlaf.FlatLightLaf
 import kotlinx.coroutines.runBlocking
 import org.example.bot.TypographyBot
 import org.example.services.HttpModelService
+import org.slf4j.LoggerFactory
 import java.awt.BorderLayout
 import java.awt.CardLayout
 import java.awt.Color
@@ -44,6 +45,9 @@ internal class DesktopWindow(private val files: AppFiles) {
     private val sections = ButtonGroup()
     private var busy = false
     private var applying = false
+    private var closing = false
+    private var operation: SwingWorker<*, *>? = null
+    private var savingMetrics = false
     private var firstTick = 0
 
     private val token = JPasswordField(saved.token, 31)
@@ -75,20 +79,7 @@ internal class DesktopWindow(private val files: AppFiles) {
         frame.defaultCloseOperation = WindowConstants.DO_NOTHING_ON_CLOSE
         frame.addWindowListener(object : WindowAdapter() {
             override fun windowClosing(event: WindowEvent?) {
-                if (busy) {
-                    status("Дождитесь завершения операции.")
-                    return
-                }
-                if (runtime.startedAt != null && JOptionPane.showConfirmDialog(frame,
-                        "Закрытие панели остановит бота. Закрыть приложение?", "Выход",
-                        JOptionPane.OK_CANCEL_OPTION) != JOptionPane.OK_OPTION) return
-                timer.stop()
-                background("Закрываю панель…", "") {
-                    runtime.stop()
-                }.whenDone {
-                    frame.dispose()
-                    System.exit(0)
-                }
+                requestClose()
             }
         })
         frame.contentPane = JPanel(BorderLayout()).apply {
@@ -108,6 +99,29 @@ internal class DesktopWindow(private val files: AppFiles) {
         refreshStatus()
         if (runtime.metrics.lastIssue.isNotEmpty()) status(runtime.metrics.lastIssue)
         timer.start()
+    }
+
+    private fun requestClose() {
+        if (closing) return
+        if (runtime.startedAt != null && JOptionPane.showOptionDialog(frame,
+                "Бот остановится и перестанет принимать заявки.", "Закрыть панель?",
+                JOptionPane.DEFAULT_OPTION, JOptionPane.QUESTION_MESSAGE, null,
+                arrayOf("Закрыть и остановить бота", "Оставить открытой"), "Оставить открытой") != 0) return
+
+        closing = true
+        timer.stop()
+        operation?.cancel(true)
+        frame.dispose()
+
+        val cleanup = Thread.ofVirtual().name("typography-cleanup").start {
+            runCatching { runtime.stop() }.onFailure {
+                LoggerFactory.getLogger(DesktopWindow::class.java).warn("Не удалось завершить сохранение при выходе.", it)
+            }
+        }
+        Thread.ofPlatform().name("typography-exit").daemon(false).start {
+            cleanup.join(Duration.ofSeconds(3))
+            System.exit(0)
+        }
     }
 
     private fun navigation(): JPanel {
@@ -313,9 +327,20 @@ internal class DesktopWindow(private val files: AppFiles) {
                 "В работе ${minutes / 60} ч ${minutes % 60} мин    ·    Последнее обновление: $update"
             }
         }
-        if (++firstTick % 15 == 0) runCatching { runtime.metrics.flush() }.onFailure {
-            if (!busy) status("Не удалось записать метрики.")
-        }
+        if (++firstTick % 15 == 0) flushMetrics()
+    }
+
+    private fun flushMetrics() {
+        if (closing || savingMetrics) return
+        savingMetrics = true
+        object : SwingWorker<Unit, Unit>() {
+            override fun doInBackground() = runtime.metrics.flush()
+
+            override fun done() {
+                savingMetrics = false
+                if (!closing && !busy && runCatching { get() }.isFailure) status("Не удалось записать метрики.")
+            }
+        }.execute()
     }
 
     private fun status(text: String) {
@@ -332,13 +357,15 @@ internal class DesktopWindow(private val files: AppFiles) {
 
     private fun <T> background(message: String, success: String, work: () -> T): UiResult<T> {
         val result = UiResult<T>()
-        if (busy) return result
+        if (busy || closing) return result
         busy = true
         status(message)
         refreshStatus()
-        object : SwingWorker<T, Unit>() {
+        val worker = object : SwingWorker<T, Unit>() {
             override fun doInBackground(): T = work()
             override fun done() {
+                if (closing) return
+                operation = null
                 busy = false
                 applying = false
                 refreshStatus()
@@ -358,7 +385,9 @@ internal class DesktopWindow(private val files: AppFiles) {
                     warn(frame, reason)
                 }
             }
-        }.execute()
+        }
+        operation = worker
+        worker.execute()
         return result
     }
 
