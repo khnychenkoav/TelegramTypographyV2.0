@@ -10,6 +10,7 @@ import com.azarin.typography.utils.TextProvider
 import com.azarin.typography.bot.SupportInbox
 import com.azarin.typography.bot.orderContact
 import com.azarin.typography.bot.likelyName
+import com.azarin.typography.bot.requestsDesign
 import java.net.InetSocketAddress
 import java.net.URLDecoder
 import java.nio.file.Files
@@ -27,8 +28,11 @@ class ConversationJourneyTest {
         val updates = LinkedBlockingQueue<JsonObject>()
         val sent = LinkedBlockingQueue<Sent>()
         val modelCalls = LinkedBlockingQueue<JsonArray>()
+        val imageCalls = LinkedBlockingQueue<String>()
+        val welcomeUploads = LinkedBlockingQueue<Boolean>()
         val messages = AtomicLong(100)
         val offsets = AtomicLong(1000)
+        val polls = AtomicLong()
         val bot = person(12345, "Панель", true)
 
         server.createContext("/") { exchange ->
@@ -39,6 +43,8 @@ class ConversationJourneyTest {
                 modelCalls.add(modelHistory)
                 val question = modelHistory.last().jsonObject.getValue("content").jsonPrimitive.content
                 val answer = when (question) {
+                    "Придумай и нарисуй логотип для кофейни" ->
+                        """{"prompt":"Лаконичная чашка с паром в форме листа, тёплая охра, спокойная композиция"}"""
                     "Сейчас, иначе выкинем" -> """{"clear":true,"quote":"иначе выкинем"}"""
                     "Анна" -> """{"reply":"Спасибо, Анна.","preferred_name":"Анна"}"""
                     "Сколько стоят 600 листовок A6 на бумаге 150 г с двух сторон?" -> if (
@@ -74,15 +80,24 @@ class ConversationJourneyTest {
                 buildJsonObject { putJsonArray("choices") { add(buildJsonObject {
                     putJsonObject("message") { put("content", answer) }
                 }) } }
+            } else if (method == "generations") {
+                imageCalls.add(Json.parseToJsonElement(raw).jsonObject.getValue("prompt").jsonPrimitive.content)
+                buildJsonObject { putJsonArray("data") { add(buildJsonObject { put("b64_json", "aW1hZ2U=") }) } }
             } else {
                 val result = when (method) {
                     "getMe" -> JsonObject(bot + ("username" to JsonPrimitive("typography_test_bot")))
-                    "getUpdates" -> updates.poll(90, TimeUnit.MILLISECONDS)?.let { JsonArray(listOf(it)) } ?: JsonArray(emptyList())
+                    "getUpdates" -> {
+                        polls.incrementAndGet()
+                        updates.poll(90, TimeUnit.MILLISECONDS)?.let { JsonArray(listOf(it)) } ?: JsonArray(emptyList())
+                    }
                     "sendPhoto", "sendMessage", "editMessageText" -> {
                         val args = parameters(raw.ifEmpty { exchange.requestURI.rawQuery.orEmpty() })
                         val chatId = args["chat_id"]?.toLongOrNull() ?: error("No destination on $method.")
                         val id = args["message_id"]?.toLongOrNull() ?: messages.incrementAndGet()
                         sent.add(Sent(method, id, chatId, args["text"] ?: args["caption"].orEmpty(), args["reply_markup"].orEmpty()))
+                        if (args["caption"]?.startsWith("Здравствуйте!") == true) {
+                            welcomeUploads.add("filename=\"typography.jpg\"" in raw)
+                        }
                         message(id, chatId, bot, args["text"] ?: "")
                     }
                     else -> JsonPrimitive(true)
@@ -98,8 +113,14 @@ class ConversationJourneyTest {
         val base = "http://127.0.0.1:${server.address.port}"
         val folder = Files.createTempDirectory("typography-conversation")
         val runtime = BotRuntime(folder, "$base/")
+        val originalArt = folder.resolve("custom.png")
+        val raster = java.awt.image.BufferedImage(16, 16, java.awt.image.BufferedImage.TYPE_INT_RGB)
+        javax.imageio.ImageIO.write(raster, "png", originalArt.toFile())
+        val replacement = TelegramArtwork(folder).importImage(originalArt)
         val settings = AppSettings(token = "12345:mock", operatorChat = 123,
-            fast = ModelSettings(Provider.COMPATIBLE, "$base/v1", "mock"), originalFaqs = false)
+            fast = ModelSettings(Provider.COMPATIBLE, "$base/v1", "mock"), originalFaqs = false,
+            image = ModelSettings(Provider.COMPATIBLE, "$base/v1", "image-test"),
+            telegramArtwork = mapOf(ArtworkSlot.WELCOME to replacement))
         val client = person(99, "xy_123")
         val manager = person(123, "Менеджер")
 
@@ -142,6 +163,7 @@ class ConversationJourneyTest {
             val welcome = next(99)
             assertEquals("sendPhoto", welcome.method)
             assertContains(welcome.text, "Здравствуйте!")
+            assertEquals(true, welcomeUploads.poll(3, TimeUnit.SECONDS))
 
             val unusual = "Хочу заказать нестандартные наклейки для витрины, какой вариант подойдёт?"
             input(99, client, unusual)
@@ -347,6 +369,22 @@ class ConversationJourneyTest {
             changeStatus("READY", "Готов к выдаче")
             changeStatus("COMPLETED", "Завершён")
             assertEquals(123, orderBook.get(1)?.closedBy?.id?.toInt())
+
+            input(99, client, "Придумай и нарисуй логотип для кофейни")
+            assertContains(next(99).text, "Готовлю первый визуальный прототип")
+            val prototype = next(99)
+            assertEquals("sendPhoto", prototype.method)
+            assertContains(prototype.text, "Первый визуальный прототип")
+            assertContains(assertNotNull(imageCalls.poll(3, TimeUnit.SECONDS)), "чашка с паром в форме листа")
+            assertContains(modelRequest().first().jsonObject.getValue("content").jsonPrimitive.content, "Сам предложи")
+            runtime.start(settings.copy(image = ModelSettings()), PriceCatalog.defaults())
+            val newPolls = polls.get() + 3
+            val pollingDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(4)
+            while (polls.get() < newPolls && System.nanoTime() < pollingDeadline) Thread.sleep(25)
+            assertTrue(polls.get() >= newPolls, "New runtime failed to resume polling")
+            input(99, client, "Сгенерируй картинку для постера")
+            assertContains(next(99).text, "Генерация изображений сейчас недоступна")
+            assertTrue(imageCalls.isEmpty())
         } finally {
             runtime.stop()
             server.stop(0)
@@ -383,6 +421,18 @@ class ConversationJourneyTest {
         val missing = AiReply.read("""{"reply":"Уточните тираж.","order":{"product":"листовки"}}""")
         assertNull(missing.order)
         assertEquals("Уточните тираж.", missing.text)
+    }
+
+    @Test
+    fun imageRequestsRequireAnExplicitCreativeAction() {
+        assertTrue(requestsDesign("Придумай логотип для кофейни"))
+        assertTrue(requestsDesign("Сгенерь кота на луне"))
+        assertTrue(requestsDesign("Можешь сгенерировать картинку для постера?"))
+        assertTrue(requestsDesign("Можешь сгенерить картинку для постера?"))
+        assertFalse(requestsDesign("Как сгенерировать картинку для печати?"))
+        assertFalse(requestsDesign("Подскажите, сколько стоит нарисовать логотип?"))
+        assertFalse(requestsDesign("Не надо рисовать, нужен только текст"))
+        assertFalse(requestsDesign("Распечатайте этот логотип на футболке"))
     }
 
     @Test

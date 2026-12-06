@@ -15,7 +15,6 @@ import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import kotlin.io.path.exists
 import kotlin.io.path.readText
-import kotlin.io.path.writeText
 
 @Serializable
 enum class Provider(val label: String) {
@@ -88,7 +87,8 @@ data class AppSettings(
     val flows: List<OrderFlow> = AzarinDefaults.flows(),
     val originalFaqs: Boolean = false,
     val image: ModelSettings = ModelSettings(),
-    val starterPackVersion: Int = STARTER_PACK_VERSION
+    val starterPackVersion: Int = STARTER_PACK_VERSION,
+    val telegramArtwork: Map<ArtworkSlot, String> = emptyMap()
 ) {
     fun validate() {
         require(shop.isNotBlank() && shop.length <= 100) { "Введите название типографии (до 100 символов)." }
@@ -102,6 +102,7 @@ data class AppSettings(
                 throw IllegalArgumentException("$name модель. ${error.message}")
             }
         }
+        require(telegramArtwork.values.all { it.isEmpty() || isArtworkFile(it) }) { "Неверная ссылка на картинку Telegram." }
         require(image.provider in imageProviders) { "Выберите провайдера изображений." }
         faqs.forEach {
             require(it.triggers.isNotEmpty() && it.triggers.all(String::isNotBlank) && it.answer.length in 1..3500) {
@@ -214,11 +215,13 @@ class AppFiles(val directory: Path) {
             System.getenv("LOCALAPPDATA") ?: System.getProperty("user.home"), "TypographyBotData"
         )
 
-        fun write(path: Path, text: String) {
+        fun write(path: Path, text: String) = write(path, text.toByteArray(Charsets.UTF_8))
+
+        fun write(path: Path, bytes: ByteArray) {
             Files.createDirectories(path.parent)
             val temporary = Files.createTempFile(path.parent, "typography-", ".tmp")
             try {
-                temporary.writeText(text)
+                Files.write(temporary, bytes)
                 repeat(4) { attempt ->
                     try {
                         try {

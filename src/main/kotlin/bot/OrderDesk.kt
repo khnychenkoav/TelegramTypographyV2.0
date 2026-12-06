@@ -23,6 +23,7 @@ internal class OrderDesk(
     private val managerChat: Long,
     private val notesFor: (Long) -> String,
     private val onSummary: (Bot, WorkOrder, String) -> Unit,
+    private val onStatus: (Bot, WorkOrder, String) -> Boolean,
     private val onDeliveryError: () -> Unit
 ) {
     fun queue(bot: Bot, page: Int = 0) {
@@ -186,16 +187,13 @@ internal class OrderDesk(
             val pickup = if (record.status == OrderStatus.READY && record.pickupAddress == null && record.pickupTime == null)
                 "\nАдрес и время выдачи можно уточнить у менеджера." else ""
             val notification = "${record.clientSummary()}$pickup"
-            env.bot.sendMessage(ChatId.fromId(record.client), notification).fold(
-                {
-                    runCatching { archive.append(record.client, com.azarin.typography.desktop.ChatAuthor.BOT, notification,
-                        orderNumber = record.number, orderScope = book.scope) }.onFailure { onDeliveryError() }
-                },
-                {
-                    onDeliveryError()
-                    post(env.bot, "${record.code}. Статус сохранён, но Telegram не доставил уведомление клиенту.")
-                }
-            )
+            if (onStatus(env.bot, record, notification)) {
+                runCatching { archive.append(record.client, com.azarin.typography.desktop.ChatAuthor.BOT, notification,
+                    orderNumber = record.number, orderScope = book.scope) }.onFailure { onDeliveryError() }
+            } else {
+                onDeliveryError()
+                post(env.bot, "${record.code}. Статус сохранён, но Telegram не доставил уведомление клиенту.")
+            }
         }
     }
 

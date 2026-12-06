@@ -11,6 +11,7 @@ import com.github.kotlintelegrambot.network.fold
 import com.github.kotlintelegrambot.dispatcher.handlers.MessageHandlerEnvironment
 import com.github.kotlintelegrambot.entities.ParseMode
 import com.github.kotlintelegrambot.entities.TelegramFile
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -36,6 +37,7 @@ import com.azarin.typography.state.UserMode
 import com.azarin.typography.state.UserRepository
 import com.azarin.typography.state.UserSession
 import com.azarin.typography.desktop.AppSettings
+import com.azarin.typography.desktop.ArtworkSlot
 import com.azarin.typography.desktop.AzarinDefaults
 import com.azarin.typography.desktop.ChatArchive
 import com.azarin.typography.desktop.ChatAuthor
@@ -77,6 +79,7 @@ internal class ResponseHandler(
     private val orders: OrderBook,
     private val requestLimiter: RequestLimiter,
     private val database: com.azarin.typography.desktop.LocalDatabase,
+    private val artwork: com.azarin.typography.desktop.TelegramArtwork,
 ) : AutoCloseable {
     private val operatorChat = settings.operatorChat
     private val customerRecords = com.azarin.typography.desktop.CustomerRecords(database)
@@ -87,7 +90,7 @@ internal class ResponseHandler(
         }
         sendOrEditMessage(bot, chat, text, keyboardFactory.buildMainMenu(), editPrevious = false, markdown = false)
     }
-    private val orderDesk = OrderDesk(orders, support, archive, operatorChat, customerRecords::noteSummary, ::summarizeForManager) { metrics.add(Metric.DELIVERY_ERRORS) }
+    private val orderDesk = OrderDesk(orders, support, archive, operatorChat, customerRecords::noteSummary, ::summarizeForManager, ::sendOrderNotice) { metrics.add(Metric.DELIVERY_ERRORS) }
     private fun <T : Any> dialogState(key: String, serializer: kotlinx.serialization.KSerializer<T>) =
         com.azarin.typography.desktop.DialogState(database, orders.scope, key, serializer)
 
@@ -211,7 +214,7 @@ internal class ResponseHandler(
         resetConversation(chatId, UserSession(userId = user.id, name = displayName(chatId),
             lastClientMessageId = env.message.messageId))
         val welcome = "Здравствуйте! Вы в типографии «${settings.shop}».\n\n${settings.greeting}"
-        sendPhotoMessage(env.bot, chatId, "img/TypographyBotLogo.png", welcome, keyboardFactory.buildMainMenu(), markdown = false)
+        sendPhotoMessage(env.bot, chatId, ArtworkSlot.WELCOME, welcome, keyboardFactory.buildMainMenu(), markdown = false)
     }
 
     fun onOrdersCommand(env: CommandHandlerEnvironment) {
@@ -293,6 +296,11 @@ internal class ResponseHandler(
         archiveClient(message)
         val attached = support.token(chatId)?.let { orders.attached(chatId, it) }
         if (message.text?.let { care.customerConcern(env.bot, chatId, it, attached) } == true) return
+        val designBrief = message.text ?: message.caption
+        if (designBrief != null && session.mode != UserMode.AWAITING_IMAGE_GENERATION_PROMPT && requestsDesign(designBrief)) {
+            requestDesign(env.bot, chatId, designBrief)
+            return
+        }
         val introduced = message.text?.let(::introducedName)
         if (introduced != null) rememberName(chatId, introduced)
         val asksManager = message.text?.let { wantsManager(chatId, it) } == true
@@ -529,7 +537,7 @@ internal class ResponseHandler(
                 requestAi(env.bot, chatId, text, ModelRole.SMART)
 
             UserMode.AWAITING_IMAGE_GENERATION_PROMPT -> {
-                handleImageGenerationPrompt(env, text)
+                generateDesign(env.bot, chatId, text, fromConsultation = false)
             }
             UserMode.AWAITING_FILE -> {
                 sendOrEditMessage(env.bot, chatId, "Прикрепите макет как файл или фото.",
@@ -596,7 +604,15 @@ internal class ResponseHandler(
             sessionManager.updateSession(chatId, current.copy(mode = UserMode.MAIN_MENU, currentCalculation = null,
                 quotedTotal = null, conversationHistory = mutableListOf(), creativeOrder = null))
         }
-        val show: (String, InlineKeyboardMarkup) -> Unit = { body, buttons -> showFlow(env.bot, chatId, body, buttons) }
+        val slot = when {
+            callbackData == "flow:menu" || callbackData.startsWith("flow:group:") -> ArtworkSlot.SERVICES
+            callbackData.startsWith("price:list:") -> ArtworkSlot.PRICES
+            else -> null
+        }
+        val show: (String, InlineKeyboardMarkup) -> Unit = { body, buttons ->
+            if (slot != null) sendArtworkOrText(env.bot, chatId, slot, body, buttons, markdown = false)
+            else showFlow(env.bot, chatId, body, buttons)
+        }
         val sendOrder: (String) -> Unit = { body -> beginOrder(env.bot, chatId, PendingOrder(body)) }
         if (flows.callback(chatId, callbackData, show, sendOrder)) {
             customPrices.clear(chatId)
@@ -630,17 +646,19 @@ internal class ResponseHandler(
             }
 
             callbackData == KeyboardFactory.INFO_CALLBACK -> {
-                sendOrEditMessage(
+                sendArtworkOrText(
                     bot = env.bot,
                     chatId = chatId,
+                    slot = ArtworkSlot.INFORMATION,
                     text = textProvider.get("info.prompt"),
                     replyMarkup = keyboardFactory.buildInfoMenu()
                 )
             }
             callbackData == KeyboardFactory.INFO_ADDRESSES_CALLBACK -> {
-                sendOrEditMessage(
+                sendArtworkOrText(
                     bot = env.bot,
                     chatId = chatId,
+                    slot = ArtworkSlot.CONTACTS,
                     text = settings.information.ifBlank {
                         if (settings.originalFaqs) textProvider.get("info.text.addresses")
                         else "Контакты уточнит менеджер."
@@ -650,9 +668,10 @@ internal class ResponseHandler(
                 )
             }
             callbackData == KeyboardFactory.INFO_FILE_REQ_CALLBACK -> {
-                sendOrEditMessage(
+                sendArtworkOrText(
                     bot = env.bot,
                     chatId = chatId,
+                    slot = ArtworkSlot.FILES,
                     text = settings.fileRequirements.ifBlank {
                         if (settings.originalFaqs) textProvider.get("info.text.file_requirements")
                         else "Перед отправкой макета уточните требования у менеджера."
@@ -967,7 +986,8 @@ internal class ResponseHandler(
     }
 
     private fun showMainMenu(bot: Bot, chatId: Long, editPrevious: Boolean = true) {
-        sendOrEditMessage(bot, chatId, "${settings.shop}\n\n${settings.greeting}", keyboardFactory.buildMainMenu(), editPrevious, markdown = false)
+        sendArtworkOrText(bot, chatId, ArtworkSlot.HOME, "${settings.shop}\n\n${settings.greeting}",
+            keyboardFactory.buildMainMenu(), editPrevious, markdown = false)
     }
 
     private fun startLlmChat(bot: Bot, chatId: Long) {
@@ -976,7 +996,7 @@ internal class ResponseHandler(
             resetConversation(chatId, session)
             sessionManager.updateSession(chatId, sessionManager.getSession(chatId).copy(mode = UserMode.LLM_CHAT))
         }
-        sendOrEditMessage(bot, chatId, "Расскажите, что хотите напечатать или узнать. Можно написать своими словами — я уточню детали и при необходимости соберу заявку.",
+        sendArtworkOrText(bot, chatId, ArtworkSlot.AI, "Расскажите, что хотите напечатать или узнать. Можно написать своими словами — я уточню детали и при необходимости соберу заявку.",
             keyboardFactory.aiChat(), editPrevious = false, markdown = false)
     }
 
@@ -1021,7 +1041,7 @@ internal class ResponseHandler(
         sendPhotoMessage(
             bot = bot,
             chatId = chatId,
-            photoResourcePath = "img/TypographyBotLogo.png",
+            artworkSlot = ArtworkSlot.CALCULATOR,
             text = textProvider.get("calc.prompt.choose_product"),
             replyMarkup = keyboardFactory.buildCalcProductTypeMenu()
         )
@@ -1360,7 +1380,7 @@ internal class ResponseHandler(
         support.open(chatId)
         val number = support.token(chatId)?.let { orders.attached(chatId, it)?.code }
         val received = if (number == null) "Заявка у менеджера." else "Заявка у менеджера. Номер $number."
-        sendOrEditMessage(bot, chatId, "$received Если хотите добавить детали, напишите их здесь — я передам.",
+        sendArtworkOrText(bot, chatId, ArtworkSlot.SUBMITTED, "$received Если хотите добавить детали, напишите их здесь — я передам.",
             keyboardFactory.customerSupport(), editPrevious = false, markdown = false)
     }
 
@@ -1373,32 +1393,32 @@ internal class ResponseHandler(
 
         calculationData.productType = productType
 
-        val photoPath: String?
+        val artworkSlot: ArtworkSlot
         val text: String
         val keyboard: InlineKeyboardMarkup?
 
         when (productType) {
             "badge" -> {
                 sessionManager.updateSession(chatId, session.copy(mode = UserMode.CALC_AWAITING_BADGE_TYPE))
-                photoPath = "img/calc_badges.png"
+                artworkSlot = ArtworkSlot.BADGES
                 text = textProvider.get("calc.prompt.choose_badge_type")
                 keyboard = keyboardFactory.buildCalcBadgeTypeMenu()
             }
             "digital_printing" -> {
                 sessionManager.updateSession(chatId, session.copy(mode = UserMode.CALC_AWAITING_PAPER_TYPE))
-                photoPath = "img/calc_digital_print.png"
+                artworkSlot = ArtworkSlot.DIGITAL_PRINT
                 text = textProvider.get("calc.prompt.choose_paper_type")
                 keyboard = keyboardFactory.buildCalcPaperTypeMenu()
             }
             "cutting" -> {
                 sessionManager.updateSession(chatId, session.copy(mode = UserMode.CALC_AWAITING_MATERIAL_CATEGORY))
-                photoPath = "img/calc_cutting.png"
+                artworkSlot = ArtworkSlot.CUTTING
                 text = textProvider.get("calc.prompt.choose_material_category")
                 keyboard = keyboardFactory.buildCalcMaterialCategoryMenu()
             }
             "cutting_and_printing" -> {
                 sessionManager.updateSession(chatId, session.copy(mode = UserMode.CALC_AWAITING_MATERIAL_CATEGORY))
-                photoPath = "img/calc_cutting_print.png"
+                artworkSlot = ArtworkSlot.CUTTING_PRINT
                 text = textProvider.get("calc.prompt.choose_material_category")
                 keyboard = keyboardFactory.buildCalcMaterialCategoryMenu()
             }
@@ -1411,7 +1431,7 @@ internal class ResponseHandler(
         sendPhotoMessage(
             bot = bot,
             chatId = chatId,
-            photoResourcePath = photoPath,
+            artworkSlot = artworkSlot,
             text = text,
             replyMarkup = keyboard
         )
@@ -1618,22 +1638,49 @@ internal class ResponseHandler(
         }
     }
 
+    private fun picture(slot: ArtworkSlot) = artwork.picture(slot, settings.telegramArtwork[slot])
+
+    private fun sendArtworkOrText(
+        bot: Bot, chatId: Long, slot: ArtworkSlot, text: String, replyMarkup: InlineKeyboardMarkup?,
+        editPrevious: Boolean = true, markdown: Boolean = true
+    ) {
+        val photo = picture(slot)
+        if (photo == null) sendOrEditMessage(bot, chatId, text, replyMarkup, editPrevious, markdown)
+        else sendPhotoMessage(bot, chatId, slot, text, replyMarkup, markdown, photo)
+    }
+
+    private fun sendOrderNotice(bot: Bot, order: WorkOrder, text: String): Boolean {
+        val slot = when (order.status) {
+            OrderStatus.CONFIRMED -> ArtworkSlot.CONFIRMED
+            OrderStatus.PRODUCTION -> ArtworkSlot.PRODUCTION
+            OrderStatus.READY -> ArtworkSlot.READY
+            OrderStatus.COMPLETED -> ArtworkSlot.COMPLETED
+            OrderStatus.CANCELLED -> ArtworkSlot.CANCELLED
+            else -> null
+        }
+        val destination = ChatId.fromId(order.client)
+        val photo = slot?.takeIf { text.length <= 1024 }?.let(::picture)
+        if (photo != null && bot.sendPhoto(destination, TelegramFile.ByByteArray(photo.bytes, photo.filename), caption = text)
+                .first?.body()?.result != null) return true
+        return bot.sendMessage(destination, text).fold({ true }, { false })
+    }
+
     private fun sendPhotoMessage(
         bot: Bot,
         chatId: Long,
-        photoResourcePath: String?,
+        artworkSlot: ArtworkSlot,
         text: String,
         replyMarkup: InlineKeyboardMarkup?,
-        markdown: Boolean = true
+        markdown: Boolean = true,
+        photo: com.azarin.typography.desktop.TelegramPicture? = picture(artworkSlot)
     ) {
         val session = sessionManager.getSession(chatId)
-        val photo = photoResourcePath?.let { javaClass.classLoader.getResourceAsStream(it)?.use { stream -> stream.readBytes() } }
         if (photo != null) {
             val fitsCaption = text.length <= 1024
             var photoId: Long? = null
             bot.sendPhoto(
                 chatId = ChatId.fromId(chatId),
-                photo = TelegramFile.ByByteArray(photo, "typography.png"),
+                photo = TelegramFile.ByByteArray(photo.bytes, photo.filename),
                 caption = text.takeIf { fitsCaption },
                 replyMarkup = replyMarkup.takeIf { fitsCaption },
                 parseMode = ParseMode.MARKDOWN.takeIf { markdown }
@@ -1666,82 +1713,112 @@ internal class ResponseHandler(
     }
 
     private fun startImageGeneration(bot: Bot, chatId: Long) {
-        if (models.imageService == null) return
-        if (!requestLimiter.isAllowed(chatId, LimitType.IMAGE_GENERATION)) {
-            logger.warn("Пользователь {} попытался сгенерировать изображение, но достиг лимита.", chatId)
-            val limit = LimitType.IMAGE_GENERATION.maximum
-            sendOrEditMessage(
-                bot,
-                chatId,
-                textProvider.get("image_gen.limit_reached"),
-                keyboardFactory.buildMainMenu(),
-                editPrevious = false
-            )
+        if (models.imageService == null) {
+            noImageProvider(bot, chatId)
             return
         }
-        sessionManager.updateSession(chatId, sessionManager.getSession(chatId).copy(
-            mode = UserMode.AWAITING_IMAGE_GENERATION_PROMPT
-        ))
-        sendOrEditMessage(
-            bot, chatId,
-            textProvider.get("image_gen.prompt"),
-            keyboardFactory.buildBackToMainMenuKeyboard(),
-            editPrevious = false
-        )
+        sessionManager.updateSession(chatId, sessionManager.getSession(chatId).copy(mode = UserMode.AWAITING_IMAGE_GENERATION_PROMPT))
+        sendArtworkOrText(bot, chatId, ArtworkSlot.DESIGN, textProvider.get("image_gen.prompt"),
+            keyboardFactory.buildBackToMainMenuKeyboard(), editPrevious = false)
     }
 
-    private fun handleImageGenerationPrompt(env: TextHandlerEnvironment, text: String) {
-        val chatId = env.message.chat.id
-        val creativeOrderData = CreativeOrderData(imagePrompt = text)
-        sessionManager.updateSession(chatId, sessionManager.getSession(chatId).copy(
-            mode = UserMode.MAIN_MENU,
-            creativeOrder = creativeOrderData
-        ))
+    private fun noImageProvider(bot: Bot, chatId: Long) {
+        val buttons = if (sessionManager.getSession(chatId).mode == UserMode.LLM_CHAT) keyboardFactory.aiChat()
+            else keyboardFactory.buildMainMenu()
+        sendOrEditMessage(bot, chatId, "Генерация изображений сейчас недоступна. Я могу помочь придумать идею или описать, как может выглядеть дизайн.",
+            buttons, editPrevious = false, markdown = false)
+    }
 
-        sendOrEditMessage(env.bot, chatId, textProvider.get("image_gen.in_progress"), null, editPrevious = false)
+    private fun requestDesign(bot: Bot, chatId: Long, text: String) {
+        if (models.imageService == null) {
+            noImageProvider(bot, chatId)
+            return
+        }
+        val session = sessionManager.getSession(chatId)
+        val context = synchronized(session.conversationHistory) { session.conversationHistory.takeLast(4).map { it.first } }
+            .ifEmpty { archive.read(chatId, 8).first.filter { it.author == ChatAuthor.CLIENT }.map { it.text }.dropLast(1) }
+        val request = redactLookupData(text.take(1200))
+        val earlier = context.filterNot { it.startsWith("/") }.map { redactLookupData(it).take(450) }.takeLast(3)
+        val available = models.select(ModelRole.SMART)
+        if (available == null) {
+            generateDesign(bot, chatId, visualPrompt(null, request, earlier), fromConsultation = true)
+            return
+        }
+        val prompt = designBriefInstructions + earlier.takeIf(List<String>::isNotEmpty)?.joinToString("\n", "\n\nНедавние уточнения клиента:\n").orEmpty()
+        val accepted = jobQueue.submit(LlmJob(chatId, prompt, emptyList(), request, ModelRole.SMART,
+            isCurrent = { sessionManager.getSession(chatId).lastClientMessageId == session.lastClientMessageId }) { answer ->
+            generateDesign(bot, chatId, visualPrompt(answer, request, earlier), fromConsultation = true)
+        })
+        if (!accepted) {
+            sendOrEditMessage(bot, chatId, "Сейчас обрабатываю другие запросы. Попробуйте попросить прототип чуть позже.",
+                keyboardFactory.aiChat(), editPrevious = false, markdown = false)
+        }
+    }
+
+    private fun generateDesign(bot: Bot, chatId: Long, prompt: String, fromConsultation: Boolean) {
+        val model = models.imageService ?: run { noImageProvider(bot, chatId); return }
+        val previous = sessionManager.getSession(chatId)
+        val buttons = if (fromConsultation && previous.mode == UserMode.LLM_CHAT) keyboardFactory.aiChat() else keyboardFactory.buildMainMenu()
+        if (!requestLimiter.isAllowed(chatId, LimitType.IMAGE_GENERATION)) {
+            sendOrEditMessage(bot, chatId, textProvider.get("image_gen.limit_reached"), buttons, editPrevious = false)
+            return
+        }
+        val creativeOrder = CreativeOrderData(imagePrompt = prompt)
+        sessionManager.updateSession(chatId, previous.copy(
+            mode = if (fromConsultation) previous.mode else UserMode.MAIN_MENU, creativeOrder = creativeOrder
+        ))
+        sendOrEditMessage(bot, chatId, "Готовлю первый визуальный прототип. Это займёт немного времени.", null,
+            editPrevious = false, markdown = false)
+        val progress = sessionManager.getSession(chatId)
+        val progressMessage = progress.lastBotMessageId
+        val progressClientMessage = progress.lastClientMessageId
 
         scope.launch {
-            val generation = runCatching { models.imageService?.generateImage(text) }
-            val imageBytes = generation.getOrNull()
-            if (sessionManager.getSession(chatId).creativeOrder !== creativeOrderData) return@launch
-            if (imageBytes == null) {
+            val image = try {
+                model.generateImage(prompt)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                journal.error("Изображения", diagnosticReason(error))
+                null
+            }
+            val afterWork = sessionManager.getSession(chatId)
+            if (afterWork.creativeOrder !== creativeOrder) return@launch
+            if (image == null) {
                 metrics.add(Metric.AI_ERRORS)
-                journal.error("Изображения", generation.exceptionOrNull()?.let(::diagnosticReason) ?: "Провайдер не вернул изображение.")
+                sendOrEditMessage(bot, chatId, "Не получилось создать прототип. Попробуйте чуть позже или напишите, как хотите уточнить идею.",
+                    buttons, editPrevious = false, markdown = false)
+                return@launch
             }
-
-            if (imageBytes != null) {
-                val photo = TelegramFile.ByByteArray(imageBytes, "generated_idea.png")
-                val sentMessage = env.bot.sendPhoto(
-                    chatId = ChatId.fromId(chatId),
-                    photo = photo,
-                    caption = textProvider.get("image_gen.success_new"),
-                    replyMarkup = keyboardFactory.buildAfterImageGenMenu()
-                ).first?.body()?.result
-
-                if (sentMessage != null) {
-                    archiveMessage(chatId, ChatAuthor.BOT, "Сгенерировано изображение для заявки.")
-                    val photoFileId = sentMessage.photo?.last()?.fileId
-                    val session = sessionManager.getSession(chatId)
-                    session.creativeOrder?.let {
-                        it.generatedImageId = photoFileId
-                        sessionManager.updateSession(chatId, session.copy(
-                            mode = UserMode.IMAGE_GEN_AWAITING_ACTION,
-                            creativeOrder = it,
-                            lastBotMessageId = sentMessage.messageId, lastBotMessageWasPhoto = true
-                        ))
-                    }
-                } else {
-                    metrics.add(Metric.DELIVERY_ERRORS)
-                }
-
-            } else {
-                sendOrEditMessage(
-                    env.bot, chatId,
-                    textProvider.get("image_gen.error"),
-                    keyboardFactory.buildMainMenu(),
-                    editPrevious = true
-                )
+            val caption = "Первый визуальный прототип по вашему запросу. Можно уточнить стиль, цвет или композицию."
+            val ownsControls = afterWork.lastClientMessageId == progressClientMessage &&
+                afterWork.lastBotMessageId == progressMessage
+            val sent = bot.sendPhoto(ChatId.fromId(chatId), TelegramFile.ByByteArray(image, "generated_idea.png"),
+                caption = caption, replyMarkup = keyboardFactory.buildAfterImageGenMenu().takeIf { ownsControls }).first?.body()?.result
+            if (sent == null) {
+                metrics.add(Metric.DELIVERY_ERRORS)
+                sendOrEditMessage(bot, chatId, "Прототип готов, но Telegram не принял изображение. Попробуйте чуть позже.",
+                    buttons, editPrevious = false, markdown = false)
+                return@launch
             }
+            val current = sessionManager.getSession(chatId)
+            if (current.creativeOrder !== creativeOrder) return@launch
+            creativeOrder.generatedImageId = sent.photo?.lastOrNull()?.fileId
+            val keepNewControls = !ownsControls || current.lastClientMessageId != progressClientMessage ||
+                current.lastBotMessageId != progressMessage
+            sessionManager.updateSession(chatId, current.copy(
+                mode = when {
+                    keepNewControls -> current.mode
+                    !fromConsultation -> UserMode.IMAGE_GEN_AWAITING_ACTION
+                    current.mode == UserMode.MAIN_MENU -> UserMode.LLM_CHAT
+                    else -> current.mode
+                },
+                lastBotMessageId = if (keepNewControls) current.lastBotMessageId else sent.messageId,
+                lastBotMessageWasPhoto = !keepNewControls || current.lastBotMessageWasPhoto
+            ))
+            archiveMessage(chatId, ChatAuthor.BOT, caption)
+            if (sessionManager.getSession(chatId).mode == UserMode.LLM_CHAT) rememberTurn(chatId, current.conversationHistory,
+                "Запрос на прототип", "Отправил первый визуальный прототип. Описание: ${prompt.take(500)}")
         }
     }
 

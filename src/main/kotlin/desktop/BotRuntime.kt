@@ -87,7 +87,7 @@ class BotRuntime(private val directory: Path, private val apiAddress: String = "
         }
         val handler = ResponseHandler(SessionManager(database, id), messages, queue, CalculatorService(prices, messages),
             prices, ComplexityAnalyzer(), users, broadcast, settings, models, metrics, catalog, chats,
-            SupportInbox(directory.resolve("support-${telegramToken(settings.token)?.substringBefore(':')}-${settings.operatorChat}.json"), database), journal, orderBook, RequestLimiter(database, id), database)
+            SupportInbox(directory.resolve("support-${telegramToken(settings.token)?.substringBefore(':')}-${settings.operatorChat}.json"), database), journal, orderBook, RequestLimiter(database, id), database, TelegramArtwork(directory))
         val telegram = TypographyBot(handler, requireNotNull(telegramToken(settings.token)), settings.operatorChat,
             account.removePrefix("@"), onIssue = {
                 if (issue != it) journal.warning("Telegram", it)

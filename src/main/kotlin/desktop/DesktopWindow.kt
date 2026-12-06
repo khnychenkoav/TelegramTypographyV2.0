@@ -123,6 +123,7 @@ internal class DesktopWindow(private val files: AppFiles) {
     }
     private val fast = ModelEditor("Быстрая модель", saved.fast, test = ::testModel)
     private val smart = ModelEditor("Экспертная модель", saved.smart, test = ::testModel)
+    private val artworkEditor = ArtworkEditor(TelegramArtwork(files.directory), saved.telegramArtwork)
     private val images = ModelEditor("Генератор изображений", saved.image, imageProviders, "Проверить генерацию", ::testImage)
     private val live = label("Подключите Telegram, чтобы начать.", 15f)
     private val users = label("0", 25f, true)
@@ -235,7 +236,7 @@ internal class DesktopWindow(private val files: AppFiles) {
             Page("Диалоги", "Переписка с клиентами", "Выберите клиента и отправьте ответ прямо из панели.", chats),
             Page("Автоответы", "Автоответы", "Сначала проверяются ваши ответы сверху вниз. Среди готовых ответов выбирается самый точный по фразе.", faqPage),
             Page("Сценарии", "Сценарии заявок", "Соберите вопросы по услуге. Клиент проверит ответы, а заявка уйдёт менеджеру.", flows),
-            Page("Оформление", "Оформление бота", "Эти тексты видят клиенты в меню и в разделе «Контакты и макеты».", profile())
+            Page("Оформление", "Оформление бота", "Тексты и картинки, которые клиенты видят в Telegram.", profile())
         )
         val groups = listOf(
             "Работа" to linkedMapOf("Обзор" to BrandIcon.OVERVIEW, "Заказы" to BrandIcon.ORDERS,
@@ -389,9 +390,12 @@ internal class DesktopWindow(private val files: AppFiles) {
         })
     ))
 
-    private fun profile() = pageBody(card(fields("Название типографии" to shop, "Приветствие" to scroll(greeting),
-        "Адреса, график и способы связи" to scroll(contacts), "Требования к макету" to scroll(requirements),
-        "Дополнительные инструкции для моделей ИИ" to scroll(instructions))))
+    private fun profile() = JTabbedPane().apply {
+        addTab("Тексты", pageBody(card(fields("Название типографии" to shop, "Приветствие" to scroll(greeting),
+            "Адреса, график и способы связи" to scroll(contacts), "Требования к макету" to scroll(requirements),
+            "Дополнительные инструкции для моделей ИИ" to scroll(instructions)))))
+        addTab("Картинки Telegram", pageBody(card(artworkEditor)))
+    }
 
     private fun chatId(): Long {
         val content = operator.text.trim()
@@ -400,7 +404,7 @@ internal class DesktopWindow(private val files: AppFiles) {
 
     private fun settings() = AppSettings(telegramToken(String(token.password)) ?: String(token.password).trim(), chatId(), shop.text.trim(),
         greeting.text.trim(), contacts.text.trim(), requirements.text.trim(), instructions.text.trim(),
-        fast.value(), smart.value(), faqs.value(), flows.value(), originalFaqs.isSelected, images.value()).also { it.validate() }
+        fast.value(), smart.value(), faqs.value(), flows.value(), originalFaqs.isSelected, images.value(), telegramArtwork = artworkEditor.value()).also { it.validate() }
 
     private fun save() {
         val settings = check { settings() } ?: return

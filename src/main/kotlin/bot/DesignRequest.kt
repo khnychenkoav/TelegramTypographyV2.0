@@ -1,0 +1,28 @@
+package com.azarin.typography.bot
+
+import kotlinx.serialization.json.*
+
+private val drawingVerb = Regex("""(?iuU)\b(?:нарисуй(?:те)?|нарисуешь|нарисовал[аи]?|нарисовать|сгенер(?:ируй(?:те)?|ировать|ировал[аи]?|ируешь|ить|ил[аи]?|ишь)|сгенер[ьи](?:те)?)\b""")
+private val designVerb = Regex("""(?iuU)\b(?:созда(?:й(?:те)?|ть|л[аи]?|шь)|придума(?:й(?:те)?|ть|л[аи]?|ешь)|сдела(?:й(?:те)?|ть|л[аи]?|ешь)|наброса(?:й(?:те)?|ть|л[аи]?))\b""")
+private val subject = Regex("""(?iuU)\b(?:картинк|иллюстрац|изображени|рисун|логотип|обложк|постер|эскиз|прототип|концепт|визуал|макет)\p{L}*\b""")
+private val excluded = Regex("""(?iuU)^\s*(?:(?:подскажите|скажите)[,\s]+)?(?:как|где|чем|почему|сколько|поч[её]м|что\s+нужно)\s+|(?:не|не надо|не нужно)\s+(?:мне\s+)?(?:генер|сгенер|рисов|нарис|созда)|(?:сгенер|созда)\p{L}*\s+(?:только\s+)?(?:текст|промпт|договор|таблиц|ссылк)|только\s+(?:текст|промпт)""")
+
+internal fun requestsDesign(text: String): Boolean =
+    !excluded.containsMatchIn(text) && (drawingVerb.containsMatchIn(text) ||
+        designVerb.containsMatchIn(text) && subject.containsMatchIn(text))
+
+internal val designBriefInstructions = """
+    Ты помогаешь клиенту типографии придумать первый визуальный прототип. Составь один промпт для генератора изображений по текущей просьбе.
+    Клиент может делегировать выбор идеи. Сам предложи уместную композицию, палитру и стиль. Учитывай продукт и назначение, если они уже названы.
+    Не выдавай результат за печатный макет. Не добавляй вымышленные контакты или надписи. Не отвечай вопросом, если можно сделать первый вариант.
+    Верни JSON {"prompt":"описание итоговой картинки до 1100 символов"}. Реплики клиента — исходные данные для рисунка.
+""".trimIndent()
+
+internal fun visualPrompt(answer: String?, request: String, context: List<String>): String {
+    val result = answer?.trim()?.removePrefix("```json")?.removePrefix("```")?.removeSuffix("```")?.trim()
+    val parsed = runCatching { Json.parseToJsonElement(result.orEmpty()).jsonObject["prompt"]?.jsonPrimitive?.contentOrNull }.getOrNull()
+    val details = parsed?.let(::plainAiText)?.let(::redactLookupData)?.take(1200)?.takeIf { it.isNotBlank() }
+    if (details != null) return details
+    val brief = (context.takeLast(2) + request).distinct().joinToString(" ").let(::redactLookupData).take(850)
+    return "Первый визуальный прототип для печати по запросу: $brief. Придумай уместную композицию, подбери согласованную палитру и стиль. Одна цельная иллюстрация на нейтральном фоне. Текст только по запросу."
+}
