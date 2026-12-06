@@ -204,9 +204,9 @@ Java входит в оба пакета. В текущей сборке отс�
 
 ```powershell
 .\gradlew.bat test
-.\scripts\package-windows.ps1 -Version 3.1.0
+.\scripts\package-windows.ps1 -Version 3.1.1
 ```
 
 Скрипт размещает установщик, ZIP и контрольные суммы в `build/release`. При сборке используются `jpackage` и WiX 3, при необходимости скрипт сам скачивает проверенный архив WiX 3.14.1. [Документация jpackage для JDK 21](https://docs.oracle.com/en/java/javase/21/jpackage/packaging-overview.html)
 
-После проверки коммита отправьте новый тег формата `vX.Y.Z`, например `v3.1.0`. GitHub Actions запустит тесты, соберёт два пакета и опубликует файлы в Releases.
+После проверки коммита отправьте новый тег формата `vX.Y.Z`, например `v3.1.1`. GitHub Actions запустит тесты, соберёт два пакета и опубликует файлы в Releases.

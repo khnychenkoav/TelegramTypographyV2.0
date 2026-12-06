@@ -238,7 +238,8 @@ internal class DesktopWindow(private val files: AppFiles) {
             Page("Оформление", "Оформление бота", "Эти тексты видят клиенты в меню и в разделе «Контакты и макеты».", profile())
         )
         val groups = listOf(
-            "Работа" to linkedMapOf("Обзор" to BrandIcon.OVERVIEW, "Заказы" to BrandIcon.ORDERS, "Менеджеры" to BrandIcon.ORDERS, "Клиенты" to BrandIcon.CHAT, "Диалоги" to BrandIcon.CHAT),
+            "Работа" to linkedMapOf("Обзор" to BrandIcon.OVERVIEW, "Заказы" to BrandIcon.ORDERS,
+                "Менеджеры" to BrandIcon.MANAGERS, "Клиенты" to BrandIcon.CLIENTS, "Диалоги" to BrandIcon.CHAT),
             "Каталог и тексты" to linkedMapOf("Прайс" to BrandIcon.PRICE, "Автоответы" to BrandIcon.FAQ,
                 "Сценарии" to BrandIcon.FLOW, "Оформление" to BrandIcon.SHOP),
             "Подключения" to linkedMapOf("Telegram" to BrandIcon.TELEGRAM, "Модели" to BrandIcon.MODEL,

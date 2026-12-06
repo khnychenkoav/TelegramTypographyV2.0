@@ -173,7 +173,7 @@ internal class BrandTab(text: String, icon: Icon) : JToggleButton(text, icon) {
 }
 
 internal enum class BrandIcon : Icon {
-    OVERVIEW, ORDERS, CHAT, PRICE, FAQ, FLOW, TELEGRAM, MODEL, IMAGE, SHOP, JOURNAL;
+    OVERVIEW, ORDERS, MANAGERS, CLIENTS, CHAT, PRICE, FAQ, FLOW, TELEGRAM, MODEL, IMAGE, SHOP, JOURNAL;
 
     override fun getIconWidth() = 17
     override fun getIconHeight() = 17
@@ -202,12 +202,32 @@ internal enum class BrandIcon : Icon {
                     line(16f, 16f, 16f, 10f)
                 }
                 ORDERS -> {
-                    box(5f, 4f, 14f, 17f)
-                    line(9f, 4f, 15f, 4f)
-                    line(9f, 10f, 15f, 10f)
-                    line(9f, 15f, 15f, 15f)
+                    path(12f to 3f, 21f to 7.5f, 21f to 16.5f, 12f to 21f, 3f to 16.5f, 3f to 7.5f, 12f to 3f)
+                    path(3f to 7.5f, 12f to 12f, 21f to 7.5f)
+                    line(12f, 12f, 12f, 21f)
+                    line(7.5f, 5.25f, 16.5f, 9.75f)
                 }
-                CHAT -> path(4f to 4f, 20f to 4f, 20f to 16f, 10f to 16f, 4f to 20f, 4f to 4f)
+                MANAGERS -> {
+                    box(3f, 7f, 18f, 13f)
+                    path(8f to 7f, 8f to 4f, 16f to 4f, 16f to 7f)
+                    line(3f, 12.5f, 21f, 12.5f)
+                    line(12f, 11f, 12f, 14.5f)
+                }
+                CLIENTS -> {
+                    circle(5f, 4f, 6f)
+                    circle(14.5f, 6f, 4.5f)
+                    g.draw(Path2D.Float().apply {
+                        moveTo(2.5f, 19.5f)
+                        curveTo(2.5f, 12f, 13.5f, 12f, 13.5f, 19.5f)
+                        moveTo(15f, 13.5f)
+                        curveTo(18f, 12.5f, 21.5f, 15f, 21.5f, 18.5f)
+                    })
+                }
+                CHAT -> {
+                    path(4f to 4f, 20f to 4f, 20f to 16f, 10f to 16f, 4f to 20f, 4f to 4f)
+                    line(8f, 9f, 16f, 9f)
+                    line(8f, 12f, 13f, 12f)
+                }
                 PRICE -> {
                     path(4f to 5f, 13f to 5f, 21f to 13f, 13f to 21f, 4f to 12f, 4f to 5f)
                     circle(7.5f, 7.5f, 2.5f)
