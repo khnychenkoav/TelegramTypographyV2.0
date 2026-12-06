@@ -95,7 +95,10 @@ internal class DiagnosticJournal(private val file: Path, private val external: P
     }
 }
 
+internal class OperationMessage(message: String) : IllegalStateException(message)
+
 internal fun diagnosticReason(error: Throwable?): String = when (error) {
+    is OperationMessage -> error.message.orEmpty()
     is ModelHttpException -> when (error.status) {
         401, 403 -> "HTTP ${error.status}. Проверьте ключ и разрешение на модель."
         404 -> "HTTP 404. Проверьте адрес API и имя модели."

@@ -57,15 +57,19 @@ class BotRuntime(private val directory: Path, private val apiAddress: String = "
 
     @Synchronized
     fun start(settings: AppSettings, catalog: PriceCatalog) {
-        settings.validate()
-        settings.validateTelegram()
+        try {
+            settings.validate()
+            settings.validateTelegram()
+        } catch (validation: IllegalArgumentException) {
+            throw OperationMessage(validation.message ?: "Проверьте настройки бота.")
+        }
         val account = TypographyBot.checkToken(settings.token, apiAddress)
         val prices = PriceListProvider(catalog.documents)
         val models = ModelRouter(settings.fast, settings.smart, settings.image, journal::modelAttempt)
         val messages = TextProvider("messages_ru.properties")
         stop()
 
-        val lock = localLock(directory.resolve("bot.lock")) ?: error("Бот уже запущен в другом процессе.")
+        val lock = localLock(directory.resolve("bot.lock")) ?: throw OperationMessage("Бот уже запущен в другом процессе.")
         try {
             users.reload()
             metrics.reload()
@@ -173,10 +177,10 @@ class BotRuntime(private val directory: Path, private val apiAddress: String = "
     }
 
     internal fun sendPanelReply(chatId: Long, text: String) {
-        val active = running ?: error("Сначала запустите бота.")
-        require(chats.profile(chatId) != null || users.contains(chatId)) { "Клиент пока не написал боту." }
-        require(text.isNotBlank() && text.length <= 4000) { "Введите сообщение до 4000 символов." }
-        check(active.send(chatId, text)) { "Telegram не доставил сообщение. Подробности смотрите в журнале." }
+        val active = running ?: throw OperationMessage("Сначала запустите бота.")
+        if (chats.profile(chatId) == null && !users.contains(chatId)) throw OperationMessage("Клиент пока не написал боту.")
+        if (text.isBlank() || text.length > 4000) throw OperationMessage("Введите сообщение до 4000 символов.")
+        if (!active.send(chatId, text)) throw OperationMessage("Telegram не доставил сообщение. Подробности смотрите в журнале.")
     }
 
     fun flushData() {

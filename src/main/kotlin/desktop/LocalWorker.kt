@@ -62,19 +62,26 @@ internal class LocalWorker(private val directory: Path, private val db: LocalDat
     fun serve(files: AppFiles, bot: BotRuntime) {
         val lock = localLock(directory.resolve("worker.lock")) ?: error("Фоновый бот уже запущен.")
         lock.use {
-            val cleanup = Thread { runCatching { bot.stop() }; runCatching { Files.deleteIfExists(pulseFile) } }
+            val cleanup = Thread {
+                runCatching { bot.stop() }
+                runCatching { Files.deleteIfExists(pulseFile) }
+            }
             Runtime.getRuntime().addShutdownHook(cleanup)
             try {
                 db.read { exec("DELETE FROM worker_requests") }
                 fun reload() {
                     val settings = files.readSettings()
-                    check(files.secretReadIssue == null) { files.secretReadIssue.orEmpty() }
+                    files.secretReadIssue?.let { throw OperationMessage(it) }
                     bot.start(settings, PriceCatalog.load(directory.resolve("prices.json")))
                 }
-                runCatching { reload() }.onFailure { bot.journal.warning("Фоновый бот", diagnosticReason(it)) }
+                val startupIssue = java.util.concurrent.atomic.AtomicReference("")
+                runCatching { reload() }.onFailure {
+                    startupIssue.set(diagnosticReason(it))
+                    bot.journal.warning("Фоновый бот", startupIssue.get())
+                }
                 fun publish() {
                     val state = WorkerPulse(System.currentTimeMillis(), bot.startedAt?.toEpochMilli(), bot.username,
-                        bot.lastUpdate?.toEpochMilli(), bot.lastPollAt?.toEpochMilli(), bot.issue, bot.metrics.pending.get(),
+                        bot.lastUpdate?.toEpochMilli(), bot.lastPollAt?.toEpochMilli(), bot.issue.ifBlank { startupIssue.get() }, bot.metrics.pending.get(),
                         bot.users.count(), Metric.entries.associate { it.name to bot.metrics[it] })
                     AppFiles.write(pulseFile, AppFiles.json.encodeToString(state))
                 }
@@ -88,31 +95,30 @@ internal class LocalWorker(private val directory: Path, private val db: LocalDat
                 try {
                     var nextFlush = Instant.now()
                     while (!Thread.currentThread().isInterrupted) {
-                        val task = db.transaction {
-                            val now = System.currentTimeMillis()
-                            exec("DELETE FROM worker_requests WHERE created < ?", now - 120_000)
-                            val next = select("SELECT id,chat,body FROM worker_requests WHERE result IS NULL ORDER BY id LIMIT 1") {
+                        val task = db.read {
+                            select("SELECT id,chat,body FROM worker_requests WHERE result IS NULL ORDER BY id LIMIT 1") {
                                 val chat = getLong(2)
                                 val target = chat.takeUnless { wasNull() }
                                 Triple(getLong(1), target, getString(3))
-                            }.singleOrNull()
-                            if (next != null) exec("UPDATE worker_requests SET result='BUSY' WHERE id=?", next.first)
-                            next
+                            }.singleOrNull()?.takeIf {
+                                exec("UPDATE worker_requests SET result='BUSY' WHERE id=? AND result IS NULL", it.first) == 1
+                            }
                         }
                         if (task != null) {
                             val (id, chat, body) = task
                             val result = runCatching {
                                 if (chat != null) bot.sendPanelReply(chat, body)
                                 else when (body) {
-                                    "reload" -> reload()
-                                    "stop" -> bot.stop()
-                                    else -> error("Команда фонового бота не распознана.")
+                                    "reload" -> { reload(); startupIssue.set("") }
+                                    "stop" -> { bot.stop(); startupIssue.set("") }
+                                    else -> throw OperationMessage("Команда фонового бота не распознана.")
                                 }
                                 "OK"
                             }.getOrElse { diagnosticReason(it) }
                             db.read { exec("UPDATE worker_requests SET result=? WHERE id=?", result, id) }
                         }
                         if (Instant.now().isAfter(nextFlush)) {
+                            db.read { exec("DELETE FROM worker_requests WHERE created < ?", System.currentTimeMillis() - 120_000) }
                             bot.flushData()
                             nextFlush = Instant.now().plusSeconds(10)
                         }
@@ -123,9 +129,8 @@ internal class LocalWorker(private val directory: Path, private val db: LocalDat
                     heartbeat.join()
                 }
             } finally {
-                Runtime.getRuntime().removeShutdownHook(cleanup)
-                bot.stop()
-                Files.deleteIfExists(pulseFile)
+                runCatching { Runtime.getRuntime().removeShutdownHook(cleanup) }
+                try { bot.stop() } finally { Files.deleteIfExists(pulseFile) }
             }
         }
     }

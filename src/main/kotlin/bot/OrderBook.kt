@@ -47,7 +47,7 @@ internal data class WorkOrder(
     val closedBy: OrderOwner? = null
 ) {
     val code get() = "AZ-" + number.toString().padStart(6, '0')
-    fun clientSummary(): String = "$code · $title\nСтатус: ${status.label}" +
+    fun clientSummary(): String = "$code · ${productName()}\nСтатус: ${status.label}" +
         (price?.let { "\nСогласованная цена: $it ₽" } ?: "") +
         (artwork?.let { "\nВерсия макета: $it" } ?: "") +
         (pickupAddress?.let { "\nАдрес выдачи: $it" } ?: "") + (pickupTime?.let { "\nВремя выдачи: $it" } ?: "")

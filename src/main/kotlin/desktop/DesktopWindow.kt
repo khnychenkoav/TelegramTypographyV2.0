@@ -187,7 +187,7 @@ internal class DesktopWindow(private val files: AppFiles) {
         frame.dispose()
 
         val cleanup = Thread.ofVirtual().name("typography-cleanup").start {
-            runCatching { runtime.stop() }.onFailure {
+            runCatching { runtime.database.use { runtime.stop() } }.onFailure {
                 LoggerFactory.getLogger(DesktopWindow::class.java).warn("Не удалось завершить сохранение при выходе.", it)
             }
         }
@@ -291,11 +291,15 @@ internal class DesktopWindow(private val files: AppFiles) {
         headline.space(5)
         headline.add(note(info.subtitle).apply { alignmentX = Component.LEFT_ALIGNMENT })
         add(headline, BorderLayout.NORTH)
-        add(if (info.body === prices || info.body === flows || info.body === chats || info.body === journal || info.body === orders || info.body === faqPage) info.body else scroll(info.body).apply {
-            isOpaque = false
-            viewport.isOpaque = false
-            horizontalScrollBarPolicy = JScrollPane.HORIZONTAL_SCROLLBAR_NEVER
-        }, BorderLayout.CENTER)
+        val ownScrolling = info.body in listOf(prices, flows, chats, journal, orders, faqPage, managers, clients) ||
+            info.body is JTabbedPane
+        add(if (ownScrolling) info.body else pageScroll(info.body), BorderLayout.CENTER)
+    }
+
+    private fun pageScroll(body: JComponent) = scroll(body).apply {
+        isOpaque = false
+        viewport.isOpaque = false
+        horizontalScrollBarPolicy = JScrollPane.HORIZONTAL_SCROLLBAR_NEVER
     }
 
     private fun top() = JPanel(BorderLayout()).apply {
@@ -391,10 +395,10 @@ internal class DesktopWindow(private val files: AppFiles) {
     ))
 
     private fun profile() = JTabbedPane().apply {
-        addTab("Тексты", pageBody(card(fields("Название типографии" to shop, "Приветствие" to scroll(greeting),
+        addTab("Тексты", pageScroll(pageBody(card(fields("Название типографии" to shop, "Приветствие" to scroll(greeting),
             "Адреса, график и способы связи" to scroll(contacts), "Требования к макету" to scroll(requirements),
-            "Дополнительные инструкции для моделей ИИ" to scroll(instructions)))))
-        addTab("Картинки Telegram", pageBody(card(artworkEditor)))
+            "Дополнительные инструкции для моделей ИИ" to scroll(instructions))))))
+        addTab("Картинки Telegram", pageScroll(pageBody(card(artworkEditor))))
     }
 
     private fun chatId(): Long {
@@ -474,7 +478,7 @@ internal class DesktopWindow(private val files: AppFiles) {
         useDetected.isEnabled = chat != null && !busy
         detected.text = when {
             chat != null -> "${chat.name.ifBlank { if (chat.type == "private") "Личный чат" else "Группа" }} · ID ${chat.id}"
-            runtime.issue.isNotEmpty() -> runtime.issue
+            issue.isNotEmpty() -> issue
             else -> "Жду команду /chatid в Telegram."
         }
         detected.toolTipText = detected.text
@@ -505,8 +509,8 @@ internal class DesktopWindow(private val files: AppFiles) {
         average.text = if (completed == 0L) "—" else "%.1f с".format(metric(Metric.AI_TOTAL_MS) / completed / 1000.0)
         val time = DateTimeFormatter.ofPattern("dd.MM HH:mm:ss").withZone(ZoneId.systemDefault())
         live.text = when {
+            issue.isNotEmpty() -> issue
             !running -> "Заполните подключение Telegram и нажмите «Запустить бота»."
-            runtime.issue.isNotEmpty() -> runtime.issue
             else -> {
                 val minutes = Duration.between(started, Instant.now()).toMinutes()
                 val update = (runtime.lastUpdate ?: worker?.lastUpdate?.let(Instant::ofEpochMilli))?.let { time.format(it) } ?: "ожидается"

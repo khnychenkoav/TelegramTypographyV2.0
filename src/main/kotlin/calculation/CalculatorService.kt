@@ -1,6 +1,5 @@
 package com.azarin.typography.calculation
 
-import com.azarin.typography.desktop.PriceCatalog
 import com.azarin.typography.calculation.models.CalculationItem
 import com.azarin.typography.calculation.models.CalculationOutcome
 import com.azarin.typography.calculation.models.CalculationResult
@@ -157,13 +156,13 @@ class CalculatorService(
 
         val cuttingWorkPrice: Double
         val workItem: CalculationItem
-        var provisional = PriceCatalog.estimatedMaterialRates[materialKey] == materialPricePerSqm
+        var provisional = prices.provisionalMaterial(materialKey)
 
         if (params.thicknessMm != null && params.thicknessMm > 0) {
-            val cuttingPricePerMeter = findCuttingPricePerMeter(params.material!!, params.thicknessMm)
+            val cuttingRate = findCuttingPricePerMeter(params.material!!, params.thicknessMm)
                 ?: return CalculationOutcome.Failure(listOf("В прайсе есть материал «$materialDescription», но нет тарифа резки для этой толщины. Могу оценить вариант с другим материалом."))
-            provisional = provisional || PriceCatalog.provisionalCutting[materialKey]?.second == cuttingPricePerMeter
-            cuttingWorkPrice = perimeterM * cuttingPricePerMeter * quantity
+            provisional = provisional || cuttingRate.provisional
+            cuttingWorkPrice = perimeterM * cuttingRate.value * quantity
             workItem = CalculationItem("Работа: Фрезерная резка", cuttingWorkPrice, 0.0)
         } else {
             val plotterPricePerMeter = prices.operations.cutting.plotternaya?.pricePerMeter
@@ -211,7 +210,9 @@ class CalculatorService(
 
     private fun findMaterialPricePerSqm(originalKey: String): Double? = prices.allMaterials[originalKey]
 
-    private fun findCuttingPricePerMeter(material: String, thickness: Double): Double? {
+    private data class CuttingRate(val value: Double, val provisional: Boolean)
+
+    private fun findCuttingPricePerMeter(material: String, thickness: Double): CuttingRate? {
         val cuttingPricesByMaterial = prices.operations.cutting.frezernaya.pricesByMaterial
             ?: run {
                 logger.error("Структура 'prices_by_material' не найдена в operations.json")
@@ -227,11 +228,9 @@ class CalculatorService(
 
         val priceTiers = cuttingPricesByMaterial[baseMaterialKey] ?: return null
 
-        val matchingTier = priceTiers.find { tier ->
-            thickness >= tier.from && thickness <= tier.to
-        }
-
-        return matchingTier?.price?.takeIf { it > 0 }
+        val index = priceTiers.indexOfFirst { tier -> thickness >= tier.from && thickness <= tier.to }
+        val value = priceTiers.getOrNull(index)?.price?.takeIf { it > 0 } ?: return null
+        return CuttingRate(value, prices.provisionalMilling(baseMaterialKey, index))
     }
 
     private fun calculateCuttingAndPrinting(params: OrderParameters): CalculationOutcome {
@@ -251,12 +250,12 @@ class CalculatorService(
 
         val cuttingWorkPrice: Double
         val cuttingItem: CalculationItem
-        var provisional = PriceCatalog.estimatedMaterialRates[materialKey] == materialPricePerSqm
+        var provisional = prices.provisionalMaterial(materialKey)
         if (params.thicknessMm != null && params.thicknessMm > 0) {
-            val cuttingPricePerMeter = findCuttingPricePerMeter(material, params.thicknessMm)
+            val cuttingRate = findCuttingPricePerMeter(material, params.thicknessMm)
                 ?: return CalculationOutcome.Failure(listOf(textProvider.get("calculator.error.unknown_operation_key", "$materialDescription ${params.thicknessMm}мм")))
-            provisional = provisional || PriceCatalog.provisionalCutting[materialKey]?.second == cuttingPricePerMeter
-            cuttingWorkPrice = perimeterM * cuttingPricePerMeter * quantity
+            provisional = provisional || cuttingRate.provisional
+            cuttingWorkPrice = perimeterM * cuttingRate.value * quantity
             cuttingItem = CalculationItem("Работа: Фрезерная резка", cuttingWorkPrice, 0.0)
         } else {
             val plotterPricePerMeter = prices.operations.cutting.plotternaya?.pricePerMeter ?: return CalculationOutcome.Failure(listOf("Стоимость плоттерной резки не найдена в прайс-листе."))

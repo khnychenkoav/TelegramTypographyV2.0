@@ -4,6 +4,7 @@ import com.azarin.typography.bot.OrderBook
 import com.azarin.typography.bot.OrderOwner
 import com.azarin.typography.bot.OrderStatus
 import com.azarin.typography.bot.WorkOrder
+import com.azarin.typography.bot.productName
 import java.awt.BorderLayout
 import java.time.Instant
 import java.time.ZoneId
@@ -27,10 +28,11 @@ internal class ManagersPanel(
     }
     private val table = JTable(tableModel).apply { styleTable("Статистика менеджеров") }
     private val orderModel = DefaultListModel<WorkOrder>()
+    private val orderCell = DefaultListCellRenderer()
     private val orderList = JList(orderModel).apply {
         cellRenderer = ListCellRenderer { list, item, index, selected, focused ->
-            DefaultListCellRenderer().getListCellRendererComponent(list,
-                "${item.code} · ${item.title} · ${item.status.label}", index, selected, focused)
+            orderCell.getListCellRendererComponent(list,
+                "${item.code} · ${item.productName()} · ${item.status.label}", index, selected, focused)
         }
     }
     private val details = area("", 12).apply { isEditable = false }

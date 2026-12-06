@@ -1,6 +1,7 @@
 package com.azarin.typography.desktop
 
 import com.azarin.typography.bot.OrderBook
+import com.azarin.typography.bot.productName
 import java.awt.BorderLayout
 import java.time.Instant
 import java.time.ZoneId
@@ -130,7 +131,7 @@ internal class ClientsPanel(
                     appendLine("Telegram ID ${client.chatId}" + (contact?.let { " · Контакт $it" } ?: ""))
                     history.lastOrNull()?.let { appendLine("Последняя активность ${date.format(Instant.ofEpochMilli(it.utc))}") }
                     appendLine("Заказы ${orders.size} · открыто ${orders.count { !it.status.closed }} · завершено ${orders.count { it.status.name == "COMPLETED" }}")
-                    orders.take(5).forEach { appendLine("${it.code} · ${it.title} · ${it.status.label}") }
+                    orders.take(5).forEach { appendLine("${it.code} · ${it.productName()} · ${it.status.label}") }
                     val excerpts = history.filter { it.author == ChatAuthor.CLIENT }.takeLast(3)
                     if (excerpts.isNotEmpty()) {
                         appendLine("\nПоследние темы")

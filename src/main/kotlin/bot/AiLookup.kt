@@ -22,8 +22,10 @@ internal class AiLookup(private val archive: ChatArchive, private val orders: Or
                     matches.take(4).forEach { order -> add(buildJsonObject {
                         put("number", order.code)
                         put("status", order.status.label)
-                        put("title", redactLookupData(order.title))
-                        put("parameters", redactLookupData(order.confirmedDetails ?: order.brief).take(550))
+                        put("title", redactLookupData(order.productName()))
+                        val parameters = order.confirmedDetails ?: order.brief.lineSequence()
+                            .filterNot { it.startsWith("Идея:", ignoreCase = true) }.joinToString("\n")
+                        put("parameters", redactLookupData(parameters).take(750))
                         order.price?.let { put("confirmed_price_rub", it) }
                         order.artwork?.let { put("artwork_version", redactLookupData(it)) }
                     }) }

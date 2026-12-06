@@ -2,6 +2,7 @@ package com.azarin.typography.desktop
 
 import com.azarin.typography.bot.OrderStatus
 import com.azarin.typography.bot.WorkOrder
+import com.azarin.typography.bot.productName
 import java.awt.BorderLayout
 import java.awt.Dimension
 import java.time.Instant
@@ -95,7 +96,7 @@ internal class OrdersPanel(
         count.text = "Открыто $openCount · закрыто ${data.size - openCount}"
         model.items = data.filter { order ->
             val stage = group.selectedIndex == 0 || (group.selectedIndex == 2) == order.status.closed
-            stage && listOfNotNull(order.code, order.title, order.brief, order.contact, order.owner?.name)
+            stage && listOfNotNull(order.code, order.productName(), order.brief, order.contact, order.owner?.name)
                 .any { it.contains(term, ignoreCase = true) }
         }
         model.fireTableDataChanged()
@@ -123,7 +124,7 @@ internal class OrdersPanel(
         override fun getValueAt(row: Int, column: Int): String = items[row].let {
             when (column) {
                 0 -> it.code
-                1 -> it.title
+                1 -> it.productName()
                 2 -> it.status.label
                 else -> it.owner?.name ?: "Свободен"
             }

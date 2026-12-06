@@ -6,13 +6,16 @@ import java.sql.Connection
 import java.sql.DriverManager
 import java.sql.ResultSet
 
-internal class LocalDatabase(directory: Path) {
+internal class LocalDatabase(directory: Path) : AutoCloseable {
     private val path = directory.toAbsolutePath().normalize().resolve("typography.sqlite3")
 
+    private val connection = DriverManager.getConnection("jdbc:sqlite:" + path.also { Files.createDirectories(it.parent) })
+
     init {
-        Files.createDirectories(path.parent)
         read {
+            exec("PRAGMA busy_timeout=5000")
             exec("PRAGMA journal_mode=WAL")
+            exec("PRAGMA synchronous=NORMAL")
             exec("CREATE TABLE IF NOT EXISTS migrations (name TEXT PRIMARY KEY)")
             exec("""CREATE TABLE IF NOT EXISTS orders (
                 scope TEXT, number INTEGER, client INTEGER, status TEXT, actual INTEGER, updated INTEGER, payload TEXT,
@@ -52,13 +55,15 @@ internal class LocalDatabase(directory: Path) {
             exec("CREATE UNIQUE INDEX IF NOT EXISTS clarification_open ON clarification(scope,client) WHERE status <> 'CLOSED'")
             exec("""CREATE TABLE IF NOT EXISTS worker_requests (
                 id INTEGER PRIMARY KEY AUTOINCREMENT, created INTEGER, chat INTEGER, body TEXT, result TEXT)""")
+            exec("CREATE INDEX IF NOT EXISTS worker_requests_pending ON worker_requests(id) WHERE result IS NULL")
         }
     }
 
-    fun <T> read(action: Connection.() -> T): T = DriverManager.getConnection("jdbc:sqlite:$path").use {
-        it.exec("PRAGMA busy_timeout=5000")
-        it.action()
-    }
+    @Synchronized
+    fun <T> read(action: Connection.() -> T): T = connection.action()
+
+    @Synchronized
+    override fun close() = connection.close()
 
     fun <T> transaction(action: Connection.() -> T): T = read {
         exec("BEGIN IMMEDIATE")

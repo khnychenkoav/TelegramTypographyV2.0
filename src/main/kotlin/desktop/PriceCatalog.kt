@@ -12,6 +12,7 @@ data class PriceRow(val document: String, val path: List<String>, val group: Str
                     val range: String, val unit: String, val value: String, val provisional: Boolean = false)
 
 class PriceCatalog(val documents: JsonObject) {
+    private val provisional = provisionalKeys(documents)
     val customItems = documents["custom_items"]?.let { AppFiles.json.decodeFromJsonElement(customSerializer, it) }.orEmpty()
 
     val customUnits = documents["custom_units"]?.let { AppFiles.json.decodeFromJsonElement(unitSerializer, it) }.orEmpty()
@@ -37,8 +38,14 @@ class PriceCatalog(val documents: JsonObject) {
                 (row.unit != "×" || number > 0)) { "Проверьте значение для «${row.name}» (${row.range})." }
             replace(catalog, listOf(row.document) + row.path, JsonPrimitive(number))
         }.jsonObject
-        PriceListProvider(updated)
-        return PriceCatalog(updated)
+        val keys = provisional.toMutableSet()
+        rows.forEach { row ->
+            val key = priceKey(row.document, row.path)
+            if (row.provisional) keys.add(key) else keys.remove(key)
+        }
+        val marked = withProvisionalKeys(updated, keys)
+        PriceListProvider(marked)
+        return PriceCatalog(marked)
     }
 
     private fun replace(node: JsonElement, path: List<String>, value: JsonPrimitive): JsonElement {
@@ -94,13 +101,8 @@ class PriceCatalog(val documents: JsonObject) {
                             document == "materials" || "prices" in path -> "₽/м²"
                             else -> "₽"
                         }
-                        val provision = when {
-                            document == "materials" -> estimatedMaterialRates[key]
-                            document == "operations" && path.getOrNull(1) == "frezernaya" -> provisionalCutting[path.getOrNull(3)]?.second
-                            else -> null
-                        }
                         add(PriceRow(document, path, group, name, range, unit, value.jsonPrimitive.double.toString(),
-                            provisional = value.doubleOrNull == provision))
+                            provisional = priceKey(document, path) in provisional))
                     }
                 }
             }
@@ -108,7 +110,7 @@ class PriceCatalog(val documents: JsonObject) {
         }
     }
 
-    fun save(file: Path) = AppFiles.write(file, AppFiles.json.encodeToString(JsonObject.serializer(), documents))
+    fun save(file: Path) = AppFiles.write(file, AppFiles.json.encodeToString(JsonObject.serializer(), withProvisionalKeys(documents, provisional)))
 
     companion object {
         private val unitSerializer = ListSerializer(CustomPriceUnit.serializer())
@@ -120,6 +122,31 @@ class PriceCatalog(val documents: JsonObject) {
             "plastic_2layer_gold_silver_1.5mm" to (1.5 to 65.0), "abs_3mm" to (3.0 to 75.0)
         )
         internal val estimatedMaterialRates = mapOf("composite_gold_silver_3mm" to 5200.0)
+
+        internal fun priceKey(document: String, path: List<String>) = (listOf(document) + path).joinToString("/")
+
+        private fun withProvisionalKeys(documents: JsonObject, keys: Set<String>) = JsonObject(documents +
+            ("provisional_prices" to JsonArray(keys.sorted().map(::JsonPrimitive))))
+
+        internal fun provisionalKeys(documents: JsonObject): Set<String> {
+            (documents["provisional_prices"] as? JsonArray)?.let { return it.map { key -> key.jsonPrimitive.content }.toSet() }
+            val materials = documents["materials"]?.jsonObject.orEmpty()
+            val milling = documents["operations"]?.jsonObject?.get("cutting")?.jsonObject?.get("frezernaya")?.jsonObject
+                ?.get("prices_by_material")?.jsonObject.orEmpty()
+            return buildSet {
+                materials.filterKeys { it != "comment" }.forEach { (group, data) ->
+                    estimatedMaterialRates.forEach { (material, rate) ->
+                        if (data.jsonObject[material]?.jsonPrimitive?.doubleOrNull == rate) add("materials/$group/$material")
+                    }
+                }
+                provisionalCutting.forEach { (material, rate) ->
+                    milling[material]?.jsonArray?.forEachIndexed { index, tier ->
+                        if (tier.jsonObject["price"]?.jsonPrimitive?.doubleOrNull == rate.second)
+                            add("operations/cutting/frezernaya/prices_by_material/$material/$index/price")
+                    }
+                }
+            }
+        }
 
         private fun upgradeProvisionalRates(documents: JsonObject): JsonObject {
             if (documents["provisional_rates_revision"]?.jsonPrimitive?.intOrNull == 1) return documents

@@ -47,8 +47,8 @@ internal class CustomerRecords(private val db: LocalDatabase) {
         val now = Instant.now().toEpochMilli()
         return db.transaction {
             if (event != null && select("""SELECT 1 FROM manager_remarks
-                    WHERE scope=? AND manager=? AND origin='ИИ' AND created >= ? LIMIT 1""",
-                    scope, manager, now - 86_400_000) { getInt(1) }.isNotEmpty()) return@transaction false
+                    WHERE scope=? AND manager=? AND client IS ? AND origin='ИИ' AND created >= ? LIMIT 1""",
+                    scope, manager, client, now - 86_400_000) { getInt(1) }.isNotEmpty()) return@transaction false
             exec("""INSERT OR IGNORE INTO manager_remarks(scope,manager,client,order_number,created,origin,detail,evidence,event)
                 VALUES (?,?,?,?,?,?,?,?,?)""", scope, manager, client, order, now, if (event == null) "Панель" else "ИИ",
                 detail.trim(), evidence, event) == 1

@@ -62,6 +62,7 @@ class LocalStorageTest {
         assertTrue(store.remark("main", 7, 30, 2, "Уточните статус до ответа клиенту."))
         assertTrue(store.remark("main", 7, 30, 2, "Неприемлемая формулировка.", "иначе выкинем", "event-1"))
         assertFalse(store.remark("main", 7, 30, 2, "Повторная проверка.", "иначе выкинем", "event-2"))
+        assertTrue(store.remark("main", 7, 31, 3, "Другой клиент.", "иначе выкинем", "event-3"))
         val restored = CustomerRecords(LocalDatabase(folder))
         assertContains(restored.noteSummary(30), "• Выдача после 16:00")
         assertEquals(setOf("Панель", "ИИ"), restored.remarks("main", 7).map { it.origin }.toSet())
@@ -128,6 +129,9 @@ class LocalStorageTest {
         assertContains(pricing(catalog).quote(listOf(sized)).text, "ориентировочной ставке")
         val tariff = catalog.rows().single { it.document == "operations" && "pet_0.5mm" in it.path }
         assertTrue(pricing(catalog.edit(listOf(tariff.copy(value = "45")))).quote(listOf(sized)).calculated)
+        val confirmed = catalog.edit(listOf(tariff.copy(provisional = false)))
+        assertFalse(confirmed.rows().single { it.path == tariff.path }.provisional)
+        assertFalse(pricing(confirmed).quote(listOf(sized)).text.contains("ориентировочной ставке"))
         assertEquals("куп", RussianStemmer.stem("купив"))
         assertEquals(RussianStemmer.stem("расчета"), RussianStemmer.stem("расчётом"))
         assertNull(AiReply.read("""{"reply":"Какая отделка нужна?","pricing":{"lines":[]}}""").pricing)

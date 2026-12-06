@@ -11,6 +11,7 @@ internal data class PendingOrder(
 )
 
 private fun orderTitle(text: String): String {
+    Regex("""(?im)^(?:Изделие|Продукт):\h*(\S[^\r\n]*)""").find(text)?.groupValues?.get(1)?.let { return it.trim().take(100) }
     val lines = text.lineSequence().filter(String::isNotBlank).iterator()
     val heading = if (lines.hasNext()) lines.next() else "Заявка"
     val specific = heading.substringAfter(" · ", "")

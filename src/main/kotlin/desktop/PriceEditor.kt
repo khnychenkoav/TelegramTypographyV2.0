@@ -81,16 +81,17 @@ internal class PriceEditor(initial: PriceCatalog) : JPanel(BorderLayout(0, 12)) 
         }
         val rate = built[index]
         val price = field(rate.value.replace('.', ','))
+        val estimate = JCheckBox("Показывать как ориентир", rate.provisional)
         val label = listOf(rate.name, rate.range).filter(String::isNotBlank).joinToString(" · ")
         val form = column().apply {
             add(note(label))
-            if (rate.provisional) add(note("Комплектный ориентир. Укажите рабочую ставку типографии."))
             if ("prices_by_material" in rate.path) add(note("0 означает, что тариф резки недоступен."))
             space(9)
             add(fields("Значение (${rate.unit})" to price))
+            if (rate.document == "materials" || "prices_by_material" in rate.path) add(estimate)
         }
         while (confirm(this, form, "Изменить встроенную ставку")) {
-            val changed = rate.copy(value = price.text.trim())
+            val changed = rate.copy(value = price.text.trim(), provisional = estimate.isSelected)
             try {
                 built[index] = source.edit(listOf(changed)).rows().first { it.document == changed.document && it.path == changed.path }
                 model.fireTableRowsUpdated(index, index)

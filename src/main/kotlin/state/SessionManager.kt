@@ -10,37 +10,38 @@ import java.util.concurrent.ConcurrentHashMap
 class SessionManager internal constructor(private val db: LocalDatabase?, private val scope: String) {
     constructor() : this(null, "")
     private val sessions = ConcurrentHashMap<Long, UserSession>()
+    private val guards = Array(64) { Any() }
 
-    fun getSession(userId: Long): UserSession = sessions.computeIfAbsent(userId) {
-        db?.read {
+    private fun guard(chat: Long) = guards[chat.hashCode() and (guards.size - 1)]
+
+    fun getSession(userId: Long): UserSession = sessions[userId] ?: synchronized(guard(userId)) {
+        sessions[userId] ?: (db?.read {
             select("SELECT payload FROM sessions WHERE scope=? AND chat=?", scope, userId) {
                 AppFiles.json.decodeFromString<UserSession>(getString(1))
             }.singleOrNull()
-        } ?: UserSession()
+        } ?: UserSession()).also { sessions[userId] = it }
     }
 
-    fun updateSession(userId: Long, newSession: UserSession) {
-        sessions.compute(userId) { _, _ ->
-            write(userId, newSession)
-            newSession
-        }
+    fun updateSession(userId: Long, newSession: UserSession) = synchronized(guard(userId)) {
+        write(userId, newSession)
+        sessions[userId] = newSession
     }
 
     fun updateMessage(chatId: Long, expected: UserSession, messageId: Long, photo: Boolean = false) {
-        sessions.computeIfPresent(chatId) { _, current ->
-            if (current === expected) {
-                current.lastBotMessageId = messageId
-                current.lastBotMessageWasPhoto = photo
-                write(chatId, current)
-            }
-            current
+        synchronized(guard(chatId)) {
+            val current = sessions[chatId] ?: return
+            if (current !== expected) return
+            if (current.lastBotMessageId == messageId && current.lastBotMessageWasPhoto == photo) return
+            write(chatId, current.copy(lastBotMessageId = messageId, lastBotMessageWasPhoto = photo))
+            current.lastBotMessageId = messageId
+            current.lastBotMessageWasPhoto = photo
         }
     }
 
     fun persistHistory(chatId: Long, history: MutableList<Pair<String, String>>) {
-        sessions.computeIfPresent(chatId) { _, current ->
+        synchronized(guard(chatId)) {
+            val current = sessions[chatId] ?: return
             if (current.conversationHistory === history) write(chatId, current)
-            current
         }
     }
 

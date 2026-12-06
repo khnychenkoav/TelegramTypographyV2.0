@@ -7,6 +7,7 @@ import com.azarin.typography.calculation.PriceListProvider
 import com.azarin.typography.calculation.models.OrderParameters
 import com.azarin.typography.desktop.OrderFlow
 import com.azarin.typography.desktop.PriceCatalog
+import com.azarin.typography.desktop.PriceUnit
 import java.math.BigDecimal
 import java.math.RoundingMode
 import kotlin.math.ceil
@@ -52,7 +53,7 @@ internal class AiPricing(
         val fields = com.azarin.typography.utils.TextProvider("messages_ru.properties")
         lists.allMaterials.forEach { (key, value) ->
             val title = fields.get("material.$key").takeUnless { it.startsWith("[") } ?: key
-            appendLine("cutting/cutting_and_printing | $key | $title | $value ₽/м² материала${if (PriceCatalog.estimatedMaterialRates[key] == value) " (ориентир)" else ""}")
+            appendLine("cutting/cutting_and_printing | $key | $title | $value ₽/м² материала${if (lists.provisionalMaterial(key)) " (ориентир)" else ""}")
         }
         catalog.rows().filter { it.document == "operations" }.forEach {
             val rate = if ("prices_by_material" in it.path && it.value.toDoubleOrNull() == 0.0) "тариф не задан" else "${it.value} ${it.unit}"
@@ -66,6 +67,27 @@ internal class AiPricing(
     }
 
     private data class Line(val description: String, val amount: BigDecimal? = null, val estimated: Boolean = false)
+
+    fun quotePaperPoster(details: OrderParametersInChat): PricingResult {
+        val count = details.count ?: return PricingResult("Сколько экземпляров нужно?", false)
+        val width = details.width ?: return PricingResult("Какого размера должны быть готовые постеры?", false)
+        val height = details.height ?: return PricingResult("Какого размера должны быть готовые постеры?", false)
+        if (fitsDigitalSheet(width, height)) {
+            return quote(listOf(PricingLine("digital_printing", "мелованная_200-300г", count.toString(),
+                sides = 1, width_mm = width, height_mm = height, reference = true,
+                basis = "Для ориентира принята односторонняя печать на мелованной бумаге 200–300 г/м².")))
+        }
+        val wide = custom.values.singleOrNull { item ->
+            item.customUnit == null && item.unit == PriceUnit.SQUARE_METER &&
+                item.name.contains("широкоформат", true) &&
+                (item.name.contains("бумаг", true) || item.name.contains("постер", true))
+        } ?: return PricingResult(
+            "Для этого формата нужна широкоформатная печать на бумаге. В прайсе нет подходящей ставки. Могу передать менеджеру эти параметры для расчёта.", false)
+        val area = BigDecimal.valueOf(width).multiply(BigDecimal.valueOf(height)).multiply(BigDecimal.valueOf(count.toLong()))
+            .movePointLeft(6).setScale(3, RoundingMode.CEILING).stripTrailingZeros()
+        return quote(listOf(PricingLine("custom", wide.id, area.toPlainString(), reference = true,
+            basis = "Расчёт по площади бумажных постеров. Отделка и минимальный заказ уточняются отдельно.")))
+    }
 
     fun quote(lines: List<PricingLine>): PricingResult {
         if (lines.isEmpty()) return PricingResult("", false)
@@ -135,7 +157,7 @@ internal class AiPricing(
             val w = width + 3
             val h = height + 3
             val capacity = maxOf(floor(310 / w) * floor(440 / h), floor(310 / h) * floor(440 / w))
-            if (capacity < 1) return returnMissing("Этот размер не помещается на печатный лист SRA3 в расчётной раскладке. Уточните другой формат или технологию.")
+            if (!fitsDigitalSheet(width, height)) return returnMissing("Этот размер не помещается на печатный лист SRA3. Для бумаги такого формата нужна широкоформатная печать.")
             units = ceil(quantity / capacity).toInt()
             note = "Раскладка: $quantity изделий, до ${capacity.toInt()} на лист SRA3, около $units листов. Принято поле 310×440 мм и вылеты 1,5 мм. Отделка и технологический запас отдельно."
         }

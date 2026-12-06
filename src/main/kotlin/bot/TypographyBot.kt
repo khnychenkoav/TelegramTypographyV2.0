@@ -15,6 +15,7 @@ import com.github.kotlintelegrambot.logging.LogLevel
 import com.github.kotlintelegrambot.network.fold
 import kotlinx.serialization.json.*
 import com.azarin.typography.desktop.telegramToken
+import com.azarin.typography.desktop.OperationMessage
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
@@ -90,27 +91,27 @@ class TypographyBot internal constructor(
         }
 
         fun checkToken(token: String, apiAddress: String = TELEGRAM_API): String {
-            val value = requireNotNull(telegramToken(token)) { "Вставьте токен от @BotFather целиком." }
+            val value = telegramToken(token) ?: throw OperationMessage("Вставьте токен от @BotFather целиком.")
             val client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(8)).build()
             val request = HttpRequest.newBuilder(URI.create("${apiAddress.trimEnd('/')}/bot$value/getMe"))
                 .timeout(Duration.ofSeconds(12)).GET().build()
             val response = try {
                 client.send(request, HttpResponse.BodyHandlers.ofString())
             } catch (_: java.net.http.HttpTimeoutException) {
-                error("Telegram не ответил вовремя. Проверьте интернет или прокси и повторите тест.")
+                throw OperationMessage("Telegram не ответил вовремя. Проверьте интернет или прокси и повторите тест.")
             } catch (_: javax.net.ssl.SSLException) {
-                error("Не удалось установить защищённое соединение с Telegram. Проверьте системное время, сертификаты и прокси.")
+                throw OperationMessage("Не удалось установить защищённое соединение с Telegram. Проверьте системное время, сертификаты и прокси.")
             } catch (_: java.io.IOException) {
-                error("Нет соединения с api.telegram.org. Проверьте интернет и настройки прокси.")
+                throw OperationMessage("Нет соединения с api.telegram.org. Проверьте интернет и настройки прокси.")
             }
             val body = runCatching { Json.parseToJsonElement(response.body()).jsonObject }.getOrNull()
             val apiError = body?.get("error_code")?.jsonPrimitive?.intOrNull
             when {
-                apiError == 401 || apiError == 404 -> error("Telegram отклонил токен (HTTP $apiError). Сверьте его с токеном этого бота в @BotFather.")
-                apiError == 429 || response.statusCode() == 429 -> error("Telegram ограничил число проверок. Повторите немного позже.")
-                response.statusCode() !in 200..299 || body == null -> error("Сервер Telegram ответил HTTP ${response.statusCode()}. Проверьте сетевое подключение и прокси.")
+                apiError == 401 || apiError == 404 -> throw OperationMessage("Telegram отклонил токен (HTTP $apiError). Сверьте его с токеном этого бота в @BotFather.")
+                apiError == 429 || response.statusCode() == 429 -> throw OperationMessage("Telegram ограничил число проверок. Повторите немного позже.")
+                response.statusCode() !in 200..299 || body == null -> throw OperationMessage("Сервер Telegram ответил HTTP ${response.statusCode()}. Проверьте сетевое подключение и прокси.")
             }
-            val identity = body["result"] as? JsonObject ?: error("Telegram не прислал данные бота.")
+            val identity = body["result"] as? JsonObject ?: throw OperationMessage("Telegram не прислал данные бота.")
             return identity["username"]?.jsonPrimitive?.contentOrNull?.let { "@$it" }
                 ?: identity["first_name"]?.jsonPrimitive?.contentOrNull ?: "Бот Telegram"
         }
@@ -118,7 +119,7 @@ class TypographyBot internal constructor(
         fun checkOperator(token: String, chat: Long) {
             require(chat != 0L) { "Введите ID чата менеджера." }
             probe(requireNotNull(telegramToken(token))).sendMessage(ChatId.fromId(chat), "Проверка связи с панелью типографии. Бот может отправлять заявки.")
-                .fold({}, { error("Сообщение не доставлено. Проверьте ID и доступ бота к чату.") })
+                .fold({}, { throw OperationMessage("Сообщение не доставлено. Проверьте ID и доступ бота к чату.") })
         }
     }
 }

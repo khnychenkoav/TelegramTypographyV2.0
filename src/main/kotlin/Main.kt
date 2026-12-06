@@ -14,7 +14,7 @@ fun main(args: Array<String>) {
     if ("--headless" in args) {
         val files = AppFiles(AppFiles.defaultDirectory())
         val runtime = BotRuntime(files.directory, headless = true)
-        LocalWorker(files.directory, runtime.database).serve(files, runtime)
+        runtime.database.use { LocalWorker(files.directory, it).serve(files, runtime) }
         return
     }
     SwingUtilities.invokeLater {
