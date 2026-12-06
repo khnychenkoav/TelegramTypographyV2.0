@@ -112,7 +112,14 @@ internal class AiPricing(
     private fun standard(line: PricingLine): Line {
         val quantity = line.quantity?.let(::number)?.let { runCatching { it.intValueExact() }.getOrNull() }
             ?: return returnMissing("Уточните целый тираж для расчёта.")
-        val code = line.code
+        val knownCodes = when (line.type) {
+            "badge" -> lists.products.badges.types.orEmpty().keys
+            "digital_printing" -> lists.products.digitalPrinting.paperType.orEmpty().keys
+            else -> lists.allMaterials.keys
+        }
+        val code = if (line.code in knownCodes) line.code
+            else knownCodes.singleOrNull { keyForm(it) == keyForm(line.code) }
+                ?: return returnMissing("Уточните вариант изделия или материала из прайса.")
         val width = dimension(line.width_mm)
         val height = dimension(line.height_mm)
         val diameter = dimension(line.diameter_mm)
@@ -173,6 +180,9 @@ internal class AiPricing(
         val basis = plainAiText(request.basis.orEmpty()).take(220)
         return line.copy(description = "${line.description}\nОценка по аналогу${if (basis.isBlank()) "." else ": $basis"}", estimated = true)
     }
+
+    private fun keyForm(code: String): String = code.lowercase()
+        .replace('×', 'х').replace('x', 'х').filter(Char::isLetterOrDigit)
 
     private fun dimension(value: Double?) = value?.takeIf { it.isFinite() && it in 0.1..100_000.0 }
     private fun number(value: String) = value.trim().replace(',', '.').toBigDecimalOrNull()?.takeIf {

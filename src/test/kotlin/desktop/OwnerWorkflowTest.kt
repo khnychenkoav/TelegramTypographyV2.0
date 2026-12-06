@@ -172,6 +172,7 @@ class OwnerWorkflowTest {
         assertTrue(faq.matches("До скольки вы работаете?"))
         assertFalse(faq.matches("До скольки вы работаете завтра?"))
         assertFalse(Faq(listOf("печать"), "Прайс").matches("перепечать"))
+        assertTrue(Faq(listOf("чёрно-белая печать"), "Прайс").matches("Нужна черно белая   печать"))
         val file = files.directory.resolve("metrics.json")
         Metrics(file).apply { add(Metric.ORDERS, 4); flush() }
         assertEquals(4L, Metrics(file)[Metric.ORDERS])

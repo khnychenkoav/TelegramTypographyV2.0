@@ -140,7 +140,10 @@ class AppFiles(val directory: Path) {
         if (!config.exists()) return AppSettings()
         val document = json.parseToJsonElement(config.readText()).jsonObject
         val original = json.decodeFromString<AppSettings>(document.toString())
-        val saved = if (original.greeting == OLD_GREETING) original.copy(greeting = FRIENDLY_GREETING) else original
+        val saved = original.copy(
+            greeting = if (original.greeting == OLD_GREETING) FRIENDLY_GREETING else original.greeting,
+            faqs = original.faqs.map(AzarinDefaults::refreshFaq)
+        )
         if ("starterPackVersion" in document && saved.starterPackVersion >= STARTER_PACK_VERSION) return saved
         val legacy = "starterPackVersion" !in document
         val presetFaqs = if (legacy) AzarinDefaults.faqs else AzarinServices.faqs

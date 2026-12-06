@@ -36,12 +36,15 @@ internal data class WorkOrder(
     val artwork: String? = null,
     val note: String? = null,
     val confirmedDetails: String? = null,
+    val pickupAddress: String? = null,
+    val pickupTime: String? = null,
     val updatedAt: Long = Instant.now().toEpochMilli()
 ) {
     val code get() = "AZ-" + number.toString().padStart(6, '0')
     fun clientSummary(): String = "$code · $title\nСтатус: ${status.label}" +
         (price?.let { "\nСогласованная цена: $it ₽" } ?: "") +
-        (artwork?.let { "\nВерсия макета: $it" } ?: "")
+        (artwork?.let { "\nВерсия макета: $it" } ?: "") +
+        (pickupAddress?.let { "\nАдрес выдачи: $it" } ?: "") + (pickupTime?.let { "\nВремя выдачи: $it" } ?: "")
 
     fun managerSummary() = buildString {
         append(clientSummary())
@@ -108,10 +111,12 @@ internal class OrderBook(private val file: Path) {
     }
 
     @Synchronized
-    fun updateDetails(number: Long, manager: Long, price: String?, artwork: String?, note: String?, confirmedDetails: String?): WorkOrder? = change(number) {
+    fun updateDetails(number: Long, manager: Long, price: String?, artwork: String?, note: String?, confirmedDetails: String?,
+                      pickupAddress: String? = null, pickupTime: String? = null): WorkOrder? = change(number) {
         if (!it.isOrder || it.owner?.id != manager || it.status.closed) return@change null
         it.copy(price = price ?: it.price, artwork = artwork ?: it.artwork, note = note ?: it.note,
-            confirmedDetails = confirmedDetails ?: it.confirmedDetails)
+            confirmedDetails = confirmedDetails ?: it.confirmedDetails,
+            pickupAddress = pickupAddress ?: it.pickupAddress, pickupTime = pickupTime ?: it.pickupTime)
     }
 
     @Synchronized

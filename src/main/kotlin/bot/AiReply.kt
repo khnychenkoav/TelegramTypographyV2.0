@@ -16,15 +16,28 @@ internal data class PricingOption(val label: String, val lines: List<PricingLine
 internal data class AiReply(
     val text: String, val order: AiOrderDraft? = null,
     val handoff: String? = null, val preferredName: String? = null, val pricing: List<PricingLine>? = null,
-    val options: List<PricingOption> = emptyList(), val lookup: LookupRequest? = null
+    val options: List<PricingOption> = emptyList(), val lookup: LookupRequest? = null,
+    val malformed: Boolean = false
 ) {
     companion object {
         fun read(answer: String): AiReply {
-            val trimmed = answer.trim()
-            val ready = trimmed.replace(Regex("^`{3}(?:json)?\\s*|\\s*`{3}$", RegexOption.IGNORE_CASE), "").trim()
-            if (!ready.startsWith('{')) return AiReply(plainAiText(trimmed).take(3450))
-            val parsed = runCatching { Json.parseToJsonElement(ready) as? JsonObject }.getOrNull()
-            if (parsed == null) return AiReply("")
+            val trimmed = answer.trim().take(24_000)
+            val starts = Regex("""\{\s*"(?:reply|pricing|order|lookup|handoff|preferred_name)"\s*:""")
+                .findAll(trimmed).take(16).map { it.range.first }.toList()
+            var parsed: JsonObject? = null
+            for (start in starts) {
+                val objectText = readObject(trimmed, start) ?: break
+                val candidate = runCatching { Json.parseToJsonElement(objectText) as? JsonObject }.getOrNull()
+                if (candidate != null) {
+                    parsed = candidate
+                    break
+                }
+            }
+            if (parsed == null) {
+                val containsControl = starts.isNotEmpty() || trimmed.startsWith('{') ||
+                    trimmed.startsWith("```json", ignoreCase = true)
+                return if (containsControl) AiReply("", malformed = true) else AiReply(plainAiText(trimmed).take(3450))
+            }
             val message = parsed.text("reply", 3300)
             val order = (parsed["order"] as? JsonObject)?.draft()
             val pricing = parsed["pricing"] as? JsonObject
@@ -40,7 +53,31 @@ internal data class AiReply(
             }
             val reason = (parsed["handoff"] as? JsonObject)?.text("reason", 400)?.takeIf(String::isNotBlank)
             val name = parsed.text("preferred_name", 64).takeIf(String::isNotBlank)
-            return AiReply(message, order, reason, name, AiPricing.readLines(pricing), options, lookup)
+            val lines = AiPricing.readLines(pricing)
+            val malformed = message.isBlank() && order == null && reason == null && name == null &&
+                lines.isNullOrEmpty() && options.isEmpty() && lookup == null
+            return AiReply(message, order, reason, name, lines, options, lookup, malformed)
+        }
+
+        private fun readObject(text: String, start: Int): String? {
+            var depth = 0
+            var quoted = false
+            var escaped = false
+            for (index in start until text.length) {
+                val char = text[index]
+                if (quoted) {
+                    if (escaped) escaped = false
+                    else if (char == '\\') escaped = true
+                    else if (char == '"') quoted = false
+                    continue
+                }
+                when (char) {
+                    '"' -> quoted = true
+                    '{' -> depth++
+                    '}' -> if (--depth == 0) return text.substring(start, index + 1)
+                }
+            }
+            return null
         }
 
         private fun JsonObject.draft(): AiOrderDraft? {

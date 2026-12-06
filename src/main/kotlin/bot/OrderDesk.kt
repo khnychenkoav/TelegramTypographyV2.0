@@ -77,13 +77,13 @@ internal class OrderDesk(
                 else {
                     val updated = book.setStatus(id, manager.id, status)
                     answer(if (updated != null) "Статус обновлён." else "Обновите карточку и выберите доступный статус.")
-                    if (updated != null) show(env.bot, updated)
+                    if (updated != null) updateStatusMessage(env, updated)
                 }
             }
             "edit" -> {
                 if (record.owner?.id != manager.id || record.status.closed) { answer(unavailable(record)); return }
                 answer()
-                post(env.bot, "Ответьте на это сообщение, указав только поля, которые меняются.\n\nЦена: 1200,00\nМакет: final-v3.pdf\nПараметры: согласованные материал, тираж и отделка\nЗаметка: внутренний комментарий\n\nРедактирование::${record.number}::")
+                post(env.bot, "Ответьте на это сообщение, указав только поля, которые меняются.\n\nЦена: 1200,00\nМакет: final-v3.pdf\nПараметры: согласованные материал, тираж и отделка\nАдрес: адрес пункта выдачи\nКогда: согласованное время выдачи\nЗаметка: внутренний комментарий\n\nРедактирование::${record.number}::")
             }
             "summary" -> {
                 answer()
@@ -125,12 +125,14 @@ internal class OrderDesk(
         }?.replace('.', ',')
         val artwork = fields["макет"]?.takeIf { it.length in 1..160 }
         val confirmed = fields["параметры"]?.takeIf { it.length in 1..900 }
+        val address = fields["адрес"]?.takeIf { it.length in 1..220 }
+        val pickupTime = fields["когда"]?.takeIf { it.length in 1..160 }
         val note = fields["заметка"]?.takeIf { it.length in 1..800 }
-        if (amount != null && price == null || price == null && artwork == null && note == null && confirmed == null) {
+        if (amount != null && price == null || price == null && artwork == null && note == null && confirmed == null && address == null && pickupTime == null) {
             post(bot, "Укажите хотя бы одно поле. Для цены подойдёт число, например «Цена: 1200,00».")
             return true
         }
-        val updated = book.updateDetails(number, manager, price, artwork, note, confirmed)
+        val updated = book.updateDetails(number, manager, price, artwork, note, confirmed, address, pickupTime)
         if (updated == null) post(bot, "Редактировать эту карточку может текущий ответственный, пока заказ открыт.")
         else show(bot, updated)
         return true
@@ -149,7 +151,8 @@ internal class OrderDesk(
 
     fun contactFromClient(bot: Bot, record: WorkOrder): Boolean = synchronized(support) {
         val current = support.token(record.client)
-        if (current != null) return@synchronized current == record.dialog
+        if (current != null && current == record.dialog) return@synchronized true
+        if (current != null && book.attached(record.client, current)?.isOrder == true) return@synchronized false
         if (managerChat == 0L) return@synchronized false
         val token = support.newToken()
         val updated = book.bindDialog(record.number, token) ?: return@synchronized false
@@ -159,8 +162,30 @@ internal class OrderDesk(
                 orderButton("Открыть диалог", "${KeyboardFactory.MANAGER_OPEN_PREFIX}${updated.client}:$token"),
                 orderButton("Карточка", "$PREFIX:view:${updated.number}")
             ))).fold({ true }, { false })
-        if (delivered) support.open(updated.client, token) else onDeliveryError()
+        if (delivered) {
+            if (current != null && support.close(updated.client, current)) book.closeInquiry(updated.client, current)
+            support.open(updated.client, token)
+        } else onDeliveryError()
         delivered
+    }
+
+    private fun updateStatusMessage(env: CallbackQueryHandlerEnvironment, record: WorkOrder) {
+        val text = "${record.code} · ${record.status.label}\nСтатус заказа обновлён."
+        val buttons = buildList {
+            add(listOf(orderButton("Карточка", "$PREFIX:view:${record.number}"), orderButton("Очередь", "$PREFIX:list:0")))
+            if (nextStatuses(record).isNotEmpty()) add(listOf(orderButton("Изменить статус", "$PREFIX:status:${record.number}")))
+        }
+        val markup = InlineKeyboardMarkup.create(buttons)
+        val message = env.callbackQuery.message
+        if (message?.text?.contains("Выберите новый статус.") == true) {
+            env.bot.editMessageText(ChatId.fromId(managerChat), message.messageId, text = text, replyMarkup = markup)
+                .fold({}, { post(env.bot, text, markup) })
+        } else post(env.bot, text, markup)
+        if (record.isOrder && record.status in setOf(OrderStatus.READY, OrderStatus.CANCELLED, OrderStatus.COMPLETED)) {
+            val pickup = if (record.status == OrderStatus.READY && record.pickupAddress == null && record.pickupTime == null)
+                "\nАдрес и время выдачи можно уточнить у менеджера." else ""
+            env.bot.sendMessage(ChatId.fromId(record.client), "${record.clientSummary()}$pickup").fold({}, { onDeliveryError() })
+        }
     }
 
     private fun showStatuses(bot: Bot, record: WorkOrder) {

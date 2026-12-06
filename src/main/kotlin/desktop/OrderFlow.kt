@@ -10,15 +10,19 @@ data class Faq(val triggers: List<String>, val answer: String, val exact: Boolea
     fun matches(text: String): Boolean = matchLength(text) > 0
 
     internal fun matchLength(text: String): Int {
-        val normalized = text.trim().lowercase()
+        val normalized = normalizeFaqText(text)
         return triggers.mapNotNull { phrase ->
-            val term = phrase.trim().lowercase()
-            val matches = if (exact) normalized.trimEnd('?', '.', '!') == term.trimEnd('?', '.', '!')
+            val term = normalizeFaqText(phrase)
+            val matches = if (exact) normalized.trimEnd('?', '.', '!', '…') == term.trimEnd('?', '.', '!', '…')
             else Regex("(?<![\\p{L}\\p{N}])${Regex.escape(term)}(?![\\p{L}\\p{N}])").containsMatchIn(normalized)
             term.length.takeIf { matches }
         }.maxOrNull() ?: 0
     }
 }
+
+private val faqSpacing = Regex("""[\s\p{Pd}]+""")
+
+private fun normalizeFaqText(text: String): String = text.lowercase().replace('ё', 'е').replace(faqSpacing, " ").trim()
 
 @Serializable
 enum class FlowCategory(val title: String) {

@@ -3,6 +3,10 @@ package org.example.desktop
 import com.sun.net.httpserver.HttpServer
 import kotlinx.serialization.json.*
 import org.example.bot.AiReply
+import org.example.bot.AiPricing
+import org.example.calculation.PriceListProvider
+import org.example.calculation.CalculatorService
+import org.example.utils.TextProvider
 import org.example.bot.SupportInbox
 import org.example.bot.orderContact
 import org.example.bot.likelyName
@@ -188,7 +192,7 @@ class ConversationJourneyTest {
             assertContains(closed.text, "Анна · ID 99")
             assertContains(next(99).text, "Диалог завершён")
 
-            input(99, client, "позовите менеджера")
+            input(99, client, "Спроси у менеддера почему он завершил диалог")
             val directTicket = next(123)
             assertContains(directTicket.text, "Клиент попросил подключить менеджера")
             assertContains(next(99).text, "Передал ваш вопрос менеджеру")
@@ -223,7 +227,7 @@ class ConversationJourneyTest {
             assertContains(newDialog.first().jsonObject.getValue("content").jsonPrimitive.content, "Имя для обращения: Мария")
 
             input(99, client, "У меня нестандартный заказ")
-            assertContains(next(99).text, "Помогу посчитать по прайсу")
+            assertContains(next(99).text, "Подскажите, что именно нужно уточнить")
             modelRequest()
             assertTrue(sent.isEmpty())
 
@@ -273,10 +277,39 @@ class ConversationJourneyTest {
             assertContains(previousOrder.text, "AZ-000001")
             tap(previousOrder, client, "order:repeat:1")
             assertContains(next(99).text, "Повтор заказа AZ-000001")
+
+            input(99, client, "Когда могу забрать и где? Заказ мой")
+            val pickup = next(99)
+            assertContains(pickup.text, "AZ-000001")
+            assertContains(pickup.text, "адрес и время выдачи")
+            assertTrue(modelCalls.isEmpty())
         } finally {
             runtime.stop()
             server.stop(0)
         }
+    }
+
+    @Test
+    fun mixedProseAndModelJsonProduceAWorkingQuoteAndNeverExposeThePayload() {
+        val raw = """
+            Посчитал для 100 штук, сравните ниже.
+            {"pricing":{"options":[
+              {"label":"Круглые 37 мм","lines":[{"type":"badge","code":"круглый37мм","quantity":"100"}]},
+              {"label":"Квадратные 50×50 мм","lines":[{"type":"badge","code":"квадратный50×50мм","quantity":"100"}]}
+            ]}}
+        """.trimIndent()
+        val reply = AiReply.read(raw)
+        assertEquals(2, reply.options.size)
+        assertEquals("", reply.text)
+        val catalog = PriceCatalog.defaults()
+        val lists = PriceListProvider(catalog.documents)
+        val calculator = CalculatorService(lists, TextProvider("messages_ru.properties"))
+        val prices = AiPricing(catalog, lists, calculator, emptyList())
+        assertContains(prices.quote(reply.options[0].lines).text, "9000 ₽")
+        assertContains(prices.quote(reply.options[1].lines).text, "15000 ₽")
+        val malformed = AiReply.read("""Проверяю. {"pricing":{"options":[""")
+        assertTrue(malformed.malformed)
+        assertEquals("", malformed.text)
     }
 
     @Test

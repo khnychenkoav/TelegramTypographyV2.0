@@ -20,7 +20,7 @@ class OrderDeskTest {
         assertNull(book.claim(draft.number, colleague))
         assertNull(book.setStatus(draft.number, colleague.id, OrderStatus.WAITING_CLIENT))
         assertEquals(OrderStatus.WAITING_CLIENT, book.setStatus(draft.number, owner.id, OrderStatus.WAITING_CLIENT)?.status)
-        assertNotNull(book.updateDetails(draft.number, owner.id, "1200", "card-v3.pdf", "Внутренняя запись", "100 шт., 90×50 мм"))
+        assertNotNull(book.updateDetails(draft.number, owner.id, "1200", "card-v3.pdf", "Внутренняя запись", "100 шт., 90×50 мм", "Крылова, 38", "после 16:00"))
 
         val another = book.reserve(200, "other", "other", false, "Вопрос", "Консультация")
         book.markDelivered(another.number)
@@ -31,6 +31,8 @@ class OrderDeskTest {
         val card = assertNotNull(restored.get(draft.number))
         assertEquals(colleague, card.owner)
         assertEquals("card-v3.pdf", card.artwork)
+        assertContains(card.clientSummary(), "Крылова, 38")
+        assertContains(card.clientSummary(), "после 16:00")
         assertEquals("100 шт., 90×50 мм", card.confirmedDetails)
         assertEquals(listOf(draft.number), restored.clientOrders(100).map(WorkOrder::number))
         assertTrue(restored.clientOrders(200).isEmpty())

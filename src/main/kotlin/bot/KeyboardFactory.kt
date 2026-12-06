@@ -96,13 +96,13 @@ class KeyboardFactory(
 
     internal fun managerTicket(chatId: Long, token: String, record: WorkOrder): InlineKeyboardMarkup = InlineKeyboardMarkup.create(buttons = buildList {
         add(listOf(InlineKeyboardButton.CallbackData("Открыть диалог", "$MANAGER_OPEN_PREFIX$chatId:$token"),
-            InlineKeyboardButton.CallbackData("Завершить", "$MANAGER_CLOSE_PREFIX$chatId:$token")))
+            InlineKeyboardButton.CallbackData("Закрыть переписку", "$MANAGER_CLOSE_PREFIX$chatId:$token")))
         if (record.owner == null && !record.status.closed) add(listOf(orderButton("Взять в работу", "orders:claim:${record.number}")))
         add(listOf(orderButton("Карточка ${record.code}", "orders:view:${record.number}"), orderButton("Очередь", "orders:list:0")))
     })
 
     fun managerSelection(client: Long, token: String): InlineKeyboardMarkup = InlineKeyboardMarkup.create(
-        listOf(InlineKeyboardButton.CallbackData("Завершить диалог с клиентом", "$MANAGER_CLOSE_PREFIX$client:$token")),
+        listOf(InlineKeyboardButton.CallbackData("Закрыть переписку с клиентом", "$MANAGER_CLOSE_PREFIX$client:$token")),
         listOf(InlineKeyboardButton.CallbackData("Снять выбор клиента", MANAGER_DESELECT))
     )
 

@@ -71,7 +71,22 @@ object AzarinDefaults {
         faq("цена|стоимость|прайс|сколько стоит", "Откройте «Рассчитать стоимость» для типового изделия. По индивидуальной заявке укажите размер, материал, тираж и отделку — итог подтвердит менеджер.")
     )
 
-    val faqs = AzarinServices.faqs + baseFaqs
+    private val refreshedReplies = mapOf(
+        "самовывоз" to "По конкретному заказу откройте «Мои заказы» и выберите карточку. Если менеджер уже указал адрес и время выдачи, они будут там. Для нового заказа можно посмотреть адреса и график в «Контакты и макеты».",
+        "повторить заказ" to "Откройте «Мои заказы», выберите нужную карточку и нажмите «Повторить заказ». Можно сохранить параметры или обсудить изменения. Тариф и сроки согласуются для новой заявки.",
+        "статус заказа" to "Откройте «Мои заказы» или напишите номер вида AZ-000001. Статус берётся из карточки. Закрытие переписки с менеджером не меняет статус заказа.",
+        "цена" to "Для расчёта напишите изделие, тираж, размер и отделку. Стандартные изделия можно проверить через «Рассчитать стоимость». По цене, которую согласовали для оформленного заказа, откройте его карточку."
+    )
+
+    internal fun refreshFaq(faq: Faq): Faq {
+        val prior = baseFaqs.firstOrNull {
+            it.triggers.first() in refreshedReplies && it.answer == faq.answer && it.exact == faq.exact &&
+                it.flowId == faq.flowId && faq.triggers.isNotEmpty() && faq.triggers.all(it.triggers::contains)
+        } ?: return faq
+        return faq.copy(answer = refreshedReplies.getValue(prior.triggers.first()))
+    }
+
+    val faqs = AzarinServices.faqs + baseFaqs.map(::refreshFaq)
 
     internal fun isPreset(faq: Faq): Boolean =
         faqs.any { it.answer == faq.answer && it.flowId == faq.flowId && faq.triggers.all(it.triggers::contains) }
