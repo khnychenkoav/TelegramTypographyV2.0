@@ -43,7 +43,7 @@ internal class PriceEditor(initial: PriceCatalog) : JPanel(BorderLayout(0, 12)) 
             space(8)
             add(row(group, search, info))
         }, BorderLayout.NORTH)
-        add(scroll(table), BorderLayout.CENTER)
+        add(framedScroll(table), BorderLayout.CENTER)
         add(note("Двойной щелчок открывает редактирование. Примените изменения, чтобы обновить цены в Telegram."), BorderLayout.SOUTH)
         group.addActionListener { filter() }
         search.document.addDocumentListener(onChange(::filter))

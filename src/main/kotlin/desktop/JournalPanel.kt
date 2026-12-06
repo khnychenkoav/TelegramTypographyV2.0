@@ -49,11 +49,11 @@ internal class JournalPanel(private val journal: DiagnosticJournal, private val 
         })
         table.selectionModel.addListSelectionListener { if (!it.valueIsAdjusting) updatePreview() }
         add(row(filter, query, copy, copyList, count), BorderLayout.NORTH)
-        add(scroll(table), BorderLayout.CENTER)
+        add(framedScroll(table), BorderLayout.CENTER)
         add(column().apply {
             add(label("Подробности события", 15f, true))
             space(5)
-            add(scroll(preview))
+            add(framedScroll(preview))
         }, BorderLayout.SOUTH)
         refresh()
     }

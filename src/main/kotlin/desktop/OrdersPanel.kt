@@ -37,10 +37,10 @@ internal class OrdersPanel(
             isOpaque = false
             border = BorderFactory.createEmptyBorder(0, 8, 0, 0)
             add(state, BorderLayout.NORTH)
-            add(scroll(detail), BorderLayout.CENTER)
+            add(framedScroll(detail), BorderLayout.CENTER)
             add(row(open), BorderLayout.SOUTH)
         }
-        add(JSplitPane(JSplitPane.HORIZONTAL_SPLIT, scroll(table), sidebar).apply {
+        add(JSplitPane(JSplitPane.HORIZONTAL_SPLIT, framedScroll(table), sidebar).apply {
             resizeWeight = 0.63
             dividerLocation = 570
             minimumSize = Dimension(580, 280)

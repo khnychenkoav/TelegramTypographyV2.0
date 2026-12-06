@@ -63,16 +63,16 @@ internal class ChatsPanel(
         })
         val left = JPanel(BorderLayout(0, 10)).apply {
             add(query, BorderLayout.NORTH)
-            add(scroll(list), BorderLayout.CENTER)
+            add(framedScroll(list), BorderLayout.CENTER)
             preferredSize = Dimension(245, 390)
         }
         val right = JPanel(BorderLayout(0, 10)).apply {
             add(title, BorderLayout.NORTH)
-            add(scroll(history), BorderLayout.CENTER)
+            add(framedScroll(history), BorderLayout.CENTER)
             add(JPanel(BorderLayout(0, 7)).apply {
                 isOpaque = false
                 add(row(more), BorderLayout.NORTH)
-                add(scroll(composer), BorderLayout.CENTER)
+                add(framedScroll(composer), BorderLayout.CENTER)
                 add(row(sendButton, feedback), BorderLayout.SOUTH)
             }, BorderLayout.SOUTH)
         }

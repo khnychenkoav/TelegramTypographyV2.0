@@ -6,15 +6,16 @@ import java.awt.Component
 import java.awt.Dimension
 import java.awt.Font
 import java.awt.GridLayout
+import java.awt.Rectangle
 import javax.swing.*
 import javax.swing.border.EmptyBorder
 
-internal val ink = Color(0x2d241d)
-internal val muted = Color(0x6d5f54)
-internal val accent = Color(0xa8460c)
-internal val accentPale = Color(0xffeddf)
-internal val paper = Color(0xfff8f2)
-internal val line = Color(0xecdacc)
+internal val ink = Color(0x2a211c)
+internal val muted = Color(0x6c5a50)
+internal val accent = Color(0x943c12)
+internal val accentPale = Color(0xfce6d5)
+internal val paper = Color(0xfaf5ef)
+internal val line = Color(0xebddd0)
 
 internal fun column() = JPanel().apply {
     isOpaque = false
@@ -49,15 +50,33 @@ internal fun area(value: String = "", lines: Int = 3) = JTextArea(value, lines, 
     border = EmptyBorder(6, 8, 6, 8)
 }
 
-internal fun card(vararg components: Component): JPanel = column().apply {
-    isOpaque = true
-    background = Color.WHITE
-    border = BorderFactory.createCompoundBorder(BorderFactory.createLineBorder(line), EmptyBorder(16, 18, 16, 18))
-    components.forEach {
-        add(it)
-        if (it is JComponent) it.alignmentX = Component.LEFT_ALIGNMENT
+internal fun card(vararg components: Component): JPanel = surfaceCard(Color.WHITE, Color.WHITE, components)
+
+internal fun metricCard(name: String, value: JLabel, icon: Icon): JPanel {
+    value.foreground = accent
+    value.font = value.font.deriveFont(Font.BOLD, 29f)
+    val title = label(name, 13f, true, muted).apply {
+        this.icon = icon
+        iconTextGap = 9
     }
-    alignmentX = Component.LEFT_ALIGNMENT
+    return surfaceCard(Color.WHITE, Color(0xfff5eb), arrayOf(title, Box.createVerticalStrut(8), value))
+}
+
+private fun surfaceCard(first: Color, last: Color, components: Array<out Component>): JPanel =
+    BrandSurface(first, last, shadow = true).apply {
+        layout = BoxLayout(this, BoxLayout.Y_AXIS)
+        border = EmptyBorder(15, 17, 19, 17)
+        components.forEach {
+            add(it)
+            if (it is JComponent) it.alignmentX = Component.LEFT_ALIGNMENT
+        }
+        alignmentX = Component.LEFT_ALIGNMENT
+    }
+
+internal fun framedScroll(content: JComponent): JPanel = BrandSurface(radius = 18f, shadow = true).apply {
+    layout = BorderLayout()
+    border = EmptyBorder(7, 8, 10, 8)
+    add(scroll(content).apply { viewport.background = Color.WHITE }, BorderLayout.CENTER)
 }
 
 internal fun JPanel.space(height: Int = 10) {
@@ -96,7 +115,7 @@ internal fun split(first: JComponent, second: JComponent, gap: Int = 14) = JPane
     add(second)
 }
 
-internal fun pageBody(vararg controls: JComponent) = JPanel(BorderLayout()).apply {
+internal fun pageBody(vararg controls: JComponent): JPanel = PageBody().apply {
     isOpaque = false
     add(column().apply {
         controls.forEach {
@@ -107,6 +126,15 @@ internal fun pageBody(vararg controls: JComponent) = JPanel(BorderLayout()).appl
     }, BorderLayout.NORTH)
 }
 
+
+private class PageBody : JPanel(BorderLayout()), Scrollable {
+    override fun getPreferredScrollableViewportSize(): Dimension = preferredSize
+    override fun getScrollableTracksViewportWidth() = true
+    override fun getScrollableTracksViewportHeight() = false
+    override fun getScrollableUnitIncrement(visibleRect: Rectangle, orientation: Int, direction: Int) = 18
+    override fun getScrollableBlockIncrement(visibleRect: Rectangle, orientation: Int, direction: Int) =
+        if (orientation == SwingConstants.VERTICAL) visibleRect.height.coerceAtLeast(18) else visibleRect.width.coerceAtLeast(18)
+}
 
 internal fun onChange(action: () -> Unit) = object : javax.swing.event.DocumentListener {
     override fun insertUpdate(event: javax.swing.event.DocumentEvent?) = action()
