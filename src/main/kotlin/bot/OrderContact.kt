@@ -1,6 +1,19 @@
 package org.example.bot
 
-internal data class PendingOrder(val text: String, val imageId: String? = null)
+internal data class PendingOrder(
+    val text: String,
+    val imageId: String? = null,
+    val title: String = orderTitle(text),
+    val submission: String = java.util.UUID.randomUUID().toString()
+)
+
+private fun orderTitle(text: String): String {
+    val lines = text.lineSequence().filter(String::isNotBlank).iterator()
+    val heading = if (lines.hasNext()) lines.next() else "Заявка"
+    val specific = heading.substringAfter(" · ", "")
+    if (specific.isNotBlank()) return specific.take(100)
+    return if (lines.hasNext()) lines.next().trimStart('•', ' ', '*', '−', '-').take(100) else heading.take(100)
+}
 
 private val email = Regex("[A-Za-z0-9.!#$%&'*+/=?^_{|}~-]+@[A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)+")
 private val telegramHandle = Regex("@[A-Za-z0-9_]{5,32}")

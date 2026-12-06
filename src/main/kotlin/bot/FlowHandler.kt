@@ -8,7 +8,7 @@ import org.example.desktop.OrderFlow
 import org.example.desktop.QuestionType
 
 class FlowHandler(private val flows: List<OrderFlow>) {
-    private val active = mutableMapOf<Long, FlowRun>()
+    private val active = java.util.concurrent.ConcurrentHashMap<Long, FlowRun>()
 
     fun clear(chat: Long) {
         active.remove(chat)

@@ -1,0 +1,72 @@
+package org.example.bot
+
+import kotlinx.serialization.json.*
+import org.example.desktop.ChatArchive
+import java.time.Instant
+
+internal data class LookupRequest(val type: String, val query: String, val number: Long?)
+
+internal class AiLookup(private val archive: ChatArchive, private val orders: OrderBook) {
+    fun retrieve(chat: Long, input: LookupRequest, currentText: String): String = buildJsonObject {
+        put("source", input.type)
+        when (input.type) {
+            "orders" -> {
+                val candidates = orders.clientOrders(chat)
+                val terms = words(input.query)
+                val matches = if (input.number != null) candidates.filter { it.number == input.number }
+                    else if (terms.isEmpty()) candidates else candidates.filter { order ->
+                        val body = (order.title + " " + (order.confirmedDetails ?: order.brief)).lowercase()
+                        terms.any { it in body }
+                    }
+                putJsonArray("matches") {
+                    matches.take(4).forEach { order -> add(buildJsonObject {
+                        put("number", order.code)
+                        put("status", order.status.label)
+                        put("title", redactLookupData(order.title))
+                        put("parameters", redactLookupData(order.confirmedDetails ?: order.brief).take(550))
+                        order.price?.let { put("confirmed_price_rub", it) }
+                        order.artwork?.let { put("artwork_version", redactLookupData(it)) }
+                    }) }
+                }
+                if (matches.isEmpty() && input.number == null) {
+                    put("previous_conversation", history(chat, terms, currentText))
+                }
+            }
+            "history" -> put("matches", history(chat, words(input.query), currentText))
+        }
+    }.toString()
+
+    private fun history(chat: Long, terms: List<String>, currentText: String): JsonArray {
+        val entries = archive.read(chat, 1800).first
+        val history = if (entries.lastOrNull()?.text == currentText) entries.dropLast(1) else entries
+        val selected = if (terms.isEmpty()) history.takeLast(8) else {
+            val indexes = history.indices.mapNotNull { index ->
+                val body = history[index].text.lowercase()
+                val score = terms.count { it in body }
+                if (score == 0) null else index to score
+            }.sortedWith(compareByDescending<Pair<Int, Int>> { it.second }.thenByDescending { it.first })
+                .take(3).flatMap { (index, _) -> listOf(index - 1, index, index + 1) }
+                .distinct().filter { it in history.indices }.sorted().takeLast(8)
+            indexes.map(history::get)
+        }
+        return buildJsonArray {
+            selected.forEach { message -> add(buildJsonObject {
+                put("from", message.author.label)
+                put("date", Instant.ofEpochMilli(message.utc).toString())
+                put("text", redactLookupData(message.text).take(420))
+            }) }
+        }
+    }
+
+    private fun words(query: String) = Regex("""[\p{L}\d]{3,}""").findAll(query.lowercase())
+        .map { it.value }.filterNot { it in common }.map { if (it.length >= 6) it.dropLast(2) else it }
+        .distinct().take(6).toList()
+
+    private companion object {
+        val common = setOf("заказ", "заказы", "последний", "предыдущий", "прошлый", "ранее", "история", "было", "сделать", "повторить", "такой", "дата", "полная", "переписка")
+    }
+}
+
+internal fun redactLookupData(value: String) = value
+    .replace(Regex("""(?i)\b(?:bot)?\d{6,}:[a-z0-9_-]{20,}|\b(?:sk-|ghp_)[a-z0-9_-]{16,}"""), "[ключ скрыт]")
+    .replace(Regex("""[\w.+-]+@[\w.-]+\.[\p{L}]{2,}|\+\d[\d ()-]{7,19}\d"""), "[контакт скрыт]")

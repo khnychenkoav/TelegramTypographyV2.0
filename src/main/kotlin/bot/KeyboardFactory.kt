@@ -68,6 +68,7 @@ class KeyboardFactory(
 
     fun buildMainMenu(): InlineKeyboardMarkup = InlineKeyboardMarkup.create(buttons = buildList {
         add(listOf(InlineKeyboardButton.CallbackData("Рассчитать стоимость", CALCULATE_ORDER_CALLBACK)))
+        add(listOf(InlineKeyboardButton.CallbackData("Мои заказы", "order:history:0")))
         if (hasFlows) add(listOf(InlineKeyboardButton.CallbackData("Услуги и заявки", "flow:menu")))
         add(listOf(InlineKeyboardButton.CallbackData("Передать макет", SEND_FILE_CALLBACK),
             InlineKeyboardButton.CallbackData("Написать менеджеру", CONTACT_OPERATOR_CALLBACK)))
@@ -82,14 +83,23 @@ class KeyboardFactory(
         add(listOf(InlineKeyboardButton.CallbackData("Завершить чат с ИИ", BACK_TO_MAIN_MENU_CALLBACK)))
     })
 
+    fun quoteOptions(labels: List<Pair<String, String>>): InlineKeyboardMarkup = InlineKeyboardMarkup.create(buttons = buildList {
+        labels.forEach { (label, id) -> add(listOf(orderButton("Выбрать: $label", "ai:option:$id"))) }
+        add(listOf(orderButton("Написать менеджеру", CONTACT_OPERATOR_CALLBACK)))
+        add(listOf(orderButton("Завершить чат с ИИ", BACK_TO_MAIN_MENU_CALLBACK)))
+    })
+
     fun customerSupport(): InlineKeyboardMarkup = InlineKeyboardMarkup.create(
-        listOf(InlineKeyboardButton.CallbackData("Завершить диалог", SUPPORT_CLOSE))
+        listOf(InlineKeyboardButton.CallbackData("Мои заказы", "order:history:0"),
+            InlineKeyboardButton.CallbackData("Завершить диалог", SUPPORT_CLOSE))
     )
 
-    fun managerTicket(chatId: Long, token: String): InlineKeyboardMarkup = InlineKeyboardMarkup.create(
-        listOf(InlineKeyboardButton.CallbackData("Открыть диалог", "$MANAGER_OPEN_PREFIX$chatId:$token"),
-            InlineKeyboardButton.CallbackData("Завершить", "$MANAGER_CLOSE_PREFIX$chatId:$token"))
-    )
+    internal fun managerTicket(chatId: Long, token: String, record: WorkOrder): InlineKeyboardMarkup = InlineKeyboardMarkup.create(buttons = buildList {
+        add(listOf(InlineKeyboardButton.CallbackData("Открыть диалог", "$MANAGER_OPEN_PREFIX$chatId:$token"),
+            InlineKeyboardButton.CallbackData("Завершить", "$MANAGER_CLOSE_PREFIX$chatId:$token")))
+        if (record.owner == null && !record.status.closed) add(listOf(orderButton("Взять в работу", "orders:claim:${record.number}")))
+        add(listOf(orderButton("Карточка ${record.code}", "orders:view:${record.number}"), orderButton("Очередь", "orders:list:0")))
+    })
 
     fun managerSelection(client: Long, token: String): InlineKeyboardMarkup = InlineKeyboardMarkup.create(
         listOf(InlineKeyboardButton.CallbackData("Завершить диалог с клиентом", "$MANAGER_CLOSE_PREFIX$client:$token")),

@@ -8,7 +8,7 @@ import java.math.BigDecimal
 
 class CustomPriceHandler(private val items: List<CustomPriceItem>) {
     private data class Selection(val item: CustomPriceItem, val page: Int, val quantity: BigDecimal? = null)
-    private val picks = mutableMapOf<Long, Selection>()
+    private val picks = java.util.concurrent.ConcurrentHashMap<Long, Selection>()
 
     fun clear(chat: Long) {
         picks.remove(chat)

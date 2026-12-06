@@ -9,6 +9,8 @@ import org.example.services.ModelRouter
 import java.net.InetSocketAddress
 import java.nio.file.Files
 import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import kotlin.test.*
 
@@ -37,6 +39,48 @@ class ModelRoutingTest {
     }
 
     @Test
+    fun slowChatDoesNotHoldUpAnotherChatAndItsOwnTurnsStayOrdered() {
+        val waiting = CountDownLatch(1)
+        val unblock = CountDownLatch(1)
+        val executor = Executors.newCachedThreadPool()
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply { this.executor = executor }
+        val completed = LinkedBlockingQueue<String>()
+        server.createContext("/v1/chat/completions") { exchange ->
+            val raw = exchange.requestBody.bufferedReader().use { it.readText() }
+            val answer = when {
+                "slow-first" in raw -> { waiting.countDown(); unblock.await(8, TimeUnit.SECONDS); "first" }
+                "same-chat-second" in raw -> "second"
+                else -> "independent"
+            }
+            val bytes = """{"choices":[{"message":{"content":"$answer"}}]}""".toByteArray()
+            exchange.sendResponseHeaders(200, bytes.size.toLong())
+            exchange.responseBody.use { it.write(bytes) }
+        }
+        server.start()
+        try {
+            val model = ModelSettings(Provider.COMPATIBLE, "http://127.0.0.1:${server.address.port}/v1", "fixture")
+            val metrics = Metrics(Files.createTempDirectory("typography-parallel").resolve("metrics.json"))
+            JobQueue(ModelRouter(model, model), metrics).use { queue ->
+                fun ask(chat: Long, text: String) = assertTrue(queue.submit(LlmJob(chat, "system", emptyList(), text) {
+                    completed.add(it.orEmpty())
+                }))
+                ask(11, "slow-first")
+                assertTrue(waiting.await(5, TimeUnit.SECONDS))
+                ask(11, "same-chat-second")
+                ask(22, "independent-chat")
+                assertEquals("independent", completed.poll(5, TimeUnit.SECONDS))
+                unblock.countDown()
+                assertEquals("first", completed.poll(5, TimeUnit.SECONDS))
+                assertEquals("second", completed.poll(5, TimeUnit.SECONDS))
+            }
+        } finally {
+            unblock.countDown()
+            server.stop(0)
+            executor.shutdownNow()
+        }
+    }
+
+    @Test
     fun eachQueuedRequestKeepsItsOwnRole() {
         val requests = LinkedBlockingQueue<Pair<String, String?>>()
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
@@ -60,8 +104,9 @@ class ModelRoutingTest {
                 assertTrue(queue.submit(LlmJob(2, "system", emptyList(), "complex", ModelRole.SMART) { answers.add(it.orEmpty()) }))
                 repeat(2) { assertEquals("готово", answers.poll(5, TimeUnit.SECONDS)) }
             }
-            val fastRequest = assertNotNull(requests.poll())
-            val smartRequest = assertNotNull(requests.poll())
+            val both = listOf(assertNotNull(requests.poll()), assertNotNull(requests.poll()))
+            val fastRequest = both.single { it.second == null }
+            val smartRequest = both.single { it.second != null }
             assertContains(fastRequest.first, "\"model\":\"fast\"")
             assertNull(fastRequest.second)
             assertContains(smartRequest.first, "\"model\":\"expert\"")

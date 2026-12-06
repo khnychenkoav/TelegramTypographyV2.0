@@ -2,6 +2,7 @@ package org.example.desktop
 
 import org.example.analysis.ComplexityAnalyzer
 import org.example.bot.ResponseHandler
+import org.example.bot.OrderBook
 import org.example.bot.SupportInbox
 import org.example.bot.TypographyBot
 import org.example.calculation.CalculatorService
@@ -55,6 +56,7 @@ class BotRuntime(private val directory: Path, private val apiAddress: String = "
         val messages = TextProvider("messages_ru.properties")
         stop()
 
+        val orderBook = OrderBook(directory.resolve("orders-${telegramToken(settings.token)?.substringBefore(':')}.json"))
         val queue = JobQueue(models, metrics) { role, cause ->
             val source = if (role == ModelRole.FAST) "Быстрая модель" else "Экспертная модель"
             journal.error(source, diagnosticReason(cause))
@@ -64,7 +66,7 @@ class BotRuntime(private val directory: Path, private val apiAddress: String = "
         }
         val handler = ResponseHandler(SessionManager(), messages, queue, CalculatorService(prices, messages),
             prices, ComplexityAnalyzer(), users, broadcast, settings, models, metrics, catalog, chats,
-            SupportInbox(directory.resolve("support-${telegramToken(settings.token)?.substringBefore(':')}-${settings.operatorChat}.json")), journal)
+            SupportInbox(directory.resolve("support-${telegramToken(settings.token)?.substringBefore(':')}-${settings.operatorChat}.json")), journal, orderBook)
         val telegram = TypographyBot(handler, requireNotNull(telegramToken(settings.token)), settings.operatorChat,
             account.removePrefix("@"), onIssue = {
                 if (issue != it) journal.warning("Telegram", it)

@@ -11,9 +11,12 @@ internal data class AiOrderDraft(
     fun summary() = listOf("Изделие: $product", "Тираж: $quantity", details, estimate.orEmpty()).filter(String::isNotBlank).joinToString("\n")
 }
 
+internal data class PricingOption(val label: String, val lines: List<PricingLine>, val order: AiOrderDraft?)
+
 internal data class AiReply(
     val text: String, val order: AiOrderDraft? = null,
-    val handoff: String? = null, val preferredName: String? = null, val pricing: List<PricingLine>? = null
+    val handoff: String? = null, val preferredName: String? = null, val pricing: List<PricingLine>? = null,
+    val options: List<PricingOption> = emptyList(), val lookup: LookupRequest? = null
 ) {
     companion object {
         fun read(answer: String): AiReply {
@@ -23,15 +26,27 @@ internal data class AiReply(
             val parsed = runCatching { Json.parseToJsonElement(ready) as? JsonObject }.getOrNull()
             if (parsed == null) return AiReply("")
             val message = parsed.text("reply", 3300)
-            val item = parsed["order"] as? JsonObject
-            val order = item?.let {
-                val product = it.text("product", 140)
-                val quantity = it.text("quantity", 100)
-                if (product.isNotBlank() && quantity.isNotBlank()) AiOrderDraft(product, quantity, it.text("details", 800)) else null
+            val order = (parsed["order"] as? JsonObject)?.draft()
+            val pricing = parsed["pricing"] as? JsonObject
+            val options = (pricing?.get("options") as? JsonArray).orEmpty().take(4).mapNotNull { item ->
+                val option = item as? JsonObject ?: return@mapNotNull null
+                val lines = AiPricing.readLines(option)?.takeIf(List<PricingLine>::isNotEmpty) ?: return@mapNotNull null
+                PricingOption(option.text("label", 55), lines, (option["order"] as? JsonObject)?.draft())
+            }
+            val lookup = (parsed["lookup"] as? JsonObject)?.let {
+                val type = it.text("type", 15)
+                val number = it.text("number", 30).substringAfterLast('-').toLongOrNull()?.takeIf { id -> id > 0 }
+                if (type in setOf("history", "orders")) LookupRequest(type, it.text("query", 140), number) else null
             }
             val reason = (parsed["handoff"] as? JsonObject)?.text("reason", 400)?.takeIf(String::isNotBlank)
             val name = parsed.text("preferred_name", 64).takeIf(String::isNotBlank)
-            return AiReply(message, order, reason, name, AiPricing.readLines(parsed["pricing"]))
+            return AiReply(message, order, reason, name, AiPricing.readLines(pricing), options, lookup)
+        }
+
+        private fun JsonObject.draft(): AiOrderDraft? {
+            val product = text("product", 140)
+            val quantity = text("quantity", 100)
+            return if (product.isNotBlank() && quantity.isNotBlank()) AiOrderDraft(product, quantity, text("details", 800)) else null
         }
 
         private fun JsonObject.text(name: String, limit: Int) =
@@ -61,9 +76,11 @@ internal fun consultationPrompt(settings: AppSettings): String = """
     Для приветствия используйте «Здравствуйте» или «Добрый день». Не употребляйте фамильярные «привет», «чё» и уменьшительные слова о заказе. Не копируйте грубость, не давайте оценок людям и группам, не занимайте политическую сторону. Если вопрос необычный, сначала выясните задачу и предложите полезный шаг. Если он совсем не о типографии, мягко верните разговор к услугам.
     Используйте короткие абзацы обычного текста, без Markdown, HTML, звёздочек или заголовков. Цены рассчитывайте инструментом по действующему прайсу. Не обещайте наличие или сроки без подтверждения.
     Сохраняйте смысл предыдущих реплик. Задавайте не больше двух уточнений за раз, когда их действительно не хватает.
-    Если клиент просит оформить заявку, соберите хотя бы изделие и тираж. Когда данных достаточно, предложите черновик. Используйте только названные клиентом параметры. В details запишите известные размеры, материал, сроки и пожелания либо оставьте пусто.
+    Если клиент просит оформить заявку, соберите хотя бы изделие и тираж. Когда данных достаточно, предложите черновик. Используйте только названные клиентом параметры. В details запишите известные размеры, материал, сроки и пожелания либо оставьте пусто. Зафиксированная цена и стадия производства берутся из карточки заказа.
     Если спрашивают цену, помогите посчитать в этом чате. Используйте pricing и точные коды из приложенного прайса, вместо того чтобы отправлять клиента в меню. Если не хватает параметра, спросите только о нём.
     Формат расчёта: {"pricing":{"lines":[{"type":"digital_printing","code":"мелованная_200-300г","quantity":"600","sides":2,"width_mm":105,"height_mm":148}]}}.
+    Если клиент сравнивает варианты, верните {"pricing":{"options":[{"label":"200 штук без ламинации","lines":[...],"order":{"product":"листовки","quantity":"200 шт.","details":"…"}},{"label":"500 штук с ламинацией","lines":[...],"order":{"product":"листовки","quantity":"500 шт.","details":"…"}}]}}. Передайте отдельные строки цены для каждого варианта, максимум четыре варианта. Бесплатные или отсутствующие в прайсе работы не выдавайте за включённые.
+    Если клиент ссылается на прежнюю переписку, верните {"lookup":{"type":"history","query":"визитки матовая ламинация"}} с ключевыми словами или пустым query для последних реплик. Если нужны предыдущие заказы или их статус, верните {"lookup":{"type":"orders","query":"визитки","number":"AZ-000001"}}. Номер указывайте только если назван. Сначала ищите карточку заказа, если клиент хочет повторить согласованный заказ. Когда поиск вернул несколько подходящих заказов, попросите выбрать. Для повтора с новым тиражом используйте текущий прайс и оформите новый черновик только с подтверждёнными параметрами клиента.
     Для badge передайте код и тираж. Для digital_printing передайте стороны 1 или 2, количество готовых изделий и их ширину и высоту в мм; если клиент уже указал количество листов SRA3, размеры не передавайте. Для cutting и cutting_and_printing укажите код материала, тираж, два размера или диаметр в мм; для печати с резкой также число слоёв от 1 до 3. Для custom используйте единицу позиции; для scenario количество из соответствующего вопроса. В lines можно передать несколько частей проекта. Цифры клиенту покажет бот.
     Для нестандартного заказа сначала найдите аналоги и известные работы. Если точного тарифа нет, можно передать подходящий аналог с "reference":true и кратким "basis", указав, чем он отличается. Например: "В прайсе есть мелованная бумага 200–300 г/м²; она используется только как ориентир для запроса на 150 г/м²". Если аналога тоже нет, помогите подобрать технологию, уточните параметры и объясните, что мешает оценке. Всегда предупреждайте, что ориентир может содержать неточности. Не придумывайте ставки, наценки, скидки или суммы. Для заявки с расчётом можно вернуть order и pricing вместе.
     Менеджера подключайте по прямой просьбе или в крайнем случае, когда нужно действие сотрудника (подтвердить оплату или уже оформленный заказ, разобрать претензию). Нестандартный заказ, сложность расчёта или отсутствие цены сами по себе не повод передавать чат.

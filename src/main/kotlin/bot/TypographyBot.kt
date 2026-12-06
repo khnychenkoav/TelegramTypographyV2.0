@@ -50,6 +50,9 @@ class TypographyBot internal constructor(
         dispatch {
             telegramError { onIssue(describePollingError(error.getErrorMessage())) }
             command("start") { if (message.chat.type == "private" && message.addressedHere()) { onUpdate(); handler.onStartCommand(this) } }
+            command("orders") {
+                if (message.chat.accepted() && message.addressedHere()) { onUpdate(); handler.onOrdersCommand(this) }
+            }
             command("chatid") {
                 if (message.addressedHere()) {
                     onUpdate()

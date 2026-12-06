@@ -44,6 +44,19 @@ class ConversationJourneyTest {
                         ]}}
                     """.trimIndent()
                     "У меня нестандартный заказ" -> """{"reply":"Подключу менеджера.","handoff":{"reason":"Заказ сложный"}}"""
+                    "Вспомните старую беседу о пробном синем картоне, пожалуйста" -> {
+                        if ("Результат разрешённого поиска" in modelHistory.first().jsonObject.getValue("content").jsonPrimitive.content)
+                            "В прошлой беседе обсуждали пробный синий картон."
+                        else """{"lookup":{"type":"history","query":"синий картон"}}"""
+                    }
+                    "Сравните 100 и 200 экземпляров с отделкой" -> """
+                        {"pricing":{"options":[
+                          {"label":"100 штук","lines":[{"type":"custom","code":"lamination","quantity":100}],
+                           "order":{"product":"Ламинация","quantity":"100 шт.","details":"По прайсу"}},
+                          {"label":"200 штук","lines":[{"type":"custom","code":"lamination","quantity":200}],
+                           "order":{"product":"Ламинация","quantity":"200 шт.","details":"По прайсу"}}
+                        ]}}
+                    """.trimIndent()
                     "Нужно подтвердить оплату" -> """{"reply":"Подключу менеджера.","handoff":{"reason":"Нужно проверить оплату"}}"""
                     "100 штук" -> """
                         {"reply":"Подготовил черновик.","order":{"product":"наклейки","quantity":"100 шт.","details":"50×50 мм, для витрины"}}
@@ -108,6 +121,7 @@ class ConversationJourneyTest {
             runtime.start(settings, PriceCatalog.defaults().withCustomItems(listOf(
                 CustomPriceItem("Ламинация", PriceUnit.PIECE, "2,50", id = "lamination")
             )))
+            runtime.chats.append(99, ChatAuthor.OPERATOR, "Согласовали пробный синий картон")
             input(99, client, "/start")
             val welcome = next(99)
             assertEquals("sendPhoto", welcome.method)
@@ -153,7 +167,7 @@ class ConversationJourneyTest {
             assertContains(ticket.text, "Новая заявка из консультации")
             assertContains(ticket.text, "Имя: Анна")
             assertContains(ticket.text, "Контакт: +7 900 123-45-67")
-            assertContains(next(99).text, "Заявка у менеджера")
+            assertContains(next(99).text, "Заявка у менеджера. Номер AZ-000001")
             tap(ticket, manager, button(ticket, "open"))
             assertContains(next(123).text, "Следующие сообщения")
 
@@ -199,7 +213,7 @@ class ConversationJourneyTest {
             input(99, client, "/start")
             val fresh = next(99)
             val archived = runtime.chats.read(99, 100).first
-            assertEquals(2, archived.count { it.author == ChatAuthor.OPERATOR })
+            assertEquals(3, archived.count { it.author == ChatAuthor.OPERATOR })
             tap(fresh, client, "start_chat")
             assertContains(next(99).text, "Расскажите")
             input(99, client, "цена")
@@ -230,6 +244,35 @@ class ConversationJourneyTest {
             assertContains(contextualTicket.text, "600 листовок A6")
             assertContains(contextualTicket.text, "75 листов")
             assertContains(next(99).text, "Передал ваше сообщение")
+            tap(contextualTicket, manager, button(contextualTicket, "close"))
+            assertContains(next(99).text, "Менеджер завершил диалог")
+
+            input(99, client, "Где мой заказ AZ-000001?")
+            assertContains(next(99).text, "Статус: В работе")
+
+            input(99, client, "Вспомните старую беседу о пробном синем картоне, пожалуйста")
+            assertContains(next(99).text, "обсуждали пробный синий картон")
+            modelRequest()
+            val searched = modelRequest().first().jsonObject.getValue("content").jsonPrimitive.content
+            assertContains(searched, "Согласовали пробный синий картон")
+
+            input(99, client, "Сравните 100 и 200 экземпляров с отделкой")
+            val choices = next(99)
+            assertContains(choices.text, "250 ₽")
+            assertContains(choices.text, "500 ₽")
+            modelRequest()
+            val second = Regex("ai:option:[a-z0-9-]+").findAll(choices.markup).last().value
+            tap(choices, client, second)
+            val chosen = next(99)
+            assertContains(chosen.text, "Тираж: 200 шт.")
+            assertContains(chosen.text, "500 ₽")
+            assertFalse(chosen.text.contains("250 ₽"))
+
+            input(99, client, "Где мой заказ AZ-000001?")
+            val previousOrder = next(99)
+            assertContains(previousOrder.text, "AZ-000001")
+            tap(previousOrder, client, "order:repeat:1")
+            assertContains(next(99).text, "Повтор заказа AZ-000001")
         } finally {
             runtime.stop()
             server.stop(0)
