@@ -1,7 +1,7 @@
-package org.example.bot
+package com.azarin.typography.bot
 
 import kotlinx.serialization.json.*
-import org.example.desktop.ChatArchive
+import com.azarin.typography.desktop.ChatArchive
 import java.time.Instant
 
 internal data class LookupRequest(val type: String, val query: String, val number: Long?)

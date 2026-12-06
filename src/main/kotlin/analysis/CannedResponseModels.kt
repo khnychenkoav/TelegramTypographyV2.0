@@ -1,4 +1,4 @@
-package org.example.analysis
+package com.azarin.typography.analysis
 
 import kotlinx.serialization.Serializable
 

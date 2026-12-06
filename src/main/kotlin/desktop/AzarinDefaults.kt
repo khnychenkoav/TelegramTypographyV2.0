@@ -1,4 +1,4 @@
-package org.example.desktop
+package com.azarin.typography.desktop
 
 object AzarinDefaults {
     const val CONTACTS_URL = "https://fp-azarin.com/kontakty"

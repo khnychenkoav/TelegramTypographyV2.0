@@ -1,4 +1,4 @@
-package org.example.desktop
+package com.azarin.typography.desktop
 
 internal data class PrintDimensions(val widthMm: Double?, val heightMm: Double?, val diameterMm: Double?)
 

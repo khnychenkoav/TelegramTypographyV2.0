@@ -1,4 +1,4 @@
-package org.example.desktop
+package com.azarin.typography.desktop
 
 import java.awt.BorderLayout
 import java.awt.Color

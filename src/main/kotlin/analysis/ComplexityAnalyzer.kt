@@ -1,4 +1,4 @@
-package org.example.analysis
+package com.azarin.typography.analysis
 
 import kotlinx.serialization.json.Json
 import org.slf4j.LoggerFactory
@@ -53,9 +53,6 @@ class ComplexityAnalyzer {
             return 0
         }
 
-        val score = textStems.sumOf { stem -> keywordStems[stem] ?: 0 }
-
-        logger.debug("Анализ сложности для '{}': {}. Счет: {}", text, textStems, score)
-        return score
+        return textStems.sumOf { stem -> keywordStems[stem] ?: 0 }
     }
 }

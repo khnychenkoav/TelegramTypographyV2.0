@@ -1,9 +1,9 @@
-package org.example.desktop
+package com.azarin.typography.desktop
 
 import com.formdev.flatlaf.FlatLightLaf
 import kotlinx.coroutines.runBlocking
-import org.example.bot.TypographyBot
-import org.example.services.HttpModelService
+import com.azarin.typography.bot.TypographyBot
+import com.azarin.typography.services.HttpModelService
 import org.slf4j.LoggerFactory
 import java.awt.BorderLayout
 import java.awt.CardLayout
@@ -95,9 +95,22 @@ internal class DesktopWindow(private val files: AppFiles) {
     private val originalFaqs = JCheckBox("Включить встроенные ответы типографии «Азарин»", saved.originalFaqs)
     private val initialCatalog = PriceCatalog.load(catalogFile)
     private val prices = PriceEditor(initialCatalog)
-    private val chats = ChatsPanel(runtime.chats, { runtime.startedAt != null }, runtime::sendPanelReply)
+    private val localWorker = LocalWorker(files.directory, runtime.database)
+    private var worker: WorkerPulse? = null
+    private val chats = ChatsPanel(runtime.chats, { runtime.startedAt != null || worker?.started != null }) { chat, body ->
+        if (runtime.startedAt != null) runtime.sendPanelReply(chat, body) else localWorker.request(chat, body)
+    }
     private val journal = JournalPanel(runtime.journal, ::status)
-    private val orders = OrdersPanel({ runtime.panelOrders(saved.token) }) { chat ->
+    private val orders = OrdersPanel({ runtime.panelOrders(String(token.password)) }) { chat ->
+        navigationButtons["Диалоги"]?.doClick(0)
+        chats.openChat(chat)
+    }
+    private val managers = ManagersPanel({ runtime.panelBook(String(token.password)) }, runtime.chats, runtime.customers) { chat ->
+        navigationButtons["Диалоги"]?.doClick(0)
+        chats.openChat(chat)
+    }
+    private val clients = ClientsPanel(runtime.chats, runtime.customers, { runtime.panelBook(String(token.password)) },
+        runtime.users::getAllUserIds) { chat ->
         navigationButtons["Диалоги"]?.doClick(0)
         chats.openChat(chat)
     }
@@ -119,7 +132,9 @@ internal class DesktopWindow(private val files: AppFiles) {
     private val saveButton = action("Сохранить") { save() }
     private val startButton = action("Запустить бота", true) { start() }
     private val stopButton = action("Остановить") {
-        background("Останавливаю бота…", "Бот остановлен.") { runtime.stop() }
+        background("Останавливаю бота…", "Бот остановлен.") {
+            if (runtime.startedAt != null) runtime.stop() else localWorker.request(null, "stop")
+        }
     }
     private val timer = Timer(1000) { refreshStatus() }
 
@@ -150,6 +165,10 @@ internal class DesktopWindow(private val files: AppFiles) {
         if (runtime.metrics.lastIssue.isNotEmpty()) {
             status(runtime.metrics.lastIssue)
             runtime.journal.warning("Метрики", runtime.metrics.lastIssue)
+        }
+        files.secretReadIssue?.let {
+            runtime.journal.warning("Настройки", it)
+            status(it)
         }
         timer.start()
     }
@@ -211,13 +230,15 @@ internal class DesktopWindow(private val files: AppFiles) {
             Page("Прайс", "Прайс-лист", "Изменяйте ставки калькулятора или добавляйте новые позиции со своей единицей расчёта.", prices),
             Page("Журнал", "Журнал событий", "Запуск, подключение Telegram, доставка и ошибки моделей. Отфильтруйте события по коду HTTP, источнику или номеру запроса.", journal),
             Page("Заказы", "Заказы Telegram", "Открытые, завершённые и отменённые заказы с ответственными и контактами.", orders),
+            Page("Менеджеры", "Статистика менеджеров", "Завершённые и отменённые заказы, открытые карточки и сообщения по каждому заказу.", managers),
+            Page("Клиенты", "Клиенты типографии", "История обращений, заказы и внутренние заметки для команды.", clients),
             Page("Диалоги", "Переписка с клиентами", "Выберите клиента и отправьте ответ прямо из панели.", chats),
             Page("Автоответы", "Автоответы", "Сначала проверяются ваши ответы сверху вниз. Среди готовых ответов выбирается самый точный по фразе.", faqPage),
             Page("Сценарии", "Сценарии заявок", "Соберите вопросы по услуге. Клиент проверит ответы, а заявка уйдёт менеджеру.", flows),
             Page("Оформление", "Оформление бота", "Эти тексты видят клиенты в меню и в разделе «Контакты и макеты».", profile())
         )
         val groups = listOf(
-            "Работа" to linkedMapOf("Обзор" to BrandIcon.OVERVIEW, "Заказы" to BrandIcon.ORDERS, "Диалоги" to BrandIcon.CHAT),
+            "Работа" to linkedMapOf("Обзор" to BrandIcon.OVERVIEW, "Заказы" to BrandIcon.ORDERS, "Менеджеры" to BrandIcon.ORDERS, "Клиенты" to BrandIcon.CHAT, "Диалоги" to BrandIcon.CHAT),
             "Каталог и тексты" to linkedMapOf("Прайс" to BrandIcon.PRICE, "Автоответы" to BrandIcon.FAQ,
                 "Сценарии" to BrandIcon.FLOW, "Оформление" to BrandIcon.SHOP),
             "Подключения" to linkedMapOf("Telegram" to BrandIcon.TELEGRAM, "Модели" to BrandIcon.MODEL,
@@ -236,6 +257,8 @@ internal class DesktopWindow(private val files: AppFiles) {
                         activePage = entry.tab
                         cardLayout.show(pages, entry.tab)
                         if (entry.tab == "Заказы") orders.refresh()
+                        if (entry.tab == "Менеджеры") managers.refresh()
+                        if (entry.tab == "Клиенты") clients.refresh()
                     }
                 }
                 sections.add(toggle)
@@ -392,13 +415,15 @@ internal class DesktopWindow(private val files: AppFiles) {
         val settings = check { settings().also { it.validateTelegram() } } ?: return
         val catalog = check { prices.value() } ?: return
         if (runtime.startedAt != null && JOptionPane.showConfirmDialog(frame,
-                "При применении настроек клиенты начнут незаконченные диалоги заново. Применить настройки?",
+                "При применении настроек бот ненадолго переподключится к Telegram. Продолжить?",
                 "Перезапуск бота", JOptionPane.OK_CANCEL_OPTION) != JOptionPane.OK_OPTION) return
         applying = true
         background("Подключаюсь к Telegram…", "Настройки применены.") {
-            runtime.start(settings, catalog)
+            val external = runtime.startedAt == null && localWorker.status() != null
+            if (!external) runtime.start(settings, catalog)
             catalog.save(catalogFile)
             files.writeSettings(settings)
+            if (external) localWorker.request(null, "reload")
         }
     }
 
@@ -428,12 +453,18 @@ internal class DesktopWindow(private val files: AppFiles) {
     }
 
     private fun refreshStatus() {
+        worker = localWorker.status()
         chats.refresh()
         if (activePage == "Заказы") orders.refresh()
+        if (activePage == "Менеджеры") managers.refresh()
+        if (activePage == "Клиенты") clients.refresh()
         if (activePage == "Журнал") journal.refresh()
-        val started = runtime.startedAt
+        val started = runtime.startedAt ?: worker?.started?.let(Instant::ofEpochMilli)
+        val account = runtime.username ?: worker?.username
+        val issue = if (runtime.startedAt == null && worker != null) worker?.issue.orEmpty() else runtime.issue
+        val lastPoll = runtime.lastPollAt ?: worker?.lastPoll?.let(Instant::ofEpochMilli)
         val running = started != null
-        openBot.isEnabled = (verifiedBot ?: runtime.username)?.startsWith('@') == true
+        openBot.isEnabled = (verifiedBot ?: account)?.startsWith('@') == true
         val chat = runtime.detectedChat
         useDetected.isEnabled = chat != null && !busy
         detected.text = when {
@@ -442,17 +473,18 @@ internal class DesktopWindow(private val files: AppFiles) {
             else -> "Жду команду /chatid в Telegram."
         }
         detected.toolTipText = detected.text
-        status.toolTipText = runtime.issue.takeIf(String::isNotEmpty)
+        status.toolTipText = issue.takeIf(String::isNotEmpty)
         status.text = when {
             applying && busy -> "Подключение"
             !running -> "Бот остановлен"
-            runtime.issue.isNotEmpty() -> "Сбой Bot API · ${runtime.username}"
-            runtime.lastPollAt == null -> "Подключение Bot API · ${runtime.username}"
-            else -> "Бот запущен · ${runtime.username}"
+            issue.isNotEmpty() -> "Сбой Bot API · $account"
+            lastPoll == null -> "Подключение Bot API · $account"
+            runtime.startedAt == null -> "Фоновый бот · $account"
+            else -> "Бот запущен · $account"
         }
         status.foreground = when {
-            running && runtime.issue.isNotEmpty() -> Color(0xa32a25)
-            running && runtime.lastPollAt != null -> runningTone
+            running && issue.isNotEmpty() -> Color(0xa32a25)
+            running && lastPoll != null -> runningTone
             applying || running -> accent
             else -> muted
         }
@@ -460,18 +492,19 @@ internal class DesktopWindow(private val files: AppFiles) {
         startButton.isEnabled = !busy
         stopButton.isEnabled = running && !busy
         saveButton.isEnabled = !busy
-        users.text = runtime.users.count().toString()
-        values.forEach { (key, value) -> value.text = runtime.metrics[key].toString() }
-        queue.text = runtime.metrics.pending.get().toString()
-        val completed = runtime.metrics[Metric.FAST] + runtime.metrics[Metric.SMART]
-        average.text = if (completed == 0L) "—" else "%.1f с".format(runtime.metrics[Metric.AI_TOTAL_MS] / completed / 1000.0)
+        fun metric(key: Metric) = if (runtime.startedAt == null) worker?.metrics?.get(key.name) ?: runtime.metrics[key] else runtime.metrics[key]
+        users.text = (worker?.users?.takeIf { runtime.startedAt == null } ?: runtime.users.count()).toString()
+        values.forEach { (key, value) -> value.text = metric(key).toString() }
+        queue.text = (worker?.pending?.takeIf { runtime.startedAt == null } ?: runtime.metrics.pending.get()).toString()
+        val completed = metric(Metric.FAST) + metric(Metric.SMART)
+        average.text = if (completed == 0L) "—" else "%.1f с".format(metric(Metric.AI_TOTAL_MS) / completed / 1000.0)
         val time = DateTimeFormatter.ofPattern("dd.MM HH:mm:ss").withZone(ZoneId.systemDefault())
         live.text = when {
             !running -> "Заполните подключение Telegram и нажмите «Запустить бота»."
             runtime.issue.isNotEmpty() -> runtime.issue
             else -> {
                 val minutes = Duration.between(started, Instant.now()).toMinutes()
-                val update = runtime.lastUpdate?.let { time.format(it) } ?: "ожидается"
+                val update = (runtime.lastUpdate ?: worker?.lastUpdate?.let(Instant::ofEpochMilli))?.let { time.format(it) } ?: "ожидается"
                 "В работе ${minutes / 60} ч ${minutes % 60} мин    ·    Последнее обновление: $update"
             }
         }

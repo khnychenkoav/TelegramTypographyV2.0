@@ -1,4 +1,4 @@
-package org.example.desktop
+package com.azarin.typography.desktop
 
 import com.sun.net.httpserver.HttpServer
 import kotlinx.serialization.json.*
@@ -58,6 +58,8 @@ class TelegramJourneyTest {
             assertContains(nextText(), "Выберите услугу")
             updates.add(buttonUpdate(103, "flow:open:${flow.id}"))
             assertContains(nextText(), "Какой тираж?")
+            runtime.stop()
+            runtime.start(settings, PriceCatalog.defaults().withCustomItems(listOf(price)))
             updates.add(textUpdate(104, "100"))
             assertContains(nextText(), "Проверьте заявку")
             updates.add(buttonUpdate(105, "flow:send"))

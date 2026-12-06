@@ -1,4 +1,4 @@
-package org.example.desktop
+package com.azarin.typography.desktop
 
 import kotlinx.serialization.Serializable
 import java.math.BigDecimal

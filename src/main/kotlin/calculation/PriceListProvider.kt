@@ -1,11 +1,11 @@
-package org.example.calculation
+package com.azarin.typography.calculation
 
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.decodeFromJsonElement
-import org.example.calculation.models.MaterialPriceList
-import org.example.calculation.models.OperationPriceList
-import org.example.calculation.models.ProductPriceList
+import com.azarin.typography.calculation.models.MaterialPriceList
+import com.azarin.typography.calculation.models.OperationPriceList
+import com.azarin.typography.calculation.models.ProductPriceList
 
 class PriceListProvider(documents: JsonObject) {
     private val json = Json { ignoreUnknownKeys = true }

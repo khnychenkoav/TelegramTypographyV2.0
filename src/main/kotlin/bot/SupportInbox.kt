@@ -1,58 +1,57 @@
-package org.example.bot
+package com.azarin.typography.bot
 
+import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.encodeToString
-import org.example.desktop.AppFiles
+import com.azarin.typography.desktop.AppFiles
+import com.azarin.typography.desktop.DialogState
+import com.azarin.typography.desktop.LocalDatabase
+import com.azarin.typography.desktop.exec
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.UUID
-import org.slf4j.LoggerFactory
 
-internal class SupportInbox(private val file: Path) {
-    private val logger = LoggerFactory.getLogger(javaClass)
-    private val active: MutableMap<Long, String> = runCatching {
-        if (!Files.isRegularFile(file)) mutableMapOf()
-        else {
-            val text = Files.readString(file)
-            if (text.trimStart().startsWith("[")) AppFiles.json.decodeFromString<Set<Long>>(text).associateWith { newToken() }.toMutableMap()
-            else AppFiles.json.decodeFromString<Map<Long, String>>(text).toMutableMap()
+internal class SupportInbox(file: Path, private val db: LocalDatabase = LocalDatabase(file.toAbsolutePath().parent)) {
+    private val scope = file.fileName.toString().removeSuffix(".json")
+    private val active = DialogState(db, scope, "support-dialog", String.serializer())
+    private val selected = DialogState(db, scope, "support-selection", Long.serializer())
+
+    init {
+        db.migrate(scope) {
+            if (Files.isRegularFile(file)) {
+                val text = Files.readString(file)
+                val entries = if (text.trimStart().startsWith("[")) {
+                    AppFiles.json.decodeFromString<Set<Long>>(text).associateWith { newToken() }
+                } else AppFiles.json.decodeFromString<Map<Long, String>>(text)
+                entries.forEach { (id, value) ->
+                    exec("INSERT OR IGNORE INTO dialog_state VALUES (?, 'support-dialog', ?, ?)",
+                        scope, id, AppFiles.json.encodeToString(value))
+                }
+            }
         }
-    }.getOrElse {
-        logger.warn("Не удалось прочитать список активных диалогов с менеджером.")
-        mutableMapOf()
     }
-    private val selected = mutableMapOf<Long, Long>()
 
-    @Synchronized
-    fun isOpen(chatId: Long) = chatId in active
-    @Synchronized
+    fun isOpen(chatId: Long) = active[chatId] != null
     fun selectedBy(managerId: Long) = selected[managerId]
-    @Synchronized
     fun select(managerId: Long, chatId: Long) { selected[managerId] = chatId }
-    @Synchronized
-    fun clearSelection(managerId: Long) { selected.remove(managerId) }
-
-    @Synchronized
+    fun clearSelection(managerId: Long) { selected.forget(managerId) }
     fun token(chatId: Long): String? = active[chatId]
-
     fun newToken(): String = UUID.randomUUID().toString().replace("-", "").take(12)
 
-    @Synchronized
     fun open(chatId: Long, token: String = newToken()) {
-        if (active.putIfAbsent(chatId, token) == null) save()
-    }
-
-    @Synchronized
-    fun close(chatId: Long, expected: String? = null): Boolean {
-        if (expected != null && active[chatId] != expected) return false
-        val closed = active.remove(chatId) != null
-        if (closed) save()
-        selected.values.removeAll { it == chatId }
-        return closed
-    }
-
-    private fun save() {
-        runCatching { AppFiles.write(file, AppFiles.json.encodeToString(active)) }.onFailure {
-            logger.warn("Не удалось сохранить список активных диалогов с менеджером.")
+        db.read {
+            exec("INSERT OR IGNORE INTO dialog_state VALUES (?, 'support-dialog', ?, ?)",
+                scope, chatId, AppFiles.json.encodeToString(token))
         }
+    }
+
+    fun close(chatId: Long, expected: String? = null): Boolean = db.transaction {
+        val removed = if (expected == null) {
+            exec("DELETE FROM dialog_state WHERE scope=? AND kind='support-dialog' AND chat=?", scope, chatId)
+        } else {
+            exec("DELETE FROM dialog_state WHERE scope=? AND kind='support-dialog' AND chat=? AND payload=?",
+                scope, chatId, AppFiles.json.encodeToString(expected))
+        }
+        if (removed > 0) exec("DELETE FROM dialog_state WHERE scope=? AND kind='support-selection' AND payload=?", scope, chatId.toString())
+        removed > 0
     }
 }

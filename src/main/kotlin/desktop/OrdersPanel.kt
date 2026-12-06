@@ -1,7 +1,7 @@
-package org.example.desktop
+package com.azarin.typography.desktop
 
-import org.example.bot.OrderStatus
-import org.example.bot.WorkOrder
+import com.azarin.typography.bot.OrderStatus
+import com.azarin.typography.bot.WorkOrder
 import java.awt.BorderLayout
 import java.awt.Dimension
 import java.time.Instant

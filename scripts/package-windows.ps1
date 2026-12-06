@@ -1,6 +1,6 @@
 param(
     [ValidatePattern('^\d+\.\d+\.\d+$')]
-    [string]$Version = '2.7.3'
+    [string]$Version = '3.1.0'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -47,7 +47,7 @@ try {
 
     & $jpackage --type app-image --dest $imageDir --name TypographyBot --app-version $Version `
         --input 'build/install/TypographyBot/lib' --main-jar "TypographyBot-$Version.jar" `
-        --main-class org.example.MainKt --vendor 'TypographyBot' --icon 'src/main/resources/img/slon.ico' --java-options '-Dfile.encoding=UTF-8' `
+        --main-class com.azarin.typography.MainKt --vendor 'TypographyBot' --icon 'src/main/resources/img/slon.ico' --java-options '-Dfile.encoding=UTF-8' `
         --add-modules 'java.base,java.desktop,java.logging,java.net.http,java.naming,java.sql,java.management,java.xml,jdk.crypto.ec,jdk.unsupported'
     if ($LASTEXITCODE -ne 0) { throw 'Failed to build the portable Windows app.' }
 

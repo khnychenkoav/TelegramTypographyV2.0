@@ -4,11 +4,14 @@ plugins {
     application
 }
 
-group = "com.example"
-version = providers.gradleProperty("releaseVersion").getOrElse("2.7.3")
+group = "com.azarin.typography"
+version = providers.gradleProperty("releaseVersion").getOrElse("3.1.0")
 
 
 dependencies {
+    implementation("org.xerial:sqlite-jdbc:3.51.3.0")
+    implementation("net.java.dev.jna:jna-platform:5.17.0")
+    implementation("com.github.rholder:snowball-stemmer:1.3.0.581.1")
     implementation("com.formdev:flatlaf:3.6.1")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.6.3")
     implementation("io.github.kotlin-telegram-bot.kotlin-telegram-bot:telegram:6.3.0")
@@ -37,6 +40,6 @@ kotlin {
 }
 
 application {
-    mainClass.set("org.example.MainKt")
+    mainClass.set("com.azarin.typography.MainKt")
     applicationDefaultJvmArgs = listOf("-Dfile.encoding=UTF-8")
 }

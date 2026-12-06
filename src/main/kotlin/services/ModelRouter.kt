@@ -1,7 +1,7 @@
-package org.example.services
+package com.azarin.typography.services
 
-import org.example.desktop.ModelSettings
-import org.example.desktop.Provider
+import com.azarin.typography.desktop.ModelSettings
+import com.azarin.typography.desktop.Provider
 
 enum class ModelRole { FAST, SMART }
 

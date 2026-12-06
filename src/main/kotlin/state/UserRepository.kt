@@ -1,5 +1,6 @@
-package org.example.state
+package com.azarin.typography.state
 
+import com.azarin.typography.desktop.AppFiles
 import org.slf4j.LoggerFactory
 import java.io.File
 import java.util.Collections
@@ -11,6 +12,12 @@ class UserRepository(private val storagePath: String = "data/users.txt") {
     private val userIds: MutableSet<Long> = Collections.newSetFromMap(ConcurrentHashMap())
 
     init {
+        loadUsers()
+    }
+
+    @Synchronized
+    internal fun reload() {
+        userIds.clear()
         loadUsers()
     }
 
@@ -27,7 +34,7 @@ class UserRepository(private val storagePath: String = "data/users.txt") {
             }
         } else {
             logger.info("Файл с пользователями {} не найден. Будет создан новый.", storagePath)
-            file.parentFile.mkdirs()
+            file.absoluteFile.parentFile.mkdirs()
         }
     }
 
@@ -49,6 +56,14 @@ class UserRepository(private val storagePath: String = "data/users.txt") {
     /**
      * Возвращает список всех ID пользователей.
      */
+    @Synchronized
+    fun removeUser(chatId: Long) {
+        if (chatId !in userIds) return
+        val updated = userIds - chatId
+        AppFiles.write(File(storagePath).absoluteFile.toPath(), updated.joinToString("\n", postfix = "\n"))
+        userIds.remove(chatId)
+    }
+
     operator fun contains(chatId: Long) = chatId in userIds
 
     fun count() = userIds.size

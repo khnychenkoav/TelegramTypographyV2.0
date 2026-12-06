@@ -1,4 +1,4 @@
-package org.example.desktop
+package com.azarin.typography.desktop
 
 import kotlinx.serialization.encodeToString
 import java.nio.file.Path
@@ -21,7 +21,10 @@ class Metrics(private val file: Path, private val onIncrement: (Metric) -> Unit 
     var lastIssue: String = ""
         private set
 
-    init {
+    init { reload() }
+
+    @Synchronized
+    internal fun reload() {
         if (file.exists()) {
             try {
                 saved = AppFiles.json.decodeFromString<Map<String, Long>>(file.readText())

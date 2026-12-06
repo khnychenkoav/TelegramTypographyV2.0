@@ -1,10 +1,10 @@
-package org.example.desktop
+package com.azarin.typography.desktop
 
-import org.example.bot.FlowHandler
-import org.example.calculation.CalculatorService
-import org.example.calculation.PriceListProvider
-import org.example.calculation.models.OrderParameters
-import org.example.utils.TextProvider
+import com.azarin.typography.bot.FlowHandler
+import com.azarin.typography.calculation.CalculatorService
+import com.azarin.typography.calculation.PriceListProvider
+import com.azarin.typography.calculation.models.OrderParameters
+import com.azarin.typography.utils.TextProvider
 import java.nio.file.Files
 import kotlin.test.*
 

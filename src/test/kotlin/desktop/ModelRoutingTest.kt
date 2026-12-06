@@ -1,14 +1,14 @@
-package org.example.desktop
+package com.azarin.typography.desktop
 
 import com.sun.net.httpserver.HttpServer
 import kotlinx.coroutines.runBlocking
-import org.example.processing.JobQueue
-import org.example.processing.LlmJob
-import org.example.services.ModelRole
-import org.example.services.HttpModelService
-import org.example.services.ModelAttempt
-import org.example.services.ModelHttpException
-import org.example.services.ModelRouter
+import com.azarin.typography.processing.JobQueue
+import com.azarin.typography.processing.LlmJob
+import com.azarin.typography.services.ModelRole
+import com.azarin.typography.services.HttpModelService
+import com.azarin.typography.services.ModelAttempt
+import com.azarin.typography.services.ModelHttpException
+import com.azarin.typography.services.ModelRouter
 import java.net.InetSocketAddress
 import java.nio.file.Files
 import java.util.concurrent.LinkedBlockingQueue
@@ -61,7 +61,7 @@ class ModelRoutingTest {
         server.start()
         try {
             val model = ModelSettings(Provider.COMPATIBLE, "http://127.0.0.1:${server.address.port}/v1", "fixture", timeoutSeconds = 3)
-            val client = HttpModelService(model, events::add)
+            val client = HttpModelService(model, onAttempt = events::add)
             assertEquals("готово", runBlocking { client.generateWithHistory("system", emptyList(), "retry") })
             assertEquals(listOf(1, 2, 3, 4), events.map(ModelAttempt::attempt))
             assertTrue(events.take(3).all(ModelAttempt::retry))

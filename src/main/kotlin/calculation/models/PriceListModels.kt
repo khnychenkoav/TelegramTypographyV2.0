@@ -1,4 +1,4 @@
-package org.example.calculation.models
+package com.azarin.typography.calculation.models
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable

@@ -1,4 +1,4 @@
-package org.example.bot
+package com.azarin.typography.bot
 
 import com.github.kotlintelegrambot.Bot
 import com.github.kotlintelegrambot.bot
@@ -14,7 +14,7 @@ import com.github.kotlintelegrambot.extensions.filters.Filter
 import com.github.kotlintelegrambot.logging.LogLevel
 import com.github.kotlintelegrambot.network.fold
 import kotlinx.serialization.json.*
-import org.example.desktop.telegramToken
+import com.azarin.typography.desktop.telegramToken
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest

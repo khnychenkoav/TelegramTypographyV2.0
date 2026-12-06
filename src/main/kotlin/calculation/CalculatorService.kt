@@ -1,10 +1,11 @@
-package org.example.calculation
+package com.azarin.typography.calculation
 
-import org.example.calculation.models.CalculationItem
-import org.example.calculation.models.CalculationOutcome
-import org.example.calculation.models.CalculationResult
-import org.example.calculation.models.OrderParameters
-import org.example.utils.TextProvider
+import com.azarin.typography.desktop.PriceCatalog
+import com.azarin.typography.calculation.models.CalculationItem
+import com.azarin.typography.calculation.models.CalculationOutcome
+import com.azarin.typography.calculation.models.CalculationResult
+import com.azarin.typography.calculation.models.OrderParameters
+import com.azarin.typography.utils.TextProvider
 import org.slf4j.LoggerFactory
 
 class CalculatorService(
@@ -156,10 +157,12 @@ class CalculatorService(
 
         val cuttingWorkPrice: Double
         val workItem: CalculationItem
+        var provisional = PriceCatalog.estimatedMaterialRates[materialKey] == materialPricePerSqm
 
         if (params.thicknessMm != null && params.thicknessMm > 0) {
             val cuttingPricePerMeter = findCuttingPricePerMeter(params.material!!, params.thicknessMm)
-                ?: return CalculationOutcome.Failure(listOf(textProvider.get("calculator.error.unknown_operation_key", "$materialDescription ${params.thicknessMm}мм")))
+                ?: return CalculationOutcome.Failure(listOf("В прайсе есть материал «$materialDescription», но нет тарифа резки для этой толщины. Могу оценить вариант с другим материалом."))
+            provisional = provisional || PriceCatalog.provisionalCutting[materialKey]?.second == cuttingPricePerMeter
             cuttingWorkPrice = perimeterM * cuttingPricePerMeter * quantity
             workItem = CalculationItem("Работа: Фрезерная резка", cuttingWorkPrice, 0.0)
         } else {
@@ -170,6 +173,7 @@ class CalculatorService(
         }
 
         val comments = mutableListOf<String>()
+        if (provisional) comments.add("Предварительный расчёт по ориентировочной ставке. Итог подтвердит типография.")
         val preliminaryTotalPrice = totalMaterialPrice + cuttingWorkPrice
         var finalPrice = preliminaryTotalPrice
 
@@ -214,8 +218,8 @@ class CalculatorService(
                 return null
             }
 
-        val baseMaterialKey = cuttingPricesByMaterial.keys.find { key ->
-            material.startsWith(key, ignoreCase = true)
+        val baseMaterialKey = cuttingPricesByMaterial.keys.sortedByDescending(String::length).firstOrNull { key ->
+            material.equals(key, ignoreCase = true) || material.startsWith("${key}_", ignoreCase = true)
         } ?: run {
             logger.warn("Для материала '$material' не найдено базового ключа в operations.json. Доступные ключи: ${cuttingPricesByMaterial.keys}")
             return null
@@ -227,7 +231,7 @@ class CalculatorService(
             thickness >= tier.from && thickness <= tier.to
         }
 
-        return matchingTier?.price
+        return matchingTier?.price?.takeIf { it > 0 }
     }
 
     private fun calculateCuttingAndPrinting(params: OrderParameters): CalculationOutcome {
@@ -247,9 +251,11 @@ class CalculatorService(
 
         val cuttingWorkPrice: Double
         val cuttingItem: CalculationItem
+        var provisional = PriceCatalog.estimatedMaterialRates[materialKey] == materialPricePerSqm
         if (params.thicknessMm != null && params.thicknessMm > 0) {
             val cuttingPricePerMeter = findCuttingPricePerMeter(material, params.thicknessMm)
                 ?: return CalculationOutcome.Failure(listOf(textProvider.get("calculator.error.unknown_operation_key", "$materialDescription ${params.thicknessMm}мм")))
+            provisional = provisional || PriceCatalog.provisionalCutting[materialKey]?.second == cuttingPricePerMeter
             cuttingWorkPrice = perimeterM * cuttingPricePerMeter * quantity
             cuttingItem = CalculationItem("Работа: Фрезерная резка", cuttingWorkPrice, 0.0)
         } else {
@@ -268,6 +274,7 @@ class CalculatorService(
 
         val totalWorkPrice = cuttingWorkPrice + printingWorkPrice
         val comments = mutableListOf<String>()
+        if (provisional) comments.add("Предварительный расчёт по ориентировочной ставке. Итог подтвердит типография.")
         val preliminaryTotalPrice = totalMaterialPrice + totalWorkPrice
         var finalPrice = preliminaryTotalPrice
 

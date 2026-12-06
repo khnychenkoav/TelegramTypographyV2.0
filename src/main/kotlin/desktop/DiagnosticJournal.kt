@@ -1,8 +1,8 @@
-package org.example.desktop
+package com.azarin.typography.desktop
 
 import kotlinx.serialization.Serializable
-import org.example.services.ModelAttempt
-import org.example.services.ModelHttpException
+import com.azarin.typography.services.ModelAttempt
+import com.azarin.typography.services.ModelHttpException
 import kotlinx.serialization.encodeToString
 import java.net.ConnectException
 import java.net.UnknownHostException
@@ -27,11 +27,15 @@ internal enum class JournalLevel(val label: String) {
 @Serializable
 internal data class JournalEntry(val timestamp: Long, val level: JournalLevel, val source: String, val detail: String)
 
-internal class DiagnosticJournal(private val file: Path) {
+internal class DiagnosticJournal(private val file: Path, private val external: Path? = null) {
     private val entries = ArrayDeque<JournalEntry>()
     private var revision = 0L
     private var savedRevision = 0L
     private val writeLock = Any()
+    private var externalTime = -1L
+    private var externalEntries = emptyList<JournalEntry>()
+    private var viewRevision = 0L
+    private var localViewRevision = -1L
 
     init {
         if (Files.isRegularFile(file)) runCatching {
@@ -63,11 +67,25 @@ internal class DiagnosticJournal(private val file: Path) {
     }
 
     @Synchronized
-    fun changesSince(seen: Long): Pair<Long, List<JournalEntry>>? =
-        if (seen == revision) null else revision to entries.toList()
+    fun changesSince(seen: Long): Pair<Long, List<JournalEntry>>? {
+        val time = external?.let { runCatching { Files.getLastModifiedTime(it).toMillis() }.getOrDefault(-1L) } ?: -1L
+        if (time != externalTime) {
+            externalEntries = if (time < 0) emptyList() else runCatching {
+                AppFiles.json.decodeFromString<List<JournalEntry>>(Files.readString(external))
+            }.getOrDefault(externalEntries)
+            externalTime = time
+            viewRevision++
+        }
+        if (revision != localViewRevision) {
+            localViewRevision = revision
+            viewRevision++
+        }
+        return if (seen == viewRevision) null else viewRevision to (entries + externalEntries).sortedBy { it.timestamp }.takeLast(LIMIT)
+    }
 
     fun flush() = synchronized(writeLock) {
-        val (snapshotRevision, snapshot) = changesSince(savedRevision) ?: return@synchronized
+        val state = synchronized(this) { if (revision == savedRevision) null else revision to entries.toList() }
+        val (snapshotRevision, snapshot) = state ?: return@synchronized
         AppFiles.write(file, AppFiles.json.encodeToString(snapshot))
         savedRevision = snapshotRevision
     }

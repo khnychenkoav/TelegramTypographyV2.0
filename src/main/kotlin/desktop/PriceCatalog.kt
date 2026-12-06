@@ -1,15 +1,15 @@
-package org.example.desktop
+package com.azarin.typography.desktop
 
 import kotlinx.serialization.json.*
 import kotlinx.serialization.builtins.ListSerializer
-import org.example.calculation.PriceListProvider
-import org.example.utils.TextProvider
+import com.azarin.typography.calculation.PriceListProvider
+import com.azarin.typography.utils.TextProvider
 import kotlin.io.path.exists
 import kotlin.io.path.readText
 import java.nio.file.Path
 
 data class PriceRow(val document: String, val path: List<String>, val group: String, val name: String,
-                    val range: String, val unit: String, val value: String)
+                    val range: String, val unit: String, val value: String, val provisional: Boolean = false)
 
 class PriceCatalog(val documents: JsonObject) {
     val customItems = documents["custom_items"]?.let { AppFiles.json.decodeFromJsonElement(customSerializer, it) }.orEmpty()
@@ -81,7 +81,10 @@ class PriceCatalog(val documents: JsonObject) {
                             else -> "Работы и наценки"
                         }
                         val key = path.last()
-                        val name = if (document == "materials") texts.get("material.$key").takeUnless { it.startsWith("[") }
+                        val name = if (document == "operations" && path.getOrNull(1) == "frezernaya" &&
+                            path.getOrNull(3) in provisionalCutting) {
+                            "Фрезерная резка · " + texts.get("material.${path[3]}")
+                        } else if (document == "materials") texts.get("material.$key").takeUnless { it.startsWith("[") }
                             ?: label(key) else path.filter { it.toIntOrNull() == null && it !in structural }
                                 .joinToString(" · ", transform = ::label)
                         val unit = when {
@@ -91,7 +94,13 @@ class PriceCatalog(val documents: JsonObject) {
                             document == "materials" || "prices" in path -> "₽/м²"
                             else -> "₽"
                         }
-                        add(PriceRow(document, path, group, name, range, unit, value.jsonPrimitive.double.toString()))
+                        val provision = when {
+                            document == "materials" -> estimatedMaterialRates[key]
+                            document == "operations" && path.getOrNull(1) == "frezernaya" -> provisionalCutting[path.getOrNull(3)]?.second
+                            else -> null
+                        }
+                        add(PriceRow(document, path, group, name, range, unit, value.jsonPrimitive.double.toString(),
+                            provisional = value.doubleOrNull == provision))
                     }
                 }
             }
@@ -106,6 +115,40 @@ class PriceCatalog(val documents: JsonObject) {
         private val customSerializer = ListSerializer(CustomPriceItem.serializer())
         private val structural = setOf("badges", "digital_printing", "types", "paper_type", "general_rules",
             "cutting", "printing", "prices_by_material", "prices", "surcharges", "price_per_item", "price", "price_per_meter")
+        internal val provisionalCutting = mapOf(
+            "pet_0.5mm" to (0.5 to 50.0), "pet_0.7mm" to (0.7 to 55.0), "pet_1mm" to (1.0 to 60.0),
+            "plastic_2layer_gold_silver_1.5mm" to (1.5 to 65.0), "abs_3mm" to (3.0 to 75.0)
+        )
+        internal val estimatedMaterialRates = mapOf("composite_gold_silver_3mm" to 5200.0)
+
+        private fun upgradeProvisionalRates(documents: JsonObject): JsonObject {
+            if (documents["provisional_rates_revision"]?.jsonPrimitive?.intOrNull == 1) return documents
+            val operations = documents.getValue("operations").jsonObject
+            val cutting = operations.getValue("cutting").jsonObject
+            val milling = cutting.getValue("frezernaya").jsonObject
+            val existing = milling["prices_by_material"]?.jsonObject.orEmpty()
+            val additions = provisionalCutting.filterKeys { key ->
+                val row = existing[key]?.jsonArray?.singleOrNull()?.jsonObject
+                (row?.get("price")?.jsonPrimitive?.doubleOrNull == 0.0 || key !in existing) &&
+                    existing.keys.none { key.startsWith("${it}_") }
+            }.mapValues { (_, spec) -> buildJsonArray {
+                add(buildJsonObject { put("from", spec.first); put("to", spec.first); put("price", spec.second) })
+            } }
+            val prices = JsonObject(existing + additions)
+            val updated = JsonObject(milling + ("prices_by_material" to prices))
+            val materials = documents.getValue("materials").jsonObject
+            val composite = materials["composite"]?.jsonObject.orEmpty()
+            val key = "composite_gold_silver_3mm"
+            val newComposite = if (composite[key]?.jsonPrimitive?.doubleOrNull == 700.0) {
+                JsonObject(composite + (key to JsonPrimitive(estimatedMaterialRates.getValue(key))))
+            } else JsonObject(composite)
+            return JsonObject(documents + mapOf(
+                "operations" to JsonObject(operations + ("cutting" to JsonObject(cutting + ("frezernaya" to updated)))),
+                "materials" to JsonObject(materials + ("composite" to newComposite)),
+                "provisional_rates_revision" to JsonPrimitive(1)
+            ))
+        }
+
         private val names = mapOf(
             "frezernaya" to "Фрезерная резка", "plotternaya" to "Плоттерная резка", "uv_flatbed" to "УФ-печать",
             "plywood" to "фанера", "mdf" to "МДФ", "acrylic" to "акрил", "pvc" to "ПВХ",
@@ -118,14 +161,14 @@ class PriceCatalog(val documents: JsonObject) {
         private fun label(key: String) = names[key] ?: key.replace('_', ' ').replaceFirstChar(Char::uppercase)
 
         fun load(file: Path): PriceCatalog = if (file.exists()) {
-            val catalog = PriceCatalog(AppFiles.json.parseToJsonElement(file.readText()).jsonObject)
+            val catalog = PriceCatalog(upgradeProvisionalRates(AppFiles.json.parseToJsonElement(file.readText()).jsonObject))
             PriceListProvider(catalog.documents)
             catalog
         } else defaults()
 
-        fun defaults() = PriceCatalog(JsonObject(listOf("products", "materials", "operations").associateWith { key ->
+        fun defaults() = PriceCatalog(upgradeProvisionalRates(JsonObject(listOf("products", "materials", "operations").associateWith { key ->
             val source = requireNotNull(PriceCatalog::class.java.getResource("/pricelist/$key.json"))
             AppFiles.json.parseToJsonElement(source.readText(Charsets.UTF_8))
-        }))
+        })))
     }
 }

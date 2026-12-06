@@ -1,28 +1,36 @@
-package org.example.desktop
+package com.azarin.typography.desktop
 
-import org.example.analysis.ComplexityAnalyzer
-import org.example.bot.ResponseHandler
-import org.example.bot.OrderBook
-import org.example.bot.SupportInbox
-import org.example.bot.TypographyBot
-import org.example.calculation.CalculatorService
-import org.example.calculation.PriceListProvider
-import org.example.processing.BroadcastService
-import org.example.processing.JobQueue
-import org.example.services.ModelRouter
-import org.example.state.SessionManager
-import org.example.state.UserRepository
-import org.example.utils.TextProvider
+import com.azarin.typography.analysis.ComplexityAnalyzer
+import com.azarin.typography.bot.ResponseHandler
+import com.azarin.typography.bot.OrderBook
+import com.azarin.typography.bot.SupportInbox
+import com.azarin.typography.bot.TypographyBot
+import com.azarin.typography.calculation.CalculatorService
+import com.azarin.typography.calculation.PriceListProvider
+import com.azarin.typography.processing.BroadcastService
+import com.azarin.typography.processing.JobQueue
+import com.azarin.typography.services.ModelRouter
+import com.azarin.typography.state.SessionManager
+import com.azarin.typography.state.RequestLimiter
+import com.azarin.typography.state.UserRepository
+import com.azarin.typography.utils.TextProvider
 import java.time.Instant
 import java.nio.file.Path
 
 data class ChatDetection(val id: Long, val type: String, val name: String)
 
-class BotRuntime(private val directory: Path, private val apiAddress: String = "https://api.telegram.org/") {
+class BotRuntime(private val directory: Path, private val apiAddress: String = "https://api.telegram.org/",
+                 headless: Boolean = false) {
+    private var runningLock: AutoCloseable? = null
     @Volatile private var running: ActiveBot? = null
     @Volatile private var savedOrders: Pair<String, OrderBook>? = null
+    internal val database = LocalDatabase(directory)
+    internal val customers = CustomerRecords(database)
     val users = UserRepository(directory.resolve("users.txt").toString())
-    internal val journal = DiagnosticJournal(directory.resolve("journal.json"))
+    internal val journal = DiagnosticJournal(
+        directory.resolve(if (headless) "worker-journal.json" else "journal.json"),
+        directory.resolve(if (headless) "journal.json" else "worker-journal.json")
+    )
     val metrics = Metrics(directory.resolve("metrics.json")) { metric ->
         when (metric) {
             Metric.DELIVERY_ERRORS -> journal.warning("Telegram", "Не удалось доставить или обновить сообщение.")
@@ -32,7 +40,7 @@ class BotRuntime(private val directory: Path, private val apiAddress: String = "
         }
     }
     private val requestErrors = mutableMapOf<String, Pair<String, Instant>>()
-    val chats = ChatArchive(directory.resolve("chats"))
+    val chats = ChatArchive(directory.resolve("chats"), database)
 
     @Volatile var startedAt: Instant? = null
         private set
@@ -57,15 +65,29 @@ class BotRuntime(private val directory: Path, private val apiAddress: String = "
         val messages = TextProvider("messages_ru.properties")
         stop()
 
+        val lock = localLock(directory.resolve("bot.lock")) ?: error("Бот уже запущен в другом процессе.")
+        try {
+            users.reload()
+            metrics.reload()
+            startLocked(settings, catalog, prices, models, messages, account)
+            runningLock = lock
+        } catch (error: Exception) {
+            lock.close()
+            throw error
+        }
+    }
+
+    private fun startLocked(settings: AppSettings, catalog: PriceCatalog, prices: PriceListProvider, models: ModelRouter,
+                            messages: TextProvider, account: String) {
         val id = requireNotNull(telegramToken(settings.token)).substringBefore(':')
-        val orderBook = OrderBook(directory.resolve("orders-$id.json"))
+        val orderBook = OrderBook(directory.resolve("orders-$id.json"), database)
         val queue = JobQueue(models, metrics)
         val broadcast = BroadcastService(users) { chatId, text ->
             runCatching { chats.append(chatId, ChatAuthor.BOT, text) }
         }
-        val handler = ResponseHandler(SessionManager(), messages, queue, CalculatorService(prices, messages),
+        val handler = ResponseHandler(SessionManager(database, id), messages, queue, CalculatorService(prices, messages),
             prices, ComplexityAnalyzer(), users, broadcast, settings, models, metrics, catalog, chats,
-            SupportInbox(directory.resolve("support-${telegramToken(settings.token)?.substringBefore(':')}-${settings.operatorChat}.json")), journal, orderBook)
+            SupportInbox(directory.resolve("support-${telegramToken(settings.token)?.substringBefore(':')}-${settings.operatorChat}.json"), database), journal, orderBook, RequestLimiter(database, id), database)
         val telegram = TypographyBot(handler, requireNotNull(telegramToken(settings.token)), settings.operatorChat,
             account.removePrefix("@"), onIssue = {
                 if (issue != it) journal.warning("Telegram", it)
@@ -107,17 +129,27 @@ class BotRuntime(private val directory: Path, private val apiAddress: String = "
 
     @Synchronized
     fun stop() {
-        running?.let {
-            it.close()
-            journal.info("Панель", "Бот остановлен.")
-        }
+        val active = running
         running = null
-        startedAt = null
-        lastUpdate = null
-        lastPollAt = null
-        detectedChat = null
-        issue = ""
-        flushData()
+        try {
+            active?.let {
+                it.close()
+                journal.info("Панель", "Бот остановлен.")
+            }
+        } finally {
+            startedAt = null
+            username = null
+            lastUpdate = null
+            lastPollAt = null
+            detectedChat = null
+            issue = ""
+            try {
+                flushData()
+            } finally {
+                runningLock?.close()
+                runningLock = null
+            }
+        }
     }
 
     private fun logTelegramRequestFailure(operation: String, detail: String) {
@@ -130,13 +162,14 @@ class BotRuntime(private val directory: Path, private val apiAddress: String = "
         }
     }
 
-    internal fun panelOrders(initialToken: String): List<org.example.bot.WorkOrder> {
-        val current = savedOrders
-        if (current != null) return current.second.allOrders()
-        val id = telegramToken(initialToken)?.substringBefore(':') ?: return emptyList()
-        val loaded = OrderBook(directory.resolve("orders-$id.json"))
-        if (savedOrders == null) savedOrders = id to loaded
-        return loaded.allOrders()
+    internal fun panelOrders(initialToken: String): List<com.azarin.typography.bot.WorkOrder> {
+        return panelBook(initialToken)?.allOrders().orEmpty()
+    }
+
+    internal fun panelBook(token: String): OrderBook? {
+        val id = telegramToken(token)?.substringBefore(':') ?: savedOrders?.first ?: return null
+        return savedOrders?.takeIf { it.first == id }?.second ?: OrderBook(directory.resolve("orders-$id.json"), database)
+            .also { savedOrders = id to it }
     }
 
     internal fun sendPanelReply(chatId: Long, text: String) {

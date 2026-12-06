@@ -1,4 +1,4 @@
-package org.example.bot
+package com.azarin.typography.bot
 
 import kotlinx.serialization.json.*
 import okhttp3.Interceptor

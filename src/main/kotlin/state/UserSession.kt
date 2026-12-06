@@ -1,7 +1,9 @@
-package org.example.state
+package com.azarin.typography.state
 
-import org.example.calculation.models.OrderParameters
+import kotlinx.serialization.Serializable
+import com.azarin.typography.calculation.models.OrderParameters
 
+@Serializable
 enum class UserMode {
     AWAITING_NAME,          // Ожидание ввода имени при первом запуске
     MAIN_MENU,              // Главное меню с кнопками
@@ -36,6 +38,7 @@ enum class UserMode {
     IMAGE_GEN_AWAITING_CONFIRMATION,
 }
 
+@Serializable
 data class CalculationData(
     var originalMaterialKey: String? = null,
     var productType: String? = null,
@@ -74,6 +77,7 @@ data class CalculationData(
 }
 
 
+@Serializable
 data class UserSession(
     val userId: Long = 0,
     val mode: UserMode = UserMode.MAIN_MENU,
@@ -88,6 +92,7 @@ data class UserSession(
     val quotedTotal: Double? = null
 )
 
+@Serializable
 data class CreativeOrderData(
     val imagePrompt: String,
     var generatedImageId: String? = null,

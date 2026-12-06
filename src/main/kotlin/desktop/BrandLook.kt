@@ -1,4 +1,4 @@
-package org.example.desktop
+package com.azarin.typography.desktop
 
 import java.awt.BasicStroke
 import java.awt.Color

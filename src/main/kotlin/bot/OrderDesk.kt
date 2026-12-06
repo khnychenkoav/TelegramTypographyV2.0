@@ -1,4 +1,4 @@
-package org.example.bot
+package com.azarin.typography.bot
 
 import com.github.kotlintelegrambot.Bot
 import com.github.kotlintelegrambot.dispatcher.handlers.CallbackQueryHandlerEnvironment
@@ -7,7 +7,7 @@ import com.github.kotlintelegrambot.entities.InlineKeyboardMarkup
 import com.github.kotlintelegrambot.entities.User
 import com.github.kotlintelegrambot.entities.keyboard.InlineKeyboardButton
 import com.github.kotlintelegrambot.network.fold
-import org.example.desktop.ChatArchive
+import com.azarin.typography.desktop.ChatArchive
 
 internal fun managerIdentity(user: User) =
     OrderOwner(user.id, listOfNotNull(user.firstName, user.lastName).joinToString(" ").take(80))
@@ -21,6 +21,7 @@ internal class OrderDesk(
     private val support: SupportInbox,
     private val archive: ChatArchive,
     private val managerChat: Long,
+    private val notesFor: (Long) -> String,
     private val onSummary: (Bot, WorkOrder, String) -> Unit,
     private val onDeliveryError: () -> Unit
 ) {
@@ -170,7 +171,7 @@ internal class OrderDesk(
     }
 
     private fun updateStatusMessage(env: CallbackQueryHandlerEnvironment, record: WorkOrder) {
-        val text = "${record.code} · ${record.status.label}\nСтатус заказа обновлён."
+        val text = "${record.code} · ${record.status.label}\nСтатус ${if (record.isOrder) "заказа" else "обращения"} обновлён."
         val buttons = buildList {
             add(listOf(orderButton("Карточка", "$PREFIX:view:${record.number}"), orderButton("Очередь", "$PREFIX:list:0")))
             if (nextStatuses(record).isNotEmpty()) add(listOf(orderButton("Изменить статус", "$PREFIX:status:${record.number}")))
@@ -181,10 +182,20 @@ internal class OrderDesk(
             env.bot.editMessageText(ChatId.fromId(managerChat), message.messageId, text = text, replyMarkup = markup)
                 .fold({}, { post(env.bot, text, markup) })
         } else post(env.bot, text, markup)
-        if (record.isOrder && record.status in setOf(OrderStatus.READY, OrderStatus.CANCELLED, OrderStatus.COMPLETED)) {
+        if (record.isOrder && record.status.clientVisible) {
             val pickup = if (record.status == OrderStatus.READY && record.pickupAddress == null && record.pickupTime == null)
                 "\nАдрес и время выдачи можно уточнить у менеджера." else ""
-            env.bot.sendMessage(ChatId.fromId(record.client), "${record.clientSummary()}$pickup").fold({}, { onDeliveryError() })
+            val notification = "${record.clientSummary()}$pickup"
+            env.bot.sendMessage(ChatId.fromId(record.client), notification).fold(
+                {
+                    runCatching { archive.append(record.client, com.azarin.typography.desktop.ChatAuthor.BOT, notification,
+                        orderNumber = record.number, orderScope = book.scope) }.onFailure { onDeliveryError() }
+                },
+                {
+                    onDeliveryError()
+                    post(env.bot, "${record.code}. Статус сохранён, но Telegram не доставил уведомление клиенту.")
+                }
+            )
         }
     }
 
@@ -212,7 +223,10 @@ internal class OrderDesk(
             add(listOf(orderButton("Сводка и переписка", "$PREFIX:summary:$id"), orderButton("Очередь", "$PREFIX:list:0")))
         }
         val tail = if (active) "\n\n${orderAnchor(record)}" else ""
-        post(bot, record.managerSummary().take(3800) + tail, InlineKeyboardMarkup.create(rows))
+        val notes = notesFor(record.client).take(850)
+        val details = listOf(record.managerSummary().take(if (notes.isBlank()) 3800 else 2840), notes)
+            .filter(String::isNotBlank).joinToString("\n\n")
+        post(bot, details + tail, InlineKeyboardMarkup.create(rows))
     }
 
     private fun post(bot: Bot, text: String, markup: InlineKeyboardMarkup? = null) {
@@ -221,7 +235,7 @@ internal class OrderDesk(
 
     private fun summary(bot: Bot, record: WorkOrder) {
         val excerpts = archive.read(record.client, 16).first
-            .filter { it.author != org.example.desktop.ChatAuthor.BOT }.takeLast(8)
+            .filter { it.author != com.azarin.typography.desktop.ChatAuthor.BOT }.takeLast(8)
             .joinToString("\n") { "${it.author.label}: ${it.text.replace('\n', ' ').take(180)}" }
         onSummary(bot, record, excerpts)
     }

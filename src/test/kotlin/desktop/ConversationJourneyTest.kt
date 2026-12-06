@@ -1,15 +1,15 @@
-package org.example.desktop
+package com.azarin.typography.desktop
 
 import com.sun.net.httpserver.HttpServer
 import kotlinx.serialization.json.*
-import org.example.bot.AiReply
-import org.example.bot.AiPricing
-import org.example.calculation.PriceListProvider
-import org.example.calculation.CalculatorService
-import org.example.utils.TextProvider
-import org.example.bot.SupportInbox
-import org.example.bot.orderContact
-import org.example.bot.likelyName
+import com.azarin.typography.bot.AiReply
+import com.azarin.typography.bot.AiPricing
+import com.azarin.typography.calculation.PriceListProvider
+import com.azarin.typography.calculation.CalculatorService
+import com.azarin.typography.utils.TextProvider
+import com.azarin.typography.bot.SupportInbox
+import com.azarin.typography.bot.orderContact
+import com.azarin.typography.bot.likelyName
 import java.net.InetSocketAddress
 import java.net.URLDecoder
 import java.nio.file.Files
@@ -39,8 +39,12 @@ class ConversationJourneyTest {
                 modelCalls.add(modelHistory)
                 val question = modelHistory.last().jsonObject.getValue("content").jsonPrimitive.content
                 val answer = when (question) {
+                    "Сейчас, иначе выкинем" -> """{"clear":true,"quote":"иначе выкинем"}"""
                     "Анна" -> """{"reply":"Спасибо, Анна.","preferred_name":"Анна"}"""
-                    "Сколько стоят 600 листовок A6 на бумаге 150 г с двух сторон?" -> """
+                    "Сколько стоят 600 листовок A6 на бумаге 150 г с двух сторон?" -> if (
+                        "quote_repair" !in modelHistory.first().jsonObject.getValue("content").jsonPrimitive.content
+                    ) "Помогу посчитать по прайсу. Уточните, пожалуйста, изделие и тираж."
+                    else """
                         {"reply":"Приведу предварительный расчёт.","pricing":{"lines":[
                           {"type":"digital_printing","code":"мелованная_200-300г","quantity":600,"sides":2,"width_mm":105,"height_mm":148,
                            "reference":true,"basis":"Тариф для бумаги 200–300 г/м² взят как ориентир для 150 г/м²."},
@@ -117,6 +121,14 @@ class ConversationJourneyTest {
                 }
             })
         }
+        fun replyTo(sentMessage: Sent, author: JsonObject, text: String) {
+            updates.add(buildJsonObject {
+                put("update_id", offsets.incrementAndGet())
+                val reply = message(messages.incrementAndGet(), sentMessage.chat, author, text)
+                put("message", JsonObject(reply + ("reply_to_message" to
+                    message(sentMessage.id, sentMessage.chat, bot, sentMessage.text))))
+            })
+        }
         fun next(chat: Long): Sent = assertNotNull(sent.poll(6, TimeUnit.SECONDS)).also { assertEquals(chat, it.chat) }
         fun button(message: Sent, action: String) =
             assertNotNull(Regex("manager:$action:99:[0-9a-f]{12}").find(message.markup)).value
@@ -186,7 +198,36 @@ class ConversationJourneyTest {
             assertContains(managerReply.text, "Жду файл, спасибо!")
             assertTrue(SupportInbox(folder.resolve("support-12345-123.json")).isOpen(99))
 
-            tap(managerReply, client, "support:leave")
+            runtime.customers.saveNotes(99, "Выдача только после письменного подтверждения.")
+            input(123, manager, "Сейчас, иначе выкинем")
+            val clarification = next(123)
+            assertContains(clarification.text, "Нужно уточнение")
+            assertContains(clarification.text, "Сейчас, иначе выкинем")
+            assertContains(clarification.text, "Выдача только после письменного подтверждения")
+            val waiting = next(99)
+            assertContains(waiting.text, "попрошу команду проверить")
+            assertFalse(waiting.text.contains("выкинем"))
+            assertContains(modelRequest().first().jsonObject.getValue("content").jsonPrimitive.content, "оскорбление")
+            input(99, client, "Из какой бумаги лучше сделать открытки?")
+            assertContains(next(99).text, "Какой у вас тираж?")
+            modelRequest()
+            input(99, client, "Что выяснили?")
+            assertContains(next(99).text, "жду подтверждения")
+            replyTo(clarification, manager, "Предоставим вам скидку 20%")
+            assertContains(next(123).text, "Уточнение осталось открытым")
+            replyTo(clarification, manager, "Заказ сохранён. Забрать можно завтра после 16:00.")
+            val resolution = next(99)
+            assertContains(resolution.text, "Получил уточнение от команды")
+            assertContains(resolution.text, "Заказ сохранён")
+            assertFalse(resolution.text.contains("скидку"))
+            assertContains(next(123).text, "доставлено клиенту")
+            assertNull(runtime.customers.openCase("12345", 99))
+            val remark = runtime.customers.remarks("12345", 123).single()
+            assertEquals("ИИ", remark.origin)
+            assertEquals("иначе выкинем", remark.evidence)
+
+            val finish = assertNotNull(Regex("support:leave:[0-9a-f]{12}").find(resolution.markup)).value
+            tap(resolution, client, finish)
             val closed = next(123)
             assertContains(closed.text, "Клиент завершил диалог")
             assertContains(closed.text, "Анна · ID 99")
@@ -217,7 +258,7 @@ class ConversationJourneyTest {
             input(99, client, "/start")
             val fresh = next(99)
             val archived = runtime.chats.read(99, 100).first
-            assertEquals(3, archived.count { it.author == ChatAuthor.OPERATOR })
+            assertEquals(4, archived.count { it.author == ChatAuthor.OPERATOR })
             tap(fresh, client, "start_chat")
             assertContains(next(99).text, "Расскажите")
             input(99, client, "цена")
@@ -234,11 +275,13 @@ class ConversationJourneyTest {
             input(99, client, "Сколько стоят 600 листовок A6 на бумаге 150 г с двух сторон?")
             val estimate = next(99)
             assertContains(estimate.text, "75 листов")
+            assertFalse(estimate.text.contains("Уточните, пожалуйста, изделие и тираж"))
             assertContains(estimate.text, "Оценка по аналогу")
             assertContains(estimate.text, "Ламинация")
             assertContains(estimate.text, "Ориентировочная стоимость: 10875 ₽")
             val pricePrompt = modelRequest().first().jsonObject.getValue("content").jsonPrimitive.content
             assertContains(pricePrompt, "custom | lamination | Ламинация | 2,50")
+            assertContains(modelRequest().first().jsonObject.getValue("content").jsonPrimitive.content, "quote_repair")
             assertEquals(1L, runtime.metrics[Metric.QUOTES])
             val managerButton = assertNotNull(Regex("contact_operator").find(estimate.markup)).value
             tap(estimate, client, managerButton)
@@ -283,6 +326,27 @@ class ConversationJourneyTest {
             assertContains(pickup.text, "AZ-000001")
             assertContains(pickup.text, "адрес и время выдачи")
             assertTrue(modelCalls.isEmpty())
+
+            val orderBook = assertNotNull(runtime.panelBook(settings.token))
+            val messagesByManager = runtime.chats.managerMessages(123, orderBook.scope, 1)
+            assertEquals(listOf("Сейчас уточню срок.", "Жду файл, спасибо!"), messagesByManager.take(2).map { it.text })
+            assertEquals(3, messagesByManager.size)
+            fun changeStatus(stage: String, notification: String? = null) {
+                val managerCard = Sent("sendMessage", 77, 123, "Выберите новый статус.", "")
+                tap(managerCard, manager, "orders:status:1:$stage")
+                assertContains(next(123).text, "Статус заказа обновлён")
+                if (notification != null) {
+                    val clientNotice = next(99)
+                    assertContains(clientNotice.text, notification)
+                    assertContains(clientNotice.text, "AZ-000001")
+                }
+            }
+            changeStatus("WAITING_CLIENT")
+            changeStatus("CONFIRMED", "Согласован")
+            changeStatus("PRODUCTION", "В производстве")
+            changeStatus("READY", "Готов к выдаче")
+            changeStatus("COMPLETED", "Завершён")
+            assertEquals(123, orderBook.get(1)?.closedBy?.id?.toInt())
         } finally {
             runtime.stop()
             server.stop(0)

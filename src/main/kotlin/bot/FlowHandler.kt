@@ -1,17 +1,36 @@
-package org.example.bot
+package com.azarin.typography.bot
 
 import com.github.kotlintelegrambot.entities.InlineKeyboardMarkup
 import com.github.kotlintelegrambot.entities.keyboard.InlineKeyboardButton
-import org.example.desktop.FlowRun
-import org.example.desktop.FlowCategory
-import org.example.desktop.OrderFlow
-import org.example.desktop.QuestionType
+import kotlinx.serialization.Serializable
+import com.azarin.typography.desktop.DialogState
+import com.azarin.typography.desktop.LocalDatabase
+import com.azarin.typography.desktop.FlowRun
+import com.azarin.typography.desktop.FlowCategory
+import com.azarin.typography.desktop.OrderFlow
+import com.azarin.typography.desktop.QuestionType
 
-class FlowHandler(private val flows: List<OrderFlow>) {
-    private val active = java.util.concurrent.ConcurrentHashMap<Long, FlowRun>()
+internal class FlowHandler(private val flows: List<OrderFlow>, db: LocalDatabase? = null, scope: String = "") {
+    @Serializable private data class Snapshot(val flow: String, val answers: Map<String, String>)
+    private val active = DialogState(db, scope, "scenario", Snapshot.serializer())
+
+    private fun load(chat: Long): FlowRun? {
+        val saved = active[chat] ?: return null
+        val flow = flows.firstOrNull { it.id == saved.flow } ?: return null
+        return FlowRun(flow).apply {
+            flow.questions.forEach { question ->
+                val answer = saved.answers[question.id] ?: return@forEach
+                if (question.optional && answer.isEmpty() || question.accepts(answer)) answers[question.id] = answer
+            }
+        }
+    }
+
+    private fun save(chat: Long, run: FlowRun) {
+        active[chat] = Snapshot(run.flow.id, run.answers.toMap())
+    }
 
     fun clear(chat: Long) {
-        active.remove(chat)
+        active.forget(chat)
     }
 
     private val sections = flows.groupBy(OrderFlow::menuCategory)
@@ -63,16 +82,19 @@ class FlowHandler(private val flows: List<OrderFlow>) {
         if (data.startsWith("flow:open:")) {
             flows.firstOrNull { it.id == data.substringAfterLast(':') }?.let {
                 val run = FlowRun(it)
-                active[chat] = run
+                save(chat, run)
                 render(run, show)
             }
             return true
         }
-        val run = active[chat] ?: return true
+        val run = load(chat) ?: return true
         val question = run.current
         when {
             data == "flow:back" -> {
-                if (run.back()) render(run, show)
+                if (run.back()) {
+                    save(chat, run)
+                    render(run, show)
+                }
                 else {
                     clear(chat)
                     val section = run.flow.menuCategory
@@ -82,6 +104,7 @@ class FlowHandler(private val flows: List<OrderFlow>) {
             }
             question?.optional == true && data == "flow:skip:${question.id}" -> {
                 run.answers[question.id] = ""
+                save(chat, run)
                 render(run, show)
             }
             data == "flow:send" && question == null -> {
@@ -91,6 +114,7 @@ class FlowHandler(private val flows: List<OrderFlow>) {
                 val choice = data.substringAfterLast(':').toIntOrNull()?.let(question.options::getOrNull)
                 if (choice != null) {
                     run.answers[question.id] = choice
+                    save(chat, run)
                     render(run, show)
                 }
             }
@@ -99,11 +123,12 @@ class FlowHandler(private val flows: List<OrderFlow>) {
     }
 
     fun text(chat: Long, text: String, show: (String, InlineKeyboardMarkup) -> Unit): Boolean {
-        val run = active[chat] ?: return false
+        val run = load(chat) ?: return false
         val question = run.current
         val answer = text.trim()
         if (question != null && question.type != QuestionType.CHOICE && question.accepts(answer)) {
             run.answers[question.id] = answer
+            save(chat, run)
             render(run, show)
         } else {
             val help = when (question?.type) {

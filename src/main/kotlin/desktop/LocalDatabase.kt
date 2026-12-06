@@ -1,0 +1,92 @@
+package com.azarin.typography.desktop
+
+import java.nio.file.Files
+import java.nio.file.Path
+import java.sql.Connection
+import java.sql.DriverManager
+import java.sql.ResultSet
+
+internal class LocalDatabase(directory: Path) {
+    private val path = directory.toAbsolutePath().normalize().resolve("typography.sqlite3")
+
+    init {
+        Files.createDirectories(path.parent)
+        read {
+            exec("PRAGMA journal_mode=WAL")
+            exec("CREATE TABLE IF NOT EXISTS migrations (name TEXT PRIMARY KEY)")
+            exec("""CREATE TABLE IF NOT EXISTS orders (
+                scope TEXT, number INTEGER, client INTEGER, status TEXT, actual INTEGER, updated INTEGER, payload TEXT,
+                submission TEXT, dialog TEXT,
+                PRIMARY KEY(scope, number))""")
+            exec("CREATE INDEX IF NOT EXISTS orders_client ON orders(scope, client, updated DESC)")
+            exec("CREATE UNIQUE INDEX IF NOT EXISTS orders_submission ON orders(scope, client, submission)")
+            exec("CREATE INDEX IF NOT EXISTS orders_dialog ON orders(scope, client, dialog, number DESC)")
+            exec("CREATE INDEX IF NOT EXISTS orders_panel ON orders(scope, actual, updated DESC)")
+            exec("CREATE TABLE IF NOT EXISTS managers (scope TEXT, id INTEGER, payload TEXT, PRIMARY KEY(scope,id))")
+            exec("CREATE TABLE IF NOT EXISTS archive_revision (id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL)")
+            exec("INSERT OR IGNORE INTO archive_revision VALUES (1,0)")
+            exec("CREATE TABLE IF NOT EXISTS profiles (chat INTEGER PRIMARY KEY, updated INTEGER NOT NULL DEFAULT 0, payload TEXT)")
+            exec("CREATE INDEX IF NOT EXISTS profiles_recent ON profiles(updated DESC)")
+            exec("""CREATE TRIGGER IF NOT EXISTS archive_profile_insert AFTER INSERT ON profiles BEGIN
+                UPDATE archive_revision SET revision=revision+1 WHERE id=1; END""")
+            exec("""CREATE TRIGGER IF NOT EXISTS archive_profile_update AFTER UPDATE ON profiles BEGIN
+                UPDATE archive_revision SET revision=revision+1 WHERE id=1; END""")
+            exec("""CREATE TABLE IF NOT EXISTS history (
+                id INTEGER PRIMARY KEY, chat INTEGER, manager INTEGER, order_number INTEGER, order_scope TEXT, payload TEXT)""")
+            exec("CREATE INDEX IF NOT EXISTS history_chat ON history(chat,id DESC)")
+            exec("CREATE INDEX IF NOT EXISTS history_manager ON history(manager,order_scope,order_number,id DESC)")
+            exec("CREATE TABLE IF NOT EXISTS sessions (scope TEXT, chat INTEGER, payload TEXT, PRIMARY KEY(scope,chat))")
+            exec("""CREATE TABLE IF NOT EXISTS limits (
+                scope TEXT, chat INTEGER, category TEXT, day TEXT, count INTEGER, PRIMARY KEY(scope,chat,category,day))""")
+            exec("CREATE INDEX IF NOT EXISTS limits_day ON limits(day)")
+            exec("CREATE TABLE IF NOT EXISTS dialog_state (scope TEXT, kind TEXT, chat INTEGER, payload TEXT, PRIMARY KEY(scope,kind,chat))")
+            exec("CREATE TABLE IF NOT EXISTS client_notes (chat INTEGER PRIMARY KEY, detail TEXT NOT NULL)")
+            exec("""CREATE TABLE IF NOT EXISTS manager_remarks (
+                id INTEGER PRIMARY KEY, scope TEXT NOT NULL, manager INTEGER NOT NULL, client INTEGER, order_number INTEGER,
+                created INTEGER NOT NULL, origin TEXT NOT NULL, detail TEXT NOT NULL, evidence TEXT, event TEXT,
+                UNIQUE(scope,event))""")
+            exec("CREATE INDEX IF NOT EXISTS manager_remarks_staff ON manager_remarks(scope,manager,created DESC)")
+            exec("""CREATE TABLE IF NOT EXISTS clarification (
+                id TEXT PRIMARY KEY, scope TEXT NOT NULL, client INTEGER NOT NULL, order_number INTEGER,
+                status TEXT NOT NULL, updated INTEGER NOT NULL, source TEXT NOT NULL)""")
+            exec("CREATE UNIQUE INDEX IF NOT EXISTS clarification_open ON clarification(scope,client) WHERE status <> 'CLOSED'")
+            exec("""CREATE TABLE IF NOT EXISTS worker_requests (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, created INTEGER, chat INTEGER, body TEXT, result TEXT)""")
+        }
+    }
+
+    fun <T> read(action: Connection.() -> T): T = DriverManager.getConnection("jdbc:sqlite:$path").use {
+        it.exec("PRAGMA busy_timeout=5000")
+        it.action()
+    }
+
+    fun <T> transaction(action: Connection.() -> T): T = read {
+        exec("BEGIN IMMEDIATE")
+        try {
+            val result = action()
+            exec("COMMIT")
+            result
+        } catch (error: Throwable) {
+            runCatching { exec("ROLLBACK") }
+            throw error
+        }
+    }
+
+    fun migrate(name: String, action: Connection.() -> Unit) = transaction {
+        if (select("SELECT 1 FROM migrations WHERE name=?", name) { getInt(1) }.isEmpty()) {
+            action()
+            exec("INSERT INTO migrations(name) VALUES (?)", name)
+        }
+    }
+}
+
+internal fun Connection.exec(sql: String, vararg args: Any?): Int = prepareStatement(sql).use { stmt ->
+    args.forEachIndexed { index, value -> stmt.setObject(index + 1, value) }
+    if (stmt.execute()) 0 else stmt.updateCount
+}
+
+internal fun <T> Connection.select(sql: String, vararg args: Any?, row: ResultSet.() -> T): List<T> =
+    prepareStatement(sql).use { stmt ->
+        args.forEachIndexed { index, value -> stmt.setObject(index + 1, value) }
+        stmt.executeQuery().use { result -> buildList { while (result.next()) add(result.row()) } }
+    }

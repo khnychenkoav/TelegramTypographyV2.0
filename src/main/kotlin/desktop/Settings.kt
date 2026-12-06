@@ -1,9 +1,14 @@
-package org.example.desktop
+package com.azarin.typography.desktop
 
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
+import com.sun.jna.Platform
+import com.sun.jna.platform.win32.Crypt32Util
+import java.util.Base64
+import java.nio.file.FileSystemException
+import java.nio.file.AtomicMoveNotSupportedException
 import java.net.URI
 import java.nio.file.Files
 import java.nio.file.Path
@@ -123,6 +128,8 @@ fun telegramToken(text: String): String? {
 
 class AppFiles(val directory: Path) {
     private val config = directory.resolve("settings.json")
+    var secretReadIssue: String? = null
+        private set
 
     init {
         if (directory == defaultDirectory()) {
@@ -139,7 +146,16 @@ class AppFiles(val directory: Path) {
     fun readSettings(): AppSettings {
         if (!config.exists()) return AppSettings()
         val document = json.parseToJsonElement(config.readText()).jsonObject
-        val original = json.decodeFromString<AppSettings>(document.toString())
+        val stored = json.decodeFromString<AppSettings>(document.toString())
+        secretReadIssue = null
+        val original = stored.mapSecrets { value ->
+            runCatching { decrypt(value) }.getOrElse {
+                secretReadIssue = "Ключи из другого профиля Windows. Введите заново токен Telegram и ключи моделей."
+                ""
+            }
+        }
+        if (Platform.isWindows() && secretReadIssue == null && listOf(stored.token, stored.fast.key, stored.smart.key, stored.image.key)
+                .any { it.isNotBlank() && !it.startsWith(SECRET_PREFIX) }) writeSettings(original)
         val saved = original.copy(
             greeting = if (original.greeting == OLD_GREETING) FRIENDLY_GREETING else original.greeting,
             faqs = original.faqs.map(AzarinDefaults::refreshFaq)
@@ -171,9 +187,27 @@ class AppFiles(val directory: Path) {
         )
     }
 
-    fun writeSettings(settings: AppSettings) = write(config, json.encodeToString(settings))
+    fun writeSettings(settings: AppSettings) = write(config, json.encodeToString(settings.mapSecrets(::encrypt)))
+
+    private fun AppSettings.mapSecrets(transform: (String) -> String) = copy(
+        token = transform(token), fast = fast.copy(key = transform(fast.key)),
+        smart = smart.copy(key = transform(smart.key)), image = image.copy(key = transform(image.key))
+    )
+
+    private fun encrypt(value: String): String {
+        if (value.isBlank() || value.startsWith(SECRET_PREFIX) || !Platform.isWindows()) return value
+        return SECRET_PREFIX + Base64.getEncoder().encodeToString(Crypt32Util.cryptProtectData(value.toByteArray(), com.sun.jna.platform.win32.WinCrypt.CRYPTPROTECT_UI_FORBIDDEN))
+    }
+
+    private fun decrypt(value: String): String {
+        if (!value.startsWith(SECRET_PREFIX)) return value
+        require(Platform.isWindows()) { "Защищённые ключи можно открыть только в исходном профиле Windows." }
+        return Crypt32Util.cryptUnprotectData(Base64.getDecoder().decode(value.removePrefix(SECRET_PREFIX)),
+            com.sun.jna.platform.win32.WinCrypt.CRYPTPROTECT_UI_FORBIDDEN).decodeToString()
+    }
 
     companion object {
+        private const val SECRET_PREFIX = "dpapi:v1:"
         val json = Json { prettyPrint = true; ignoreUnknownKeys = true; encodeDefaults = true }
 
         fun defaultDirectory(): Path = Path.of(
@@ -185,7 +219,19 @@ class AppFiles(val directory: Path) {
             val temporary = Files.createTempFile(path.parent, "typography-", ".tmp")
             try {
                 temporary.writeText(text)
-                Files.move(temporary, path, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+                repeat(4) { attempt ->
+                    try {
+                        try {
+                            Files.move(temporary, path, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+                        } catch (_: AtomicMoveNotSupportedException) {
+                            Files.move(temporary, path, StandardCopyOption.REPLACE_EXISTING)
+                        }
+                        return
+                    } catch (error: FileSystemException) {
+                        if (attempt == 3) throw error
+                        Thread.sleep(25L + attempt * 10)
+                    }
+                }
             } finally {
                 Files.deleteIfExists(temporary)
             }

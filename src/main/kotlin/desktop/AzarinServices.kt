@@ -1,6 +1,6 @@
-package org.example.desktop
+package com.azarin.typography.desktop
 
-import org.example.desktop.FlowCategory.*
+import com.azarin.typography.desktop.FlowCategory.*
 
 internal object AzarinServices {
     fun flows(): List<OrderFlow> {

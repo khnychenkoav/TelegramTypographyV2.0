@@ -1,4 +1,4 @@
-package org.example.utils
+package com.azarin.typography.utils
 
 import java.util.Properties
 

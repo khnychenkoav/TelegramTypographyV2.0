@@ -1,14 +1,22 @@
-package org.example
+package com.azarin.typography
 
-import org.example.desktop.AppFiles
-import org.example.desktop.DesktopWindow
+import com.azarin.typography.desktop.AppFiles
+import com.azarin.typography.desktop.DesktopWindow
+import com.azarin.typography.desktop.LocalWorker
+import com.azarin.typography.desktop.BotRuntime
 import java.nio.channels.FileChannel
 import java.nio.file.Files
 import java.nio.file.StandardOpenOption
 import javax.swing.JOptionPane
 import javax.swing.SwingUtilities
 
-fun main() {
+fun main(args: Array<String>) {
+    if ("--headless" in args) {
+        val files = AppFiles(AppFiles.defaultDirectory())
+        val runtime = BotRuntime(files.directory, headless = true)
+        LocalWorker(files.directory, runtime.database).serve(files, runtime)
+        return
+    }
     SwingUtilities.invokeLater {
         try {
             val files = AppFiles(AppFiles.defaultDirectory())

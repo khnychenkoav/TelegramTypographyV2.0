@@ -1,5 +1,8 @@
-package org.example.bot
+package com.azarin.typography.bot
 
+import kotlinx.serialization.Serializable
+
+@Serializable
 internal data class PendingOrder(
     val text: String,
     val imageId: String? = null,

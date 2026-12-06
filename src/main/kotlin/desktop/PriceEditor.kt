@@ -1,4 +1,4 @@
-package org.example.desktop
+package com.azarin.typography.desktop
 
 import java.awt.BorderLayout
 import java.awt.event.MouseAdapter
@@ -84,14 +84,15 @@ internal class PriceEditor(initial: PriceCatalog) : JPanel(BorderLayout(0, 12)) 
         val label = listOf(rate.name, rate.range).filter(String::isNotBlank).joinToString(" · ")
         val form = column().apply {
             add(note(label))
+            if (rate.provisional) add(note("Комплектный ориентир. Укажите рабочую ставку типографии."))
+            if ("prices_by_material" in rate.path) add(note("0 означает, что тариф резки недоступен."))
             space(9)
             add(fields("Значение (${rate.unit})" to price))
         }
         while (confirm(this, form, "Изменить встроенную ставку")) {
             val changed = rate.copy(value = price.text.trim())
             try {
-                source.edit(listOf(changed))
-                built[index] = changed
+                built[index] = source.edit(listOf(changed)).rows().first { it.document == changed.document && it.path == changed.path }
                 model.fireTableRowsUpdated(index, index)
                 return
             } catch (error: IllegalArgumentException) {
@@ -215,9 +216,9 @@ internal class PriceEditor(initial: PriceCatalog) : JPanel(BorderLayout(0, 12)) 
             if (rate != null) return when (column) {
                 0 -> rate.group
                 1 -> rate.name
-                2 -> rate.range
+                2 -> listOf(rate.range, "Ориентир".takeIf { rate.provisional }.orEmpty()).filter(String::isNotBlank).joinToString(" · ")
                 3 -> rate.unit
-                else -> rate.value.replace('.', ',')
+                else -> if ("prices_by_material" in rate.path && rate.value.toDoubleOrNull() == 0.0) "Не задана" else rate.value.replace('.', ',')
             }
             val item = own[row - built.size]
             return when (column) {

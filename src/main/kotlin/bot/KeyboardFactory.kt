@@ -1,10 +1,10 @@
-package org.example.bot
+package com.azarin.typography.bot
 
 import com.github.kotlintelegrambot.entities.InlineKeyboardMarkup
 import com.github.kotlintelegrambot.entities.keyboard.InlineKeyboardButton
-import org.example.calculation.PriceListProvider
-import org.example.desktop.OrderFlow
-import org.example.utils.TextProvider
+import com.azarin.typography.calculation.PriceListProvider
+import com.azarin.typography.desktop.OrderFlow
+import com.azarin.typography.utils.TextProvider
 
 class KeyboardFactory(
     private val textProvider: TextProvider,

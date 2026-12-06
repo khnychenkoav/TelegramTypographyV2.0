@@ -1,6 +1,6 @@
-package org.example.desktop
+package com.azarin.typography.desktop
 
-import org.example.bot.*
+import com.azarin.typography.bot.*
 import java.nio.file.Files
 import kotlin.test.*
 

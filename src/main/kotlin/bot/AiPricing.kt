@@ -1,12 +1,12 @@
-package org.example.bot
+package com.azarin.typography.bot
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.*
-import org.example.calculation.CalculatorService
-import org.example.calculation.PriceListProvider
-import org.example.calculation.models.OrderParameters
-import org.example.desktop.OrderFlow
-import org.example.desktop.PriceCatalog
+import com.azarin.typography.calculation.CalculatorService
+import com.azarin.typography.calculation.PriceListProvider
+import com.azarin.typography.calculation.models.OrderParameters
+import com.azarin.typography.desktop.OrderFlow
+import com.azarin.typography.desktop.PriceCatalog
 import java.math.BigDecimal
 import java.math.RoundingMode
 import kotlin.math.ceil
@@ -49,12 +49,15 @@ internal class AiPricing(
                     "${i + 1} стор. ${rows.joinToString { "${it.from}–${it.to} → ${it.pricePerItem}" }}"
                 }.joinToString(" / "))
         }
-        val fields = org.example.utils.TextProvider("messages_ru.properties")
+        val fields = com.azarin.typography.utils.TextProvider("messages_ru.properties")
         lists.allMaterials.forEach { (key, value) ->
             val title = fields.get("material.$key").takeUnless { it.startsWith("[") } ?: key
-            appendLine("cutting/cutting_and_printing | $key | $title | $value ₽/м² материала")
+            appendLine("cutting/cutting_and_printing | $key | $title | $value ₽/м² материала${if (PriceCatalog.estimatedMaterialRates[key] == value) " (ориентир)" else ""}")
         }
-        catalog.rows().filter { it.document == "operations" }.forEach { appendLine("${it.name} ${it.range}: ${it.value} ${it.unit}") }
+        catalog.rows().filter { it.document == "operations" }.forEach {
+            val rate = if ("prices_by_material" in it.path && it.value.toDoubleOrNull() == 0.0) "тариф не задан" else "${it.value} ${it.unit}"
+            appendLine("${it.name} ${it.range}: $rate${if (it.provisional) " (ориентир)" else ""}")
+        }
         custom.values.forEach { appendLine("custom | ${it.id} | ${it.name} | ${it.price} ₽/${it.unitLabel} | ${it.description.take(160)}") }
         pricedFlows.values.forEach {
             val price = requireNotNull(it.price)
@@ -65,7 +68,7 @@ internal class AiPricing(
     private data class Line(val description: String, val amount: BigDecimal? = null, val estimated: Boolean = false)
 
     fun quote(lines: List<PricingLine>): PricingResult {
-        if (lines.isEmpty()) return PricingResult("Уточните изделие и тираж — помогу посчитать по прайсу.", false)
+        if (lines.isEmpty()) return PricingResult("", false)
         val results = lines.take(8).map(::calculate)
         val subtotal = results.mapNotNull { it.amount }.reduceOrNull(BigDecimal::add)
         val incomplete = results.any { it.amount == null }
@@ -105,7 +108,7 @@ internal class AiPricing(
                 reference(line, Line("${flow.name}: ${money(amount)} ₽ по настроенному сценарию.", amount))
             }
             "badge", "digital_printing", "cutting", "cutting_and_printing" -> standard(line)
-            else -> Line("Уточните вид продукции. По нему нужно подобрать позицию из прайса.")
+            else -> Line("Для этой услуги нужна подходящая позиция из прайса.")
         }
     }
 
@@ -119,7 +122,7 @@ internal class AiPricing(
         }
         val code = if (line.code in knownCodes) line.code
             else knownCodes.singleOrNull { keyForm(it) == keyForm(line.code) }
-                ?: return returnMissing("Уточните вариант изделия или материала из прайса.")
+                ?: return returnMissing("Для выбранного варианта нет точного совпадения в прайсе.")
         val width = dimension(line.width_mm)
         val height = dimension(line.height_mm)
         val diameter = dimension(line.diameter_mm)
@@ -144,7 +147,7 @@ internal class AiPricing(
             else -> {
                 if (code !in lists.allMaterials) return returnMissing("Уточните материал и толщину из действующего прайса.")
                 if ((width == null || height == null) && diameter == null) {
-                    returnMissing("Уточните размеры детали или диаметр в миллиметрах.")
+                    return returnMissing("Уточните размеры детали или диаметр в миллиметрах.")
                 }
                 OrderParameters(productType = line.type, material = code, originalMaterialKey = code, quantity = units,
                     thicknessMm = thickness, widthCm = width?.div(10), heightCm = height?.div(10), diameterCm = diameter?.div(10),
@@ -170,9 +173,9 @@ internal class AiPricing(
             val amount = BigDecimal.valueOf(item.workPrice + item.materialPrice)
             "• ${item.description.replace('_', ' ')}: ${money(amount)} ₽"
         }
-        val notices = result.comments.filter { it.contains("миним", ignoreCase = true) }.joinToString(" ")
+        val notices = result.comments.filter { it.contains("миним", ignoreCase = true) || it.contains("ориентировочной ставке") }.joinToString(" ")
         return reference(line, Line(listOf(items, note, notices).filter(String::isNotBlank).joinToString("\n"),
-            BigDecimal.valueOf(result.finalTotalPrice), needsLayout))
+            BigDecimal.valueOf(result.finalTotalPrice), needsLayout || notices.contains("ориентировочной ставке")))
     }
 
     private fun reference(request: PricingLine, line: Line): Line {

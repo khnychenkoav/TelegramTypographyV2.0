@@ -1,8 +1,12 @@
-package org.example.bot
+package com.azarin.typography.bot
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
-import org.example.desktop.AppFiles
+import com.azarin.typography.desktop.AppFiles
+import com.azarin.typography.desktop.LocalDatabase
+import com.azarin.typography.desktop.exec
+import com.azarin.typography.desktop.select
+import java.sql.Connection
 import java.nio.file.Files
 import java.nio.file.Path
 import java.time.Instant
@@ -13,6 +17,7 @@ internal enum class OrderStatus(val label: String) {
     CONFIRMED("Согласован"), PRODUCTION("В производстве"), READY("Готов к выдаче"),
     COMPLETED("Завершён"), CANCELLED("Отменён");
 
+    val clientVisible get() = this in setOf(CONFIRMED, PRODUCTION, READY, COMPLETED, CANCELLED)
     val closed get() = this == COMPLETED || this == CANCELLED
 }
 
@@ -38,7 +43,8 @@ internal data class WorkOrder(
     val confirmedDetails: String? = null,
     val pickupAddress: String? = null,
     val pickupTime: String? = null,
-    val updatedAt: Long = Instant.now().toEpochMilli()
+    val updatedAt: Long = Instant.now().toEpochMilli(),
+    val closedBy: OrderOwner? = null
 ) {
     val code get() = "AZ-" + number.toString().padStart(6, '0')
     fun clientSummary(): String = "$code · $title\nСтатус: ${status.label}" +
@@ -60,17 +66,26 @@ internal data class WorkOrder(
 @Serializable
 private data class OrderBookData(val orders: List<WorkOrder> = emptyList(), val managers: List<OrderOwner> = emptyList())
 
-internal class OrderBook(private val file: Path) {
-    private val initial = if (Files.exists(file)) AppFiles.json.decodeFromString<OrderBookData>(Files.readString(file)) else OrderBookData()
-    private val entries = initial.orders.associateBy(WorkOrder::number).toMutableMap()
-    private val knownManagers = initial.managers.associateBy(OrderOwner::id).toMutableMap()
+internal class OrderBook(file: Path, private val db: LocalDatabase = LocalDatabase(file.toAbsolutePath().parent)) {
+    val scope = file.fileName.toString().removeSuffix(".json").removePrefix("orders-")
 
-    @Synchronized
+    init {
+        db.migrate("orders:$scope") {
+            if (Files.exists(file)) {
+                val legacy = AppFiles.json.decodeFromString<OrderBookData>(Files.readString(file))
+                legacy.orders.forEach { write(it) }
+                legacy.managers.forEach { writeManager(it) }
+            }
+        }
+    }
+
     fun reserve(client: Long, dialog: String, key: String, actual: Boolean, title: String, brief: String,
                 contact: String? = null, imageId: String? = null): WorkOrder {
-        entries.values.firstOrNull { it.client == client && it.submission == key }?.let { return it }
-        val number = (entries.keys.maxOrNull() ?: 0L) + 1
-        return save(WorkOrder(number, client, dialog, key, actual, title.take(100), brief.take(3200), contact, imageId))
+        return db.transaction {
+            findOrders("client=? AND submission=?", client, key).firstOrNull()?.let { return@transaction it }
+            val number = select("SELECT COALESCE(MAX(number),0)+1 FROM orders WHERE scope=?", scope) { getLong(1) }.single()
+            write(WorkOrder(number, client, dialog, key, actual, title.take(100), brief.take(3200), contact, imageId))
+        }
     }
 
     @Synchronized
@@ -79,11 +94,11 @@ internal class OrderBook(private val file: Path) {
     }
 
     @Synchronized
-    fun get(number: Long): WorkOrder? = entries[number]?.takeUnless { it.status == OrderStatus.PENDING }
+    fun get(number: Long): WorkOrder? = db.read { findOrders("number=? AND status <> 'PENDING'", number).singleOrNull() }
 
     @Synchronized
     fun attached(client: Long, token: String): WorkOrder? =
-        entries.values.lastOrNull { it.client == client && it.dialog == token && it.status != OrderStatus.PENDING }
+        db.read { findOrders("client=? AND dialog=? AND status <> 'PENDING' ORDER BY number DESC LIMIT 1", client, token).firstOrNull() }
 
     @Synchronized
     fun claim(number: Long, manager: OrderOwner): WorkOrder? = change(number) {
@@ -95,19 +110,26 @@ internal class OrderBook(private val file: Path) {
     fun transfer(number: Long, manager: Long, replacement: Long?): WorkOrder? = change(number) {
         if (it.status.closed || it.owner?.id != manager) return@change null
         val owner = replacement?.let { id ->
-            knownManagers[id] ?: return@change null
+            roster().firstOrNull { it.id == id } ?: return@change null
         }
         it.copy(owner = owner)
     }
 
     @Synchronized
     fun managers(except: Long): List<OrderOwner> =
-        knownManagers.values.filter { it.id != except }.sortedBy(OrderOwner::name).take(8)
+        roster().filter { it.id != except }.take(8)
+
+    fun rememberManager(owner: OrderOwner) = db.read { writeManager(owner) }
+
+    fun roster(): List<OrderOwner> = db.read {
+        select("SELECT payload FROM managers WHERE scope=?", scope) { AppFiles.json.decodeFromString<OrderOwner>(getString(1)) }
+            .sortedBy(OrderOwner::name)
+    }
 
     @Synchronized
     fun setStatus(number: Long, manager: Long, status: OrderStatus): WorkOrder? = change(number) {
         if (it.owner?.id != manager || it.status.closed || status !in nextStatuses(it)) return@change null
-        it.copy(status = status)
+        it.copy(status = status, closedBy = it.owner.takeIf { status.closed })
     }
 
     @Synchronized
@@ -128,34 +150,40 @@ internal class OrderBook(private val file: Path) {
     @Synchronized
     fun closeInquiry(client: Long, token: String) {
         val record = attached(client, token) ?: return
-        if (!record.isOrder && !record.status.closed) save(record.copy(status = OrderStatus.COMPLETED))
+        if (!record.isOrder && !record.status.closed) change(record.number) {
+            it.takeUnless { it.status.closed }?.copy(status = OrderStatus.COMPLETED)
+        }
     }
 
     @Synchronized
-    fun allOrders(): List<WorkOrder> = entries.values.filter { it.isOrder && it.status != OrderStatus.PENDING }
-        .sortedByDescending(WorkOrder::updatedAt)
+    fun allOrders(): List<WorkOrder> = db.read { findOrders("actual=1 AND status <> 'PENDING' ORDER BY updated DESC") }
 
-    @Synchronized
-    fun queue(): List<WorkOrder> = entries.values.filter { !it.status.closed && it.status != OrderStatus.PENDING }
+    fun queue(): List<WorkOrder> = db.read { findOrders("status NOT IN ('PENDING','COMPLETED','CANCELLED')") }
         .sortedWith(compareBy<WorkOrder> { it.owner != null }.thenByDescending { it.updatedAt })
 
-    @Synchronized
-    fun clientOrders(client: Long): List<WorkOrder> = entries.values.filter {
-        it.client == client && it.isOrder && it.status != OrderStatus.PENDING
-    }.sortedByDescending(WorkOrder::updatedAt)
-
-    private fun change(number: Long, transform: (WorkOrder) -> WorkOrder?): WorkOrder? {
-        val existing = entries[number] ?: return null
-        val changed = transform(existing) ?: return null
-        return if (changed == existing) existing else save(changed.copy(updatedAt = Instant.now().toEpochMilli()))
+    fun clientOrders(client: Long): List<WorkOrder> = db.read {
+        findOrders("client=? AND actual=1 AND status <> 'PENDING' ORDER BY updated DESC", client)
     }
 
-    private fun save(order: WorkOrder): WorkOrder {
-        val snapshot = entries + (order.number to order)
-        val managers = order.owner?.let { knownManagers + (it.id to it) } ?: knownManagers
-        AppFiles.write(file, AppFiles.json.encodeToString(OrderBookData(snapshot.values.toList(), managers.values.toList())))
-        entries[order.number] = order
-        order.owner?.let { knownManagers[it.id] = it }
+    private fun change(number: Long, transform: (WorkOrder) -> WorkOrder?): WorkOrder? = db.transaction {
+        val existing = findOrders("number=?", number).singleOrNull() ?: return@transaction null
+        val changed = transform(existing) ?: return@transaction null
+        if (changed == existing) existing else write(changed.copy(updatedAt = Instant.now().toEpochMilli()))
+    }
+
+    private fun Connection.findOrders(filter: String, vararg args: Any?) =
+        select("SELECT payload FROM orders WHERE scope=? AND $filter", scope, *args) {
+            AppFiles.json.decodeFromString<WorkOrder>(getString(1))
+        }
+
+    private fun Connection.writeManager(owner: OrderOwner) {
+        exec("INSERT OR REPLACE INTO managers VALUES (?,?,?)", scope, owner.id, AppFiles.json.encodeToString(owner))
+    }
+
+    private fun Connection.write(order: WorkOrder): WorkOrder {
+        exec("INSERT OR REPLACE INTO orders VALUES (?,?,?,?,?,?,?,?,?)", scope, order.number, order.client,
+            order.status.name, if (order.isOrder) 1 else 0, order.updatedAt, AppFiles.json.encodeToString(order), order.submission, order.dialog)
+        order.owner?.let { writeManager(it) }
         return order
     }
 }

@@ -1,61 +1,29 @@
-package org.example.state
+package com.azarin.typography.state
 
-import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.AtomicInteger
+import com.azarin.typography.desktop.LocalDatabase
+import com.azarin.typography.desktop.exec
+import com.azarin.typography.desktop.select
+import java.time.Clock
 import java.time.LocalDate
 
-enum class LimitType {
-    COMPLEX_LLM_REQUEST,
-    IMAGE_GENERATION
+internal enum class LimitType(val maximum: Int) {
+    COMPLEX_LLM_REQUEST(10), IMAGE_GENERATION(2)
 }
 
-object RequestLimiter {
-    private val limits = mapOf(
-        LimitType.COMPLEX_LLM_REQUEST to 10,
-        LimitType.IMAGE_GENERATION to 2
-    )
+internal class RequestLimiter(private val db: LocalDatabase, private val scope: String,
+                              private val clock: Clock = Clock.systemDefaultZone()) {
+    private var lastCleanup: LocalDate? = null
 
-    private val userRequestCounts = ConcurrentHashMap<Long, ConcurrentHashMap<LocalDate, ConcurrentHashMap<LimitType, AtomicInteger>>>()
-
-    /**
-     * Проверяет, может ли пользователь выполнить действие определенного типа.
-     * Если может, увеличивает счетчик и возвращает true.
-     * @param userId ID пользователя.
-     * @param type Тип действия из enum LimitType.
-     * @return true, если действие разрешено, иначе false.
-     */
+    @Synchronized
     fun isAllowed(userId: Long, type: LimitType): Boolean {
-        val maxRequests = limits[type] ?: return true
-
-        val today = LocalDate.now()
-        val userDailyMaps = userRequestCounts.computeIfAbsent(userId) { ConcurrentHashMap() }
-
-        userDailyMaps.keys.retainAll { it == today }
-
-        val todayCounts = userDailyMaps.computeIfAbsent(today) { ConcurrentHashMap() }
-        val counter = todayCounts.computeIfAbsent(type) { AtomicInteger(0) }
-
-        if (counter.get() <= maxRequests) {
-            counter.incrementAndGet()
-            return true
+        val today = LocalDate.now(clock)
+        val changed = db.transaction {
+            if (lastCleanup != today) exec("DELETE FROM limits WHERE day < ?", today.toString())
+            exec("""INSERT INTO limits VALUES (?,?,?,?,1)
+                ON CONFLICT(scope,chat,category,day) DO UPDATE SET count=count+1 WHERE count < ?""",
+                scope, userId, type.name, today.toString(), type.maximum)
         }
-        return false
-    }
-
-    /**
-     * Возвращает максимальное количество разрешенных запросов для данного типа.
-     */
-    fun getLimitFor(type: LimitType): Int {
-        return limits[type] ?: Int.MAX_VALUE
-    }
-
-    /**
-     * Возвращает количество оставшихся попыток для пользователя на сегодня.
-     */
-    fun getRemainingAttempts(userId: Long, type: LimitType): Int {
-        val maxRequests = limits[type] ?: return Int.MAX_VALUE
-        val today = LocalDate.now()
-        val currentCount = userRequestCounts[userId]?.get(today)?.get(type)?.get() ?: 0
-        return (maxRequests - currentCount).coerceAtLeast(0)
+        lastCleanup = today
+        return changed == 1
     }
 }

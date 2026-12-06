@@ -1,4 +1,4 @@
-package org.example.desktop
+package com.azarin.typography.desktop
 
 import java.awt.BorderLayout
 import java.awt.Dimension
@@ -98,14 +98,17 @@ internal class ChatsPanel(
 
     fun refresh() {
         refreshComposer()
-        val latest = archive.revision.get()
-        if (loadingList || revision == latest) return
+        if (loadingList) return
         loadingList = true
-        object : SwingWorker<List<ChatClient>, Unit>() {
-            override fun doInBackground() = archive.clients()
+        object : SwingWorker<Pair<Long, List<ChatClient>>?, Unit>() {
+            private val seen = revision
+            override fun doInBackground(): Pair<Long, List<ChatClient>>? {
+                val latest = archive.dataVersion()
+                return if (latest == seen) null else latest to archive.clients()
+            }
             override fun done() {
                 loadingList = false
-                val result = runCatching { get() }.getOrElse { return }
+                val (latest, result) = runCatching { get() }.getOrNull() ?: return
                 revision = latest
                 loaded = result
                 val selected = list.selectedValue?.chatId
@@ -209,7 +212,7 @@ internal class ChatsPanel(
                         StyleConstants.setBold(this, true)
                         StyleConstants.setForeground(this, if (message.author == ChatAuthor.OPERATOR) accent else muted)
                     }
-                    val meta = "${time.format(Instant.ofEpochMilli(message.utc))} · ${message.author.label}\n"
+                    val meta = "${time.format(Instant.ofEpochMilli(message.utc))} · ${(message.managerName ?: message.author.label)}\n"
                     document.insertString(document.length, meta, header)
                     document.insertString(document.length, "${message.text}\n\n", null)
                 }

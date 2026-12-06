@@ -1,16 +1,30 @@
-package org.example.bot
+package com.azarin.typography.bot
 
 import com.github.kotlintelegrambot.entities.InlineKeyboardMarkup
 import com.github.kotlintelegrambot.entities.keyboard.InlineKeyboardButton
-import org.example.desktop.CustomPriceItem
+import kotlinx.serialization.Serializable
+import com.azarin.typography.desktop.CustomPriceItem
+import com.azarin.typography.desktop.DialogState
+import com.azarin.typography.desktop.LocalDatabase
 import java.math.BigDecimal
 
-class CustomPriceHandler(private val items: List<CustomPriceItem>) {
+internal class CustomPriceHandler(private val items: List<CustomPriceItem>, db: LocalDatabase? = null, scope: String = "") {
     private data class Selection(val item: CustomPriceItem, val page: Int, val quantity: BigDecimal? = null)
-    private val picks = java.util.concurrent.ConcurrentHashMap<Long, Selection>()
+    @Serializable private data class Snapshot(val item: String, val page: Int, val quantity: String?)
+    private val picks = DialogState(db, scope, "custom-price", Snapshot.serializer())
+
+    private fun load(chat: Long): Selection? {
+        val saved = picks[chat] ?: return null
+        val item = items.firstOrNull { it.id == saved.item } ?: return null
+        return Selection(item, saved.page, saved.quantity?.toBigDecimalOrNull())
+    }
+
+    private fun save(chat: Long, selected: Selection) {
+        picks[chat] = Snapshot(selected.item.id, selected.page, selected.quantity?.toPlainString())
+    }
 
     fun clear(chat: Long) {
-        picks.remove(chat)
+        picks.forget(chat)
     }
 
     fun callback(chat: Long, data: String, show: (String, InlineKeyboardMarkup) -> Unit, beginOrder: (String) -> Unit): Boolean {
@@ -25,11 +39,11 @@ class CustomPriceHandler(private val items: List<CustomPriceItem>) {
                 val item = items.firstOrNull { it.id == args.getOrNull(2) } ?: return true
                 val page = args.getOrNull(3)?.toIntOrNull() ?: 0
                 val selection = Selection(item, page, BigDecimal.ONE.takeIf { item.isFixed })
-                picks[chat] = selection
+                save(chat, selection)
                 render(selection, show)
             }
             "order" -> {
-                val selected = picks[chat]?.takeIf { it.item.id == args.getOrNull(2) } ?: return true
+                val selected = load(chat)?.takeIf { it.item.id == args.getOrNull(2) } ?: return true
                 val quantity = selected.quantity ?: return true
                 beginOrder("Новая заявка по прайсу\n\n${selected.item.quote(quantity)}")
             }
@@ -38,7 +52,7 @@ class CustomPriceHandler(private val items: List<CustomPriceItem>) {
     }
 
     fun text(chat: Long, body: String, show: (String, InlineKeyboardMarkup) -> Unit, onQuote: () -> Unit): Boolean {
-        val selected = picks[chat] ?: return false
+        val selected = load(chat) ?: return false
         if (selected.item.isFixed) return false
         val quantity = selected.item.quantity(body)
         if (quantity == null) {
@@ -46,7 +60,7 @@ class CustomPriceHandler(private val items: List<CustomPriceItem>) {
                 else "Введите положительное число с точностью до трёх знаков после запятой.")
         } else {
             val updated = selected.copy(quantity = quantity)
-            picks[chat] = updated
+            save(chat, updated)
             onQuote()
             render(updated, show)
         }

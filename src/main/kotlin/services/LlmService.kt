@@ -1,4 +1,4 @@
-package org.example.services
+package com.azarin.typography.services
 
 
 interface LlmService {

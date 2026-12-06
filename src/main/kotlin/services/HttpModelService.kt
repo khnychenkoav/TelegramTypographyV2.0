@@ -1,12 +1,12 @@
-package org.example.services
+package com.azarin.typography.services
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runInterruptible
 import kotlinx.serialization.json.*
-import org.example.desktop.ModelSettings
-import org.example.desktop.Provider
+import com.azarin.typography.desktop.ModelSettings
+import com.azarin.typography.desktop.Provider
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
@@ -29,6 +29,7 @@ data class ModelAttempt(val operation: String, val provider: Provider, val id: S
 
 class HttpModelService(
     private val settings: ModelSettings,
+    private val oauthUrl: String = "https://ngw.devices.sberbank.ru:9443/api/v2/oauth",
     private val onAttempt: (ModelAttempt) -> Unit = {}
 ) : LlmService {
     private val giga = settings.provider == Provider.GIGA
@@ -67,10 +68,12 @@ class HttpModelService(
             val content = complete(listOf("user" to "Нарисуй: $prompt"), image = true)
             val id = Regex("<img[^>]+src=\"([A-Za-z0-9_-]+)\"").find(content)?.groupValues?.get(1)
                 ?: return@retryModel null
-            val request = request("$base/files/$id/content", bearer(), 60).GET().build()
-            val response = client.send(request, HttpResponse.BodyHandlers.ofByteArray())
-            checkStatus(response.statusCode())
-            response.body()
+            withBearer { token ->
+                val request = request("$base/files/$id/content", token, 60).GET().build()
+                val response = client.send(request, HttpResponse.BodyHandlers.ofByteArray())
+                checkStatus(response.statusCode())
+                response.body()
+            }
         }
     }
 
@@ -124,19 +127,35 @@ class HttpModelService(
                 }
             }
         }
-        val request = request("$base/chat/completions", bearer(), if (image) 150 else 60)
-            .header("Content-Type", "application/json")
-            .POST(HttpRequest.BodyPublishers.ofString(payload.toString())).build()
-        val content = sendJson(request)["choices"]?.jsonArray?.firstOrNull()
+        val response = withBearer { token ->
+            val request = request("$base/chat/completions", token, if (image) 150 else 60)
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(payload.toString())).build()
+            sendJson(request)
+        }
+        val content = response["choices"]?.jsonArray?.firstOrNull()
             ?.jsonObject?.get("message")?.jsonObject?.get("content")?.jsonPrimitive?.contentOrNull
         return content?.trim()?.takeIf(String::isNotEmpty) ?: error("Модель вернула пустой ответ.")
+    }
+
+    private fun <T> withBearer(send: (String) -> T): T {
+        val token = bearer()
+        return try {
+            send(token)
+        } catch (error: ModelHttpException) {
+            if (!giga || error.status != 401) throw error
+            synchronized(this) {
+                if (accessToken == token) expiresAt = 0
+            }
+            send(bearer())
+        }
     }
 
     @Synchronized
     private fun bearer(): String {
         if (!giga) return settings.key
         if (System.currentTimeMillis() + 30_000 >= expiresAt) {
-            val auth = HttpRequest.newBuilder(URI.create("https://ngw.devices.sberbank.ru:9443/api/v2/oauth"))
+            val auth = HttpRequest.newBuilder(URI.create(oauthUrl))
                 .timeout(Duration.ofSeconds(20))
                 .header("Authorization", "Basic ${settings.key}")
                 .header("RqUID", UUID.randomUUID().toString())
