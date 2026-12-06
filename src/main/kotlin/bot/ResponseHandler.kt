@@ -346,23 +346,46 @@ internal class ResponseHandler(
             env.bot.copyMessage(ChatId.fromId(client), ChatId.fromId(message.chat.id), message.messageId,
                 replyMarkup = keyboardFactory.customerSupport()).fold({ deliveredId = it?.result?.messageId }, {})
         }
-        if (deliveredId == null) {
+        val sent = deliveredId
+        if (sent == null) {
             metrics.add(Metric.DELIVERY_ERRORS)
             env.bot.sendMessage(ChatId.fromId(operatorChat), "Сообщение пока не доставлено. Его можно отправить ещё раз.",
                 replyToMessageId = message.messageId)
             return
         }
+        recordManagerReply(client, sent, text ?: message.caption ?: "Вложение от менеджера", text == null)
+    }
+
+    internal fun replyFromPanel(bot: Bot, client: Long, text: String): Boolean {
+        var delivered: Long? = null
+        bot.sendMessage(ChatId.fromId(client), "Менеджер:\n\n$text", replyMarkup = keyboardFactory.customerSupport())
+            .fold({ delivered = it.messageId }, {})
+        val messageId = delivered
+        if (messageId == null) {
+            metrics.add(Metric.DELIVERY_ERRORS)
+            return false
+        }
+        recordManagerReply(client, messageId, text, false)
+        journal.info("Переписка", "Сообщение менеджера отправлено из панели.")
+        return true
+    }
+
+    private fun recordManagerReply(client: Long, delivered: Long, body: String, attachment: Boolean) {
         val current = sessionManager.getSession(client)
+        aiChoices.remove(client)
         aiDrafts.remove(client)
+        pendingOrders.remove(client)
+        repeatPreviews.remove(client)
         flows.clear(client)
         customPrices.clear(client)
         sessionManager.updateSession(client, current.copy(mode = UserMode.AWAITING_OPERATOR_QUERY,
-            conversationHistory = mutableListOf(), lastBotMessageId = deliveredId, lastBotMessageWasPhoto = text == null))
+            conversationHistory = mutableListOf(), lastBotMessageId = delivered, lastBotMessageWasPhoto = attachment))
         support.open(client)
-        archiveMessage(client, ChatAuthor.OPERATOR, text ?: message.caption ?: "Вложение от менеджера")
+        archiveMessage(client, ChatAuthor.OPERATOR, body)
     }
 
     private fun handleSupportMessage(env: MessageHandlerEnvironment) {
+        if (operatorChat == 0L) return
         val message = env.message
         val chatId = message.chat.id
         val name = displayName(chatId)

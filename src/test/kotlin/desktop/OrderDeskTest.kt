@@ -35,6 +35,10 @@ class OrderDeskTest {
         assertEquals(listOf(draft.number), restored.clientOrders(100).map(WorkOrder::number))
         assertTrue(restored.clientOrders(200).isEmpty())
         assertNull(restored.claim(draft.number, owner))
+        val stages = listOf(OrderStatus.CONFIRMED, OrderStatus.PRODUCTION, OrderStatus.READY, OrderStatus.COMPLETED)
+        stages.forEach { assertEquals(it, restored.setStatus(card.number, colleague.id, it)?.status) }
+        assertEquals(OrderStatus.COMPLETED, restored.allOrders().single().status)
+        assertFalse(restored.queue().any { it.number == card.number })
     }
 
     @Test

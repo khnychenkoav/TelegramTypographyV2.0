@@ -49,6 +49,8 @@ class UserRepository(private val storagePath: String = "data/users.txt") {
     /**
      * Возвращает список всех ID пользователей.
      */
+    operator fun contains(chatId: Long) = chatId in userIds
+
     fun count() = userIds.size
 
     fun getAllUserIds(): Set<Long> {

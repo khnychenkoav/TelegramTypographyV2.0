@@ -9,12 +9,16 @@ internal class ModelEditor(
     private val provider = JComboBox(providers).apply { selectedItem = initial.provider }
     private val url = field(initial.url)
     private val model = field(initial.model)
+    private val timeout = field(initial.timeoutSeconds.takeIf { it > 0 }?.toString().orEmpty()).apply {
+        putClientProperty("JTextField.placeholderText", "По умолчанию")
+    }
     private val key = JPasswordField(initial.key, 24)
     private val scope = JComboBox(arrayOf("GIGACHAT_API_PERS", "GIGACHAT_API_B2B", "GIGACHAT_API_CORP")).apply {
         selectedItem = initial.scope
     }
     private val certificate = field(initial.certificate)
-    private val details = fields("Адрес API" to url, "Имя модели" to model, "Ключ API" to key)
+    private val details = fields("Адрес API" to url, "Имя модели" to model, "Ключ API" to key,
+        "Тайм-аут одной попытки, секунд" to timeout)
     private val giga = fields("Тип доступа GigaChat" to scope, "Файл сертификата (при необходимости)" to certificate)
     val panel = card(label(title, 19f, true), Box.createVerticalStrut(12), fields("Провайдер" to provider), details,
         giga, row(action("Выбрать сертификат") {
@@ -48,5 +52,6 @@ internal class ModelEditor(
     }
 
     fun value() = ModelSettings(provider.selectedItem as Provider, url.text.trim().trimEnd('/'), model.text.trim(),
-        String(key.password).trim(), scope.selectedItem.toString(), certificate.text.trim())
+        String(key.password).trim(), scope.selectedItem.toString(), certificate.text.trim(),
+        timeout.text.trim().let { if (it.isEmpty()) 0 else it.toIntOrNull() ?: -1 })
 }

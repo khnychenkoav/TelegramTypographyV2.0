@@ -5,6 +5,9 @@ import kotlinx.coroutines.runBlocking
 import org.example.processing.JobQueue
 import org.example.processing.LlmJob
 import org.example.services.ModelRole
+import org.example.services.HttpModelService
+import org.example.services.ModelAttempt
+import org.example.services.ModelHttpException
 import org.example.services.ModelRouter
 import java.net.InetSocketAddress
 import java.nio.file.Files
@@ -33,6 +36,40 @@ class ModelRoutingTest {
             assertContentEquals("image".toByteArray(), data)
             assertContains(assertNotNull(payload.poll()), "\"model\":\"image-test\"")
             assertNull(router.select(ModelRole.SMART))
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun aTimedOutRequestGetsThreeRetriesAndAuthorizationFailureDoesNotRetry() {
+        val attempts = java.util.concurrent.atomic.AtomicInteger()
+        val events = mutableListOf<ModelAttempt>()
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/v1/chat/completions") { exchange ->
+            val raw = exchange.requestBody.bufferedReader().use { it.readText() }
+            val status = when {
+                "auth failure" in raw -> 401
+                attempts.incrementAndGet() <= 3 -> 408
+                else -> 200
+            }
+            val body = if (status == 200) """{"choices":[{"message":{"content":"готово"}}]}""" else "{}"
+            val bytes = body.toByteArray()
+            exchange.sendResponseHeaders(status, bytes.size.toLong())
+            exchange.responseBody.use { it.write(bytes) }
+        }
+        server.start()
+        try {
+            val model = ModelSettings(Provider.COMPATIBLE, "http://127.0.0.1:${server.address.port}/v1", "fixture", timeoutSeconds = 3)
+            val client = HttpModelService(model, events::add)
+            assertEquals("готово", runBlocking { client.generateWithHistory("system", emptyList(), "retry") })
+            assertEquals(listOf(1, 2, 3, 4), events.map(ModelAttempt::attempt))
+            assertTrue(events.take(3).all(ModelAttempt::retry))
+            assertNull(events.last().failure)
+            events.clear()
+            assertFailsWith<ModelHttpException> { runBlocking { client.generateWithHistory("system", emptyList(), "auth failure") } }
+            assertEquals(1, events.size)
+            assertFalse(events.single().retry)
         } finally {
             server.stop(0)
         }

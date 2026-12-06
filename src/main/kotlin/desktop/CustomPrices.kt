@@ -16,14 +16,31 @@ enum class PriceUnit(val label: String, val quantityHint: String) {
 }
 
 @Serializable
+data class CustomPriceUnit(val name: String, val whole: Boolean = false) {
+    fun validate() {
+        require(name.trim() == name && name.isNotBlank() && name.length <= 24 && name.none(Char::isISOControl)) {
+            "Введите название единицы до 24 символов."
+        }
+        require(PriceUnit.entries.none { it.label.equals(name, true) }) { "Такая единица уже есть в списке." }
+    }
+}
+
+@Serializable
 data class CustomPriceItem(
     val name: String,
     val unit: PriceUnit,
     val price: String,
     val description: String = "",
-    val id: String = UUID.randomUUID().toString().take(12)
+    val id: String = UUID.randomUUID().toString().take(12),
+    val customUnit: CustomPriceUnit? = null
 ) {
+    val unitLabel get() = customUnit?.name ?: unit.label
+    val isFixed get() = customUnit == null && unit == PriceUnit.ORDER
+    val isWhole get() = customUnit?.whole ?: unit.isWhole
+    val quantityHint get() = customUnit?.let { "Введите количество в единицах «${it.name}»." } ?: unit.quantityHint
+
     fun validate() {
+        customUnit?.validate()
         require(name.length in 1..48 && name.isNotBlank()) { "Введите название позиции до 48 символов." }
         require(description.length <= 500) { "Описание должно быть до 500 символов." }
         require(id.matches(Regex("[a-zA-Z0-9_-]{1,20}"))) { "Неверный код позиции." }
@@ -33,7 +50,7 @@ data class CustomPriceItem(
     }
 
     fun quantity(value: String): BigDecimal? = decimal(value)?.takeIf {
-        it.signum() > 0 && it <= BigDecimal("1000000") && (if (unit.isWhole) it.stripTrailingZeros().scale() <= 0 else it.scale() in 0..3)
+        it.signum() > 0 && it <= BigDecimal("1000000") && (if (isWhole) it.stripTrailingZeros().scale() <= 0 else it.scale() in 0..3)
     }
 
     fun amount(quantity: BigDecimal): BigDecimal =
@@ -41,7 +58,7 @@ data class CustomPriceItem(
 
     fun quote(quantity: BigDecimal): String {
         val total = amount(quantity)
-        val count = if (unit == PriceUnit.ORDER) "" else "${quantity.stripTrailingZeros().toPlainString()} ${unit.label} × $price ₽\n"
+        val count = if (isFixed) "" else "${quantity.stripTrailingZeros().toPlainString()} ${unitLabel} × $price ₽\n"
         return listOf(name, description, "${count}Предварительная стоимость: ${total.toPlainString().replace('.', ',')} ₽")
             .filter(String::isNotBlank).joinToString("\n\n")
     }

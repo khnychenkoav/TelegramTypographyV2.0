@@ -9,11 +9,12 @@ import java.awt.GridLayout
 import javax.swing.*
 import javax.swing.border.EmptyBorder
 
-internal val ink = Color(0x172b32)
-internal val muted = Color(0x53676d)
-internal val accent = Color(0x006a55)
-internal val paper = Color(0xf3f6f5)
-internal val line = Color(0xdce6e3)
+internal val ink = Color(0x2d241d)
+internal val muted = Color(0x6d5f54)
+internal val accent = Color(0xa8460c)
+internal val accentPale = Color(0xffeddf)
+internal val paper = Color(0xfff8f2)
+internal val line = Color(0xecdacc)
 
 internal fun column() = JPanel().apply {
     isOpaque = false
@@ -104,4 +105,24 @@ internal fun pageBody(vararg controls: JComponent) = JPanel(BorderLayout()).appl
             space(12)
         }
     }, BorderLayout.NORTH)
+}
+
+
+internal fun onChange(action: () -> Unit) = object : javax.swing.event.DocumentListener {
+    override fun insertUpdate(event: javax.swing.event.DocumentEvent?) = action()
+    override fun removeUpdate(event: javax.swing.event.DocumentEvent?) = action()
+    override fun changedUpdate(event: javax.swing.event.DocumentEvent?) = action()
+}
+
+internal fun JTable.styleTable(name: String) {
+    accessibleContext.accessibleName = name
+    rowHeight = 36
+    fillsViewportHeight = true
+    setSelectionMode(ListSelectionModel.SINGLE_SELECTION)
+    showHorizontalLines = true
+    gridColor = line
+    selectionBackground = accentPale
+    selectionForeground = ink
+    tableHeader.reorderingAllowed = false
+    tableHeader.foreground = muted
 }

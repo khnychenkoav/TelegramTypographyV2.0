@@ -38,10 +38,12 @@ data class ModelSettings(
     val model: String = "",
     val key: String = "",
     val scope: String = "GIGACHAT_API_PERS",
-    val certificate: String = ""
+    val certificate: String = "",
+    val timeoutSeconds: Int = 0
 ) {
     fun validate() {
         if (provider == Provider.OFF) return
+        require(timeoutSeconds == 0 || timeoutSeconds in 3..300) { "Тайм-аут модели задаётся от 3 до 300 секунд." }
         val address = runCatching { URI.create(url) }.getOrNull()
         require(address != null && address.scheme in setOf("http", "https") &&
             address.host != null && address.userInfo == null && address.query == null && address.fragment == null) {

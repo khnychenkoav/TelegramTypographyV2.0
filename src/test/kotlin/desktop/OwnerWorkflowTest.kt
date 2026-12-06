@@ -91,6 +91,22 @@ class OwnerWorkflowTest {
     }
 
     @Test
+    fun customUnitsPersistAndKeepTheSelectedQuantityRules() {
+        val pack = CustomPriceUnit("упаковка", whole = true)
+        val roll = CustomPriceUnit("рулон")
+        val item = CustomPriceItem("Наклейки", PriceUnit.PIECE, "50", customUnit = pack)
+        val fractional = item.copy(customUnit = roll)
+        val path = Files.createTempDirectory("typography-units").resolve("prices.json")
+        PriceCatalog.defaults().withCustomUnits(listOf(pack, roll)).withCustomItems(listOf(item)).save(path)
+        val catalog = PriceCatalog.load(path)
+        assertEquals(listOf(pack, roll), catalog.customUnits)
+        val restored = catalog.customItems.single()
+        assertNull(restored.quantity("2,5"))
+        assertContains(restored.quote(assertNotNull(restored.quantity("3"))), "3 упаковка × 50 ₽")
+        assertNotNull(fractional.quantity("2,5"))
+    }
+
+    @Test
     fun savedPriceChangesTheStandardQuote() {
         val path = Files.createTempDirectory("typography-price-test").resolve("prices.json")
         val original = PriceCatalog.defaults()

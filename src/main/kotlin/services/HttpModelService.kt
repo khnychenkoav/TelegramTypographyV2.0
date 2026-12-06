@@ -1,6 +1,8 @@
 package org.example.services
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runInterruptible
 import kotlinx.serialization.json.*
 import org.example.desktop.ModelSettings
@@ -20,7 +22,15 @@ import javax.net.ssl.SSLContext
 import javax.net.ssl.TrustManagerFactory
 import javax.net.ssl.X509TrustManager
 
-class HttpModelService(private val settings: ModelSettings) : LlmService {
+class ModelHttpException(val status: Int) : IllegalStateException("Сервис модели вернул HTTP $status.")
+
+data class ModelAttempt(val operation: String, val provider: Provider, val id: String, val attempt: Int,
+                        val durationMs: Long, val failure: Exception? = null, val retry: Boolean = false)
+
+class HttpModelService(
+    private val settings: ModelSettings,
+    private val onAttempt: (ModelAttempt) -> Unit = {}
+) : LlmService {
     private val giga = settings.provider == Provider.GIGA
     private val base = settings.url.trimEnd('/')
     private var accessToken = ""
@@ -45,23 +55,51 @@ class HttpModelService(private val settings: ModelSettings) : LlmService {
 
     override suspend fun generateWithHistory(
         systemPrompt: String, history: List<Pair<String, String>>, newUserPrompt: String
-    ): String = runInterruptible(Dispatchers.IO) {
+    ): String = retryModel("Ответ модели") {
         val messages = listOf("system" to systemPrompt) +
             history.flatMap { listOf("user" to it.first, "assistant" to it.second) } + ("user" to newUserPrompt)
         complete(messages)
     }
 
     override suspend fun generateImage(prompt: String): ByteArray? {
-        return runInterruptible(Dispatchers.IO) {
-            if (!giga) return@runInterruptible generateCompatibleImage(prompt)
+        return retryModel("Генерация изображения") {
+            if (!giga) return@retryModel generateCompatibleImage(prompt)
             val content = complete(listOf("user" to "Нарисуй: $prompt"), image = true)
             val id = Regex("<img[^>]+src=\"([A-Za-z0-9_-]+)\"").find(content)?.groupValues?.get(1)
-                ?: return@runInterruptible null
+                ?: return@retryModel null
             val request = request("$base/files/$id/content", bearer(), 60).GET().build()
             val response = client.send(request, HttpResponse.BodyHandlers.ofByteArray())
             checkStatus(response.statusCode())
             response.body()
         }
+    }
+
+    private suspend fun <T> retryModel(operation: String, work: () -> T): T {
+        val id = UUID.randomUUID().toString().take(8)
+        repeat(4) { index ->
+            val start = System.nanoTime()
+            val attempt = index + 1
+            try {
+                val result = runInterruptible(Dispatchers.IO, work)
+                onAttempt(ModelAttempt(operation, settings.provider, id, attempt, (System.nanoTime() - start) / 1_000_000))
+                return result
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                val retry = attempt < 4 && canRetry(error)
+                onAttempt(ModelAttempt(operation, settings.provider, id, attempt, (System.nanoTime() - start) / 1_000_000, error, retry))
+                if (!retry) throw error
+                delay(750L * attempt)
+            }
+        }
+        error("Модель не ответила.")
+    }
+
+    private fun canRetry(error: Exception): Boolean = when (error) {
+        is ModelHttpException -> error.status in 500..599 || error.status in setOf(408, 429)
+        is javax.net.ssl.SSLException -> false
+        is java.io.IOException -> true
+        else -> false
     }
 
     private fun generateCompatibleImage(prompt: String): ByteArray {
@@ -113,7 +151,7 @@ class HttpModelService(private val settings: ModelSettings) : LlmService {
     }
 
     private fun request(url: String, token: String, timeout: Long) =
-        HttpRequest.newBuilder(URI.create(url)).timeout(Duration.ofSeconds(timeout)).apply {
+        HttpRequest.newBuilder(URI.create(url)).timeout(Duration.ofSeconds(settings.timeoutSeconds.toLong().takeIf { it > 0 } ?: timeout)).apply {
             if (token.isNotEmpty()) header("Authorization", "Bearer $token")
         }
 
@@ -124,6 +162,6 @@ class HttpModelService(private val settings: ModelSettings) : LlmService {
     }
 
     private fun checkStatus(code: Int) {
-        check(code in 200..299) { "Сервис модели вернул HTTP $code." }
+        if (code !in 200..299) throw ModelHttpException(code)
     }
 }

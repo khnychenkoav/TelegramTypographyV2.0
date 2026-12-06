@@ -70,6 +70,9 @@ class TelegramJourneyTest {
             assertContains(order.getValue("text"), "client@example.com")
             assertContains(nextText(), "Заявка у менеджера")
             assertEquals(1L, runtime.metrics[Metric.ORDERS])
+            runtime.sendPanelReply(99, "Ответ через панель")
+            assertContains(nextText(), "Ответ через панель")
+            assertEquals(1, runtime.panelOrders(settings.token).size)
 
             updates.add(buttonUpdate(107, "support:leave"))
             assertContains(nextText(), "завершил диалог")
@@ -94,6 +97,7 @@ class TelegramJourneyTest {
 
             assertEquals(99L, runtime.chats.clients().single().chatId)
             val history = runtime.chats.read(99, 300).first
+            assertTrue(history.any { it.author == ChatAuthor.OPERATOR && it.text == "Ответ через панель" })
             assertTrue(history.any { it.author == ChatAuthor.CLIENT && it.text == "1,5" })
             assertTrue(history.any { it.author == ChatAuthor.BOT && it.text.contains("1800,00 ₽") })
         } finally {

@@ -1,85 +1,232 @@
 package org.example.desktop
 
 import java.awt.BorderLayout
-import java.awt.Dimension
+import java.awt.event.MouseAdapter
+import java.awt.event.MouseEvent
 import javax.swing.*
-import javax.swing.event.DocumentEvent
-import javax.swing.event.DocumentListener
 import javax.swing.table.AbstractTableModel
 import javax.swing.table.TableRowSorter
 
 internal class PriceEditor(initial: PriceCatalog) : JPanel(BorderLayout(0, 12)) {
-    private var catalog = initial
-    private val model = Rows(initial.rows())
-    private val table = JTable(model)
+    private var source = initial
+    private var built = initial.rows().toMutableList()
+    private val own = initial.customItems.toMutableList()
+    private val units = (initial.customUnits + own.mapNotNull(CustomPriceItem::customUnit))
+        .distinctBy { it.name.lowercase() }.toMutableList()
+
+    private val model = Rows()
+    private val table = JTable(model).apply { styleTable("Прайс типографии") }
     private val sorter = TableRowSorter(model)
-    private val group = JComboBox(arrayOf("Все разделы", "Значки", "Цифровая печать", "Материалы", "Работы и наценки"))
-    private val search = field().apply { putClientProperty("JTextField.placeholderText", "Найти позицию") }
+    private val group = JComboBox(arrayOf("Все разделы", "Свои позиции", "Значки", "Цифровая печать", "Материалы", "Работы и наценки"))
+    private val search = field().apply {
+        columns = 16
+        putClientProperty("JTextField.placeholderText", "Поиск по прайсу")
+    }
+    private val info = label("", 13f, color = muted)
+    private val edit = action("Изменить") { editSelected() }
+    private val delete = action("Удалить") { removeSelected() }
 
     init {
         isOpaque = false
-        table.rowHeight = 32
-        table.fillsViewportHeight = true
-        table.putClientProperty("terminateEditOnFocusLost", true)
         table.rowSorter = sorter
-        table.columnModel.getColumn(1).preferredWidth = 340
-        table.columnModel.getColumn(3).preferredWidth = 90
-        table.accessibleContext.accessibleName = "Прайс-лист типографии"
-        add(row(group, search, action("Сбросить цены") {
-            if (JOptionPane.showConfirmDialog(this, "Подставить цены из комплекта? Для применения нажмите «Сохранить».",
-                    "Сброс цен", JOptionPane.OK_CANCEL_OPTION) == JOptionPane.OK_OPTION) {
-                table.cellEditor?.cancelCellEditing()
-                catalog = PriceCatalog.defaults()
-                model.rows = catalog.rows().toMutableList()
-                model.fireTableDataChanged()
+        table.columnModel.getColumn(1).preferredWidth = 350
+        table.columnModel.getColumn(4).preferredWidth = 85
+        table.addMouseListener(object : MouseAdapter() {
+            override fun mouseClicked(event: MouseEvent) {
+                if (event.clickCount == 2 && table.rowAtPoint(event.point) >= 0) editSelected()
             }
-        }), BorderLayout.NORTH)
-        add(scroll(table).apply { preferredSize = Dimension(500, 395) }, BorderLayout.CENTER)
-        group.addActionListener { filter() }
-        search.document.addDocumentListener(object : DocumentListener {
-            override fun insertUpdate(e: DocumentEvent?) = filter()
-            override fun removeUpdate(e: DocumentEvent?) = filter()
-            override fun changedUpdate(e: DocumentEvent?) = filter()
         })
-        table.columnModel.getColumn(4).headerValue = "Значение"
+        table.selectionModel.addListSelectionListener { updateActions() }
+        add(column().apply {
+            add(row(action("Добавить позицию", true) { editOwn(-1) }, edit, delete,
+                action("Единицы измерения") { editUnits() }, action("Сбросить встроенные ставки") { resetRates() }))
+            space(8)
+            add(row(group, search, info))
+        }, BorderLayout.NORTH)
+        add(scroll(table), BorderLayout.CENTER)
+        add(note("Двойной щелчок открывает редактирование. Примените изменения, чтобы обновить цены в Telegram."), BorderLayout.SOUTH)
+        group.addActionListener { filter() }
+        search.document.addDocumentListener(onChange(::filter))
+        filter()
     }
+
+    private fun updateActions() {
+        val index = selected()
+        edit.isEnabled = index >= 0
+        delete.isEnabled = index >= built.size
+    }
+
+    private fun selected() = table.selectedRow.takeIf { it >= 0 }?.let(table::convertRowIndexToModel) ?: -1
 
     private fun filter() {
-        val division = group.selectedItem.toString()
+        val category = group.selectedItem.toString()
         val query = search.text.trim()
         sorter.rowFilter = object : RowFilter<Rows, Int>() {
-            override fun include(entry: Entry<out Rows, out Int>): Boolean {
-                val row = model.rows[entry.identifier]
-                return (group.selectedIndex == 0 || row.group == division) &&
-                    (row.name.contains(query, true) || row.range.contains(query, true))
+            override fun include(entry: Entry<out Rows, out Int>): Boolean =
+                (group.selectedIndex == 0 || entry.getStringValue(0) == category) &&
+                    (1..3).any { entry.getStringValue(it).contains(query, true) }
+        }
+        info.text = "Показано ${table.rowCount} из ${model.rowCount}"
+        updateActions()
+    }
+
+    fun value(): PriceCatalog = source.edit(built).withCustomItems(own).withCustomUnits(units)
+
+    private fun editSelected() {
+        val index = selected()
+        if (index < 0) return
+        if (index >= built.size) {
+            editOwn(index - built.size)
+            return
+        }
+        val rate = built[index]
+        val price = field(rate.value.replace('.', ','))
+        val label = listOf(rate.name, rate.range).filter(String::isNotBlank).joinToString(" · ")
+        val form = column().apply {
+            add(note(label))
+            space(9)
+            add(fields("Значение (${rate.unit})" to price))
+        }
+        while (confirm(this, form, "Изменить встроенную ставку")) {
+            val changed = rate.copy(value = price.text.trim())
+            try {
+                source.edit(listOf(changed))
+                built[index] = changed
+                model.fireTableRowsUpdated(index, index)
+                return
+            } catch (error: IllegalArgumentException) {
+                warn(this, error.message.orEmpty())
             }
         }
     }
 
-    fun value(): PriceCatalog {
-        require(!table.isEditing || table.cellEditor.stopCellEditing()) { "Завершите редактирование цены." }
-        return catalog.edit(model.rows)
+    private data class UnitOption(val base: PriceUnit = PriceUnit.PIECE, val custom: CustomPriceUnit? = null) {
+        override fun toString() = custom?.name ?: base.label
     }
 
-    private class Rows(items: List<PriceRow>) : AbstractTableModel() {
-        var rows = items.toMutableList()
-        private val headers = listOf("Раздел", "Позиция", "Диапазон", "Единица", "Цена")
-        override fun getRowCount() = rows.size
+    private fun editOwn(index: Int) {
+        if (index < 0 && own.size >= 100) {
+            warn(this, "В прайс можно добавить до 100 своих позиций.")
+            return
+        }
+        val original = own.getOrNull(index) ?: CustomPriceItem("", PriceUnit.PIECE, "")
+        val name = field(original.name)
+        val price = field(original.price)
+        val description = area(original.description)
+        val unit = JComboBox<UnitOption>()
+        fun fill(selection: UnitOption) {
+            val options = PriceUnit.entries.map { UnitOption(it) } + units.map { UnitOption(custom = it) }
+            unit.model = DefaultComboBoxModel(options.toTypedArray())
+            unit.selectedItem = options.firstOrNull { it.toString() == selection.toString() } ?: options.first()
+        }
+        fill(UnitOption(original.unit, original.customUnit))
+        val choose = row(unit, action("Новая единица") {
+            addUnit()?.let { fill(UnitOption(custom = it)) }
+        })
+        val form = fields("Название для клиентов" to name, "Единица расчёта" to choose,
+            "Цена за единицу, ₽" to price, "Описание и условия" to scroll(description))
+        while (confirm(this, form, if (index < 0) "Добавить позицию" else "Изменить позицию")) {
+            val selected = unit.selectedItem as UnitOption
+            val changed = original.copy(name = name.text.trim(), price = price.text.trim(), description = description.text.trim(),
+                unit = selected.base, customUnit = selected.custom)
+            try {
+                changed.validate()
+                if (index < 0) {
+                    own.add(changed)
+                    group.selectedItem = "Свои позиции"
+                    search.text = ""
+                    model.fireTableDataChanged()
+                    val chosen = table.convertRowIndexToView(model.rowCount - 1)
+                    if (chosen >= 0) table.setRowSelectionInterval(chosen, chosen)
+                } else {
+                    own[index] = changed
+                    model.fireTableRowsUpdated(built.size + index, built.size + index)
+                }
+                filter()
+                return
+            } catch (error: IllegalArgumentException) {
+                warn(this, error.message.orEmpty())
+            }
+        }
+    }
+
+    private fun addUnit(): CustomPriceUnit? {
+        if (units.size >= 50) {
+            warn(this, "Можно сохранить до 50 своих единиц.")
+            return null
+        }
+        val name = field().apply { putClientProperty("JTextField.placeholderText", "Например, рулон или упаковка") }
+        val whole = JCheckBox("Только целое количество")
+        while (confirm(this, fields("Название единицы" to name, "Ввод количества" to whole), "Новая единица измерения")) {
+            val unit = CustomPriceUnit(name.text.trim(), whole.isSelected)
+            try {
+                unit.validate()
+                require(units.none { it.name.equals(unit.name, true) }) { "Такая единица уже добавлена." }
+                units.add(unit)
+                return unit
+            } catch (error: IllegalArgumentException) {
+                warn(this, error.message.orEmpty())
+            }
+        }
+        return null
+    }
+
+    private fun editUnits() {
+        val list = JList<String>()
+        val body = JPanel(BorderLayout(0, 8)).apply {
+            add(note("Свои единицы доступны при создании любой позиции."), BorderLayout.NORTH)
+            add(scroll(list).apply { preferredSize = java.awt.Dimension(380, 185) }, BorderLayout.CENTER)
+            add(row(action("Добавить единицу", true) {
+                addUnit()?.let { list.setListData(units.map(CustomPriceUnit::name).toTypedArray()) }
+            }), BorderLayout.SOUTH)
+        }
+        list.setListData(units.map(CustomPriceUnit::name).toTypedArray())
+        JOptionPane.showMessageDialog(this, body, "Единицы измерения", JOptionPane.PLAIN_MESSAGE)
+    }
+
+    private fun removeSelected() {
+        val index = selected() - built.size
+        val item = own.getOrNull(index) ?: return
+        if (JOptionPane.showConfirmDialog(this, "Удалить «${item.name}» из прайса?", "Удаление позиции",
+                JOptionPane.OK_CANCEL_OPTION) == JOptionPane.OK_OPTION) {
+            own.removeAt(index)
+            model.fireTableDataChanged()
+            filter()
+        }
+    }
+
+    private fun resetRates() {
+        if (JOptionPane.showConfirmDialog(this, "Подставить ставки из комплекта? Свои позиции и единицы сохранятся.",
+                "Сброс встроенных ставок", JOptionPane.OK_CANCEL_OPTION) == JOptionPane.OK_OPTION) {
+            source = PriceCatalog.defaults()
+            built = source.rows().toMutableList()
+            model.fireTableDataChanged()
+            filter()
+        }
+    }
+
+    private inner class Rows : AbstractTableModel() {
+        private val headers = listOf("Раздел", "Позиция", "Диапазон / условия", "Единица", "Цена")
+        override fun getRowCount() = built.size + own.size
         override fun getColumnCount() = headers.size
         override fun getColumnName(column: Int) = headers[column]
-        override fun isCellEditable(row: Int, column: Int) = column == 4
-        override fun getValueAt(row: Int, column: Int): String = rows[row].let {
-            when (column) {
-                0 -> it.group
-                1 -> it.name
-                2 -> it.range
-                3 -> it.unit
-                else -> it.value
+        override fun getValueAt(row: Int, column: Int): String {
+            val rate = built.getOrNull(row)
+            if (rate != null) return when (column) {
+                0 -> rate.group
+                1 -> rate.name
+                2 -> rate.range
+                3 -> rate.unit
+                else -> rate.value.replace('.', ',')
             }
-        }
-        override fun setValueAt(value: Any?, row: Int, column: Int) {
-            rows[row] = rows[row].copy(value = value.toString())
-            fireTableCellUpdated(row, column)
+            val item = own[row - built.size]
+            return when (column) {
+                0 -> "Свои позиции"
+                1 -> item.name
+                2 -> item.description
+                3 -> "${item.unitLabel}"
+                else -> item.price.replace('.', ',')
+            }
         }
     }
 }

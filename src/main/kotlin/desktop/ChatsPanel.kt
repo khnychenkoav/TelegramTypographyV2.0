@@ -2,6 +2,9 @@ package org.example.desktop
 
 import java.awt.BorderLayout
 import java.awt.Dimension
+import javax.swing.text.DefaultStyledDocument
+import javax.swing.text.SimpleAttributeSet
+import javax.swing.text.StyleConstants
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -9,14 +12,29 @@ import javax.swing.*
 import javax.swing.event.DocumentEvent
 import javax.swing.event.DocumentListener
 
-internal class ChatsPanel(private val archive: ChatArchive) : JPanel(BorderLayout(0, 10)) {
+internal class ChatsPanel(
+    private val archive: ChatArchive,
+    private val canSend: () -> Boolean,
+    private val send: (Long, String) -> Unit
+) : JPanel(BorderLayout(0, 10)) {
     private val list = JList<ChatClient>().apply {
         selectionMode = ListSelectionModel.SINGLE_SELECTION
         accessibleContext.accessibleName = "Клиенты Telegram"
     }
     private val query = field().apply { putClientProperty("JTextField.placeholderText", "Имя, @username или ID") }
-    private val history = area("").apply { isEditable = false }
+    private val history = JTextPane().apply {
+        isEditable = false
+        border = BorderFactory.createEmptyBorder(10, 12, 10, 12)
+    }
     private val title = label("Диалог", 18f, true)
+    private val composer = area("", 3).apply { accessibleContext.accessibleName = "Ответ клиенту" }
+    private val feedback = label("Выберите клиента, чтобы ответить.", 13f, color = muted)
+    private val sendButton = action("Отправить", true) { sendReply() }
+    private val drafts = mutableMapOf<Long, String>()
+    private var composeFor: Long? = null
+    private var requestedChat: Long? = null
+    private val openedFromOrders = linkedMapOf<Long, ChatClient>()
+    private var sending = false
     private var loaded = emptyList<ChatClient>()
     private var revision = -1L
     private var ticket = 0
@@ -35,6 +53,7 @@ internal class ChatsPanel(private val archive: ChatArchive) : JPanel(BorderLayou
             if (!it.valueIsAdjusting && !updatingList) {
                 limit = 200
                 refreshHistory(true)
+                bindComposer()
             }
         }
         query.document.addDocumentListener(object : DocumentListener {
@@ -50,15 +69,35 @@ internal class ChatsPanel(private val archive: ChatArchive) : JPanel(BorderLayou
         val right = JPanel(BorderLayout(0, 10)).apply {
             add(title, BorderLayout.NORTH)
             add(scroll(history), BorderLayout.CENTER)
-            add(row(more), BorderLayout.SOUTH)
+            add(JPanel(BorderLayout(0, 7)).apply {
+                isOpaque = false
+                add(row(more), BorderLayout.NORTH)
+                add(scroll(composer), BorderLayout.CENTER)
+                add(row(sendButton, feedback), BorderLayout.SOUTH)
+            }, BorderLayout.SOUTH)
         }
         add(JSplitPane(JSplitPane.HORIZONTAL_SPLIT, left, right).apply {
             dividerLocation = 245
             border = BorderFactory.createEmptyBorder()
         }, BorderLayout.CENTER)
+        composer.document.addDocumentListener(onChange { refreshComposer() })
+        composer.inputMap.put(KeyStroke.getKeyStroke("control ENTER"), "sendChatReply")
+        composer.actionMap.put("sendChatReply", object : AbstractAction() {
+            override fun actionPerformed(event: java.awt.event.ActionEvent?) = sendReply()
+        })
+        refreshComposer()
+    }
+
+    fun openChat(id: Long) {
+        requestedChat = id
+        if (loaded.none { it.chatId == id }) openedFromOrders[id] = archive.profile(id) ?: ChatClient(id, "Клиент $id")
+        query.text = ""
+        filter()
+        refresh()
     }
 
     fun refresh() {
+        refreshComposer()
         val latest = archive.revision.get()
         if (loadingList || revision == latest) return
         loadingList = true
@@ -78,19 +117,70 @@ internal class ChatsPanel(private val archive: ChatArchive) : JPanel(BorderLayou
 
     private fun filter() {
         val selected = list.selectedValue?.chatId
+        val target = requestedChat ?: selected
         val value = query.text.trim().removePrefix("@")
-        val filtered = loaded.filter {
+        val filtered = (loaded + openedFromOrders.values).distinctBy(ChatClient::chatId).filter {
             it.name.contains(value, true) || it.preferredName?.contains(value, true) == true || it.username.contains(value, true) || it.chatId.toString().contains(value)
         }
         updatingList = true
         list.setListData(filtered.toTypedArray())
-        val matching = filtered.indexOfFirst { it.chatId == selected }
+        val matching = filtered.indexOfFirst { it.chatId == target }
+        if (matching >= 0 && requestedChat == target) requestedChat = null
         if (matching >= 0) list.selectedIndex = matching else if (filtered.isNotEmpty()) list.selectedIndex = 0
         updatingList = false
+        bindComposer()
         if (selected != list.selectedValue?.chatId) {
             limit = 200
             refreshHistory(true)
         }
+    }
+
+    private fun bindComposer() {
+        val chatId = list.selectedValue?.chatId
+        if (composeFor != chatId) {
+            composeFor?.let { drafts[it] = composer.text }
+            composeFor = chatId
+            composer.text = drafts[chatId].orEmpty()
+            feedback.text = when {
+                chatId == null -> "Выберите клиента, чтобы ответить."
+                !canSend() -> "Запустите бота, чтобы отправлять сообщения."
+                else -> "Ctrl+Enter — отправить"
+            }
+        }
+        refreshComposer()
+    }
+
+    private fun refreshComposer() {
+        composer.isEnabled = composeFor != null && !sending
+        sendButton.isEnabled = composeFor != null && canSend() && !sending && composer.text.isNotBlank()
+        if (!sending && composeFor != null && !canSend()) feedback.text = "Запустите бота, чтобы отправлять сообщения."
+        else if (canSend() && feedback.text.startsWith("Запустите бота")) feedback.text = "Ctrl+Enter — отправить"
+    }
+
+    private fun sendReply() {
+        val chatId = composeFor ?: return
+        val body = composer.text.trim()
+        if (!canSend() || sending || body.isBlank()) return
+        sending = true
+        feedback.text = "Отправляю…"
+        refreshComposer()
+        object : SwingWorker<Unit, Unit>() {
+            override fun doInBackground() = send(chatId, body)
+            override fun done() {
+                sending = false
+                val result = runCatching { get() }
+                if (result.isSuccess) {
+                    drafts.remove(chatId)
+                    if (composeFor == chatId) composer.text = ""
+                    feedback.text = "Сообщение отправлено."
+                    refresh()
+                } else {
+                    feedback.text = result.exceptionOrNull()?.cause?.message ?: "Не удалось отправить сообщение."
+                }
+                feedback.toolTipText = feedback.text
+                refreshComposer()
+            }
+        }.execute()
     }
 
     private fun refreshHistory(goToEnd: Boolean) {
@@ -113,9 +203,17 @@ internal class ChatsPanel(private val archive: ChatArchive) : JPanel(BorderLayou
                     return
                 }
                 val time = DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm").withZone(ZoneId.systemDefault())
-                history.text = data.first.joinToString("\n\n") {
-                    "${time.format(Instant.ofEpochMilli(it.utc))} · ${it.author.label}\n${it.text}"
+                val document = DefaultStyledDocument()
+                data.first.forEach { message ->
+                    val header = SimpleAttributeSet().apply {
+                        StyleConstants.setBold(this, true)
+                        StyleConstants.setForeground(this, if (message.author == ChatAuthor.OPERATOR) accent else muted)
+                    }
+                    val meta = "${time.format(Instant.ofEpochMilli(message.utc))} · ${message.author.label}\n"
+                    document.insertString(document.length, meta, header)
+                    document.insertString(document.length, "${message.text}\n\n", null)
                 }
+                history.styledDocument = document
                 history.caretPosition = if (goToEnd) history.document.length else 0
                 more.isEnabled = data.second
             }

@@ -3,7 +3,6 @@ package org.example.bot
 import com.github.kotlintelegrambot.entities.InlineKeyboardMarkup
 import com.github.kotlintelegrambot.entities.keyboard.InlineKeyboardButton
 import org.example.desktop.CustomPriceItem
-import org.example.desktop.PriceUnit
 import java.math.BigDecimal
 
 class CustomPriceHandler(private val items: List<CustomPriceItem>) {
@@ -25,7 +24,7 @@ class CustomPriceHandler(private val items: List<CustomPriceItem>) {
             "item" -> {
                 val item = items.firstOrNull { it.id == args.getOrNull(2) } ?: return true
                 val page = args.getOrNull(3)?.toIntOrNull() ?: 0
-                val selection = Selection(item, page, BigDecimal.ONE.takeIf { item.unit == PriceUnit.ORDER })
+                val selection = Selection(item, page, BigDecimal.ONE.takeIf { item.isFixed })
                 picks[chat] = selection
                 render(selection, show)
             }
@@ -40,10 +39,10 @@ class CustomPriceHandler(private val items: List<CustomPriceItem>) {
 
     fun text(chat: Long, body: String, show: (String, InlineKeyboardMarkup) -> Unit, onQuote: () -> Unit): Boolean {
         val selected = picks[chat] ?: return false
-        if (selected.item.unit == PriceUnit.ORDER) return false
+        if (selected.item.isFixed) return false
         val quantity = selected.item.quantity(body)
         if (quantity == null) {
-            render(selected, show, if (selected.item.unit.isWhole) "Введите целое положительное число."
+            render(selected, show, if (selected.item.isWhole) "Введите целое положительное число."
                 else "Введите положительное число с точностью до трёх знаков после запятой.")
         } else {
             val updated = selected.copy(quantity = quantity)
@@ -75,7 +74,7 @@ class CustomPriceHandler(private val items: List<CustomPriceItem>) {
             add(main())
         }
         val detail = selection.quantity?.let(item::quote) ?: listOf(
-            item.name, item.description, "${item.price} ₽ / ${item.unit.label}", item.unit.quantityHint
+            item.name, item.description, "${item.price} ₽ / ${item.unitLabel}", item.quantityHint
         ).filter(String::isNotBlank).joinToString("\n\n")
         show(listOf(hint, detail).filter(String::isNotBlank).joinToString("\n\n"), buttons(actions))
     }

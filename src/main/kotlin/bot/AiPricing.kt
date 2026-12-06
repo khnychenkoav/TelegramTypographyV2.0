@@ -7,7 +7,6 @@ import org.example.calculation.PriceListProvider
 import org.example.calculation.models.OrderParameters
 import org.example.desktop.OrderFlow
 import org.example.desktop.PriceCatalog
-import org.example.desktop.PriceUnit
 import java.math.BigDecimal
 import java.math.RoundingMode
 import kotlin.math.ceil
@@ -56,7 +55,7 @@ internal class AiPricing(
             appendLine("cutting/cutting_and_printing | $key | $title | $value ₽/м² материала")
         }
         catalog.rows().filter { it.document == "operations" }.forEach { appendLine("${it.name} ${it.range}: ${it.value} ${it.unit}") }
-        custom.values.forEach { appendLine("custom | ${it.id} | ${it.name} | ${it.price} ₽/${it.unit.label} | ${it.description.take(160)}") }
+        custom.values.forEach { appendLine("custom | ${it.id} | ${it.name} | ${it.price} ₽/${it.unitLabel} | ${it.description.take(160)}") }
         pricedFlows.values.forEach {
             val price = requireNotNull(it.price)
             appendLine("scenario | ${it.id} | ${it.name} | ${price.base.ifBlank { "0" }} ₽ + ${price.perUnit.ifBlank { "0" }} ₽ × количество")
@@ -88,10 +87,10 @@ internal class AiPricing(
         return when (line.type) {
             "custom" -> {
                 val item = custom[line.code] ?: return returnMissing("Такой позиции сейчас нет в прайсе. Уточните её название.")
-                val number = if (item.unit == PriceUnit.ORDER) BigDecimal.ONE else line.quantity?.let(item::quantity)
-                    ?: return returnMissing("${item.name}. ${item.unit.quantityHint}")
+                val number = if (item.isFixed) BigDecimal.ONE else line.quantity?.let(item::quantity)
+                    ?: return returnMissing("${item.name}. ${item.quantityHint}")
                 val amount = item.amount(number)
-                val units = if (item.unit == PriceUnit.ORDER) "за заказ" else "${number.stripTrailingZeros().toPlainString()} ${item.unit.label} × ${item.price} ₽"
+                val units = if (item.isFixed) "за заказ" else "${number.stripTrailingZeros().toPlainString()} ${item.unitLabel} × ${item.price} ₽"
                 reference(line, Line("${item.name}: $units = ${money(amount)} ₽.", amount))
             }
             "scenario" -> {

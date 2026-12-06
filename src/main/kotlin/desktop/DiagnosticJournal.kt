@@ -1,6 +1,8 @@
 package org.example.desktop
 
 import kotlinx.serialization.Serializable
+import org.example.services.ModelAttempt
+import org.example.services.ModelHttpException
 import kotlinx.serialization.encodeToString
 import java.net.ConnectException
 import java.net.UnknownHostException
@@ -43,6 +45,15 @@ internal class DiagnosticJournal(private val file: Path) {
     fun warning(source: String, detail: String) = add(JournalLevel.WARNING, source, detail)
     fun error(source: String, detail: String) = add(JournalLevel.ERROR, source, detail)
 
+    fun modelAttempt(source: String, event: ModelAttempt) {
+        val operation = "${event.operation} · ${event.provider.label} · запрос ${event.id} · попытка ${event.attempt}/4 · ${event.durationMs} мс"
+        when {
+            event.failure == null -> info(source, "$operation\nОтвет получен.")
+            event.retry -> warning(source, "$operation\n${diagnosticReason(event.failure)} Будет повтор.")
+            else -> error(source, "$operation\n${diagnosticReason(event.failure)}")
+        }
+    }
+
     // Callers supply fixed diagnostic messages. Do not pass client text, raw exceptions, or HTTP bodies.
     @Synchronized
     private fun add(level: JournalLevel, source: String, detail: String) {
@@ -67,10 +78,17 @@ internal class DiagnosticJournal(private val file: Path) {
 }
 
 internal fun diagnosticReason(error: Throwable?): String = when (error) {
+    is ModelHttpException -> when (error.status) {
+        401, 403 -> "HTTP ${error.status}. Проверьте ключ и разрешение на модель."
+        404 -> "HTTP 404. Проверьте адрес API и имя модели."
+        429 -> "HTTP 429. Провайдер ограничил частоту запросов или исчерпан лимит."
+        else -> "Сервис вернул HTTP ${error.status}."
+    }
     is HttpTimeoutException, is java.net.SocketTimeoutException -> "Сервис не ответил вовремя."
     is SSLException -> "Ошибка TLS. Проверьте сертификат и адрес сервиса."
     is ConnectException -> "Соединение с сервисом не установлено."
     is UnknownHostException -> "Не найден сетевой адрес сервиса."
+    is kotlinx.serialization.SerializationException -> "Ответ сервиса имеет неожиданный формат JSON."
     is java.nio.file.FileSystemException -> "Ошибка доступа к локальному файлу."
     else -> Regex("""(?:Сервис модели вернул HTTP |Сервер Telegram ответил HTTP |Telegram отклонил токен \(HTTP )([1-5]\d{2})""")
         .find(error?.message.orEmpty())?.groupValues?.get(1)?.let { "Сервис вернул HTTP $it." }

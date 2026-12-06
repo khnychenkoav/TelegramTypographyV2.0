@@ -32,7 +32,8 @@ class TypographyBot internal constructor(
     onHealthy: () -> Unit,
     onUpdate: () -> Unit,
     onChatDetected: (Chat) -> Unit,
-    apiAddress: String = TELEGRAM_API
+    apiAddress: String = TELEGRAM_API,
+    onRequestFailure: (String, Int?, java.io.IOException?) -> Unit = { _, _, _ -> }
 ) {
     private fun Chat.accepted() = type == "private" || id == operatorChat
 
@@ -46,7 +47,7 @@ class TypographyBot internal constructor(
         token = botToken
         logLevel = LogLevel.None
         timeout = POLL_SECONDS
-        httpClientInterceptors = listOf(PollingTransport(onHealthy))
+        httpClientInterceptors = listOf(PollingTransport(onHealthy, onRequestFailure))
         dispatch {
             telegramError { onIssue(describePollingError(error.getErrorMessage())) }
             command("start") { if (message.chat.type == "private" && message.addressedHere()) { onUpdate(); handler.onStartCommand(this) } }
@@ -79,6 +80,7 @@ class TypographyBot internal constructor(
 
     fun start() = client.startPolling()
     fun stop() = client.stopPolling()
+    internal fun replyFromPanel(chatId: Long, text: String) = handler.replyFromPanel(client, chatId, text)
 
     companion object {
         private fun probe(value: String, apiAddress: String = TELEGRAM_API): Bot = bot {

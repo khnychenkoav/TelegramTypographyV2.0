@@ -127,6 +127,10 @@ internal class OrderBook(private val file: Path) {
     }
 
     @Synchronized
+    fun allOrders(): List<WorkOrder> = entries.values.filter { it.isOrder && it.status != OrderStatus.PENDING }
+        .sortedByDescending(WorkOrder::updatedAt)
+
+    @Synchronized
     fun queue(): List<WorkOrder> = entries.values.filter { !it.status.closed && it.status != OrderStatus.PENDING }
         .sortedWith(compareBy<WorkOrder> { it.owner != null }.thenByDescending { it.updatedAt })
 

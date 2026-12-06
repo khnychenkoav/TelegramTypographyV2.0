@@ -9,10 +9,24 @@ import java.util.concurrent.TimeUnit
 
 internal const val POLL_SECONDS = 8
 
-internal class PollingTransport(private val onHealthy: () -> Unit) : Interceptor {
+internal class PollingTransport(
+    private val onHealthy: () -> Unit,
+    private val failed: (String, Int?, java.io.IOException?) -> Unit = { _, _, _ -> }
+) : Interceptor {
     override fun intercept(chain: Interceptor.Chain): Response {
         val original = chain.request()
-        if (original.url.pathSegments.lastOrNull() != "getUpdates") return chain.proceed(original)
+        val method = original.url.pathSegments.lastOrNull()
+        if (method != "getUpdates") {
+            val operation = method?.takeIf { it.matches(Regex("[a-zA-Z]{3,30}")) } ?: "Bot API"
+            return try {
+                chain.proceed(original).also { response ->
+                    if (!response.isSuccessful && operation != "sendChatAction") failed(operation, response.code, null)
+                }
+            } catch (error: java.io.IOException) {
+                if (operation != "sendChatAction") failed(operation, null, error)
+                throw error
+            }
+        }
 
         val payload = buildJsonObject {
             original.url.queryParameter("offset")?.toLongOrNull()?.let { put("offset", it) }
@@ -25,11 +39,16 @@ internal class PollingTransport(private val onHealthy: () -> Unit) : Interceptor
             .header("Cache-Control", "no-store")
             .post(payload.toString().toRequestBody("application/json".toMediaType()))
             .build()
-        val response = chain.withConnectTimeout(POLL_SECONDS, TimeUnit.SECONDS)
-            .withReadTimeout(POLL_SECONDS + 12, TimeUnit.SECONDS)
-            .proceed(request)
-        if (response.isSuccessful) onHealthy()
-        return response
+        return try {
+            chain.withConnectTimeout(POLL_SECONDS, TimeUnit.SECONDS)
+                .withReadTimeout(POLL_SECONDS + 12, TimeUnit.SECONDS)
+                .proceed(request).also { response ->
+                    if (response.isSuccessful) onHealthy() else failed("getUpdates", response.code, null)
+                }
+        } catch (error: java.io.IOException) {
+            failed("getUpdates", null, error)
+            throw error
+        }
     }
 }
 

@@ -28,7 +28,13 @@ internal class DesktopWindow(private val files: AppFiles) {
     init {
         FlatLightLaf.setup()
         UIManager.put("defaultFont", Font("Segoe UI", Font.PLAIN, 14))
-        UIManager.put("Component.arc", 10)
+        UIManager.put("Component.arc", 12)
+        UIManager.put("Component.focusColor", Color(0xe8792c))
+        UIManager.put("Component.accentColor", accent)
+        UIManager.put("Button.default.background", accent)
+        UIManager.put("Button.default.foreground", Color.WHITE)
+        UIManager.put("Table.selectionBackground", accentPale)
+        UIManager.put("TabbedPane.underlineColor", accent)
         UIManager.put("Button.arc", 10)
         UIManager.put("TextComponent.arc", 8)
         UIManager.put("Button.margin", Insets(7, 13, 7, 13))
@@ -43,6 +49,8 @@ internal class DesktopWindow(private val files: AppFiles) {
     private val status = label("Бот остановлен", 14f, true)
     private val feedback = label("Настройки хранятся на этом компьютере.", 13f, color = muted)
     private val sections = ButtonGroup()
+    private val navigationButtons = linkedMapOf<String, JToggleButton>()
+    private var activePage = ""
     private var busy = false
     private var applying = false
     private var closing = false
@@ -72,15 +80,19 @@ internal class DesktopWindow(private val files: AppFiles) {
     private val originalFaqs = JCheckBox("Включить встроенные ответы типографии «Азарин»", saved.originalFaqs)
     private val initialCatalog = PriceCatalog.load(catalogFile)
     private val prices = PriceEditor(initialCatalog)
-    private val customPrices = CustomPriceEditor(initialCatalog.customItems)
-    private val chats = ChatsPanel(runtime.chats)
+    private val chats = ChatsPanel(runtime.chats, { runtime.startedAt != null }, runtime::sendPanelReply)
     private val journal = JournalPanel(runtime.journal, ::status)
-    private val priceTabs = JTabbedPane().apply {
-        addTab("Готовые расчёты", prices)
-        addTab("Свои позиции", customPrices)
+    private val orders = OrdersPanel({ runtime.panelOrders(saved.token) }) { chat ->
+        navigationButtons["Диалоги"]?.doClick(0)
+        chats.openChat(chat)
     }
     private val flows = FlowEditor(saved.flows)
     private val faqs = FaqEditor(saved.faqs, flows::value)
+    private val faqPage = JPanel(BorderLayout(0, 12)).apply {
+        isOpaque = false
+        add(row(originalFaqs), BorderLayout.NORTH)
+        add(faqs, BorderLayout.CENTER)
+    }
     private val fast = ModelEditor("Быстрая модель", saved.fast, test = ::testModel)
     private val smart = ModelEditor("Экспертная модель", saved.smart, test = ::testModel)
     private val images = ModelEditor("Генератор изображений", saved.image, imageProviders, "Проверить генерацию", ::testImage)
@@ -97,6 +109,7 @@ internal class DesktopWindow(private val files: AppFiles) {
     private val timer = Timer(1000) { refreshStatus() }
 
     fun show() {
+        DesktopWindow::class.java.getResource("/img/slon.png")?.let { frame.iconImage = ImageIcon(it).image }
         frame.defaultCloseOperation = WindowConstants.DO_NOTHING_ON_CLOSE
         frame.addWindowListener(object : WindowAdapter() {
             override fun windowClosing(event: WindowEvent?) {
@@ -114,7 +127,7 @@ internal class DesktopWindow(private val files: AppFiles) {
             }, BorderLayout.CENTER)
         }
         frame.minimumSize = Dimension(1000, 670)
-        frame.setSize(1220, 805)
+        frame.setSize(1320, 830)
         frame.setLocationRelativeTo(null)
         frame.isVisible = true
         runtime.journal.info("Панель", "Панель открыта. Версия ${BuildInfo.version}.")
@@ -150,18 +163,29 @@ internal class DesktopWindow(private val files: AppFiles) {
     }
 
     private fun navigation(): JPanel {
-        val dark = Color(0x102c32)
-        val neutral = Color(0xc0d7d2)
-        val brand = label("ТИПОГРАФИЯ", 13f, true, neutral)
-        val heading = label("Панель", 29f, true, Color.WHITE)
         val nav = column().apply {
             isOpaque = true
-            background = dark
-            border = EmptyBorder(31, 17, 15, 17)
-            preferredSize = Dimension(200, 470)
-            add(brand)
-            add(heading)
-            space(34)
+            background = Color.WHITE
+            border = BorderFactory.createCompoundBorder(BorderFactory.createMatteBorder(0, 0, 0, 1, line),
+                EmptyBorder(18, 14, 14, 14))
+            preferredSize = Dimension(198, 510)
+            val elephant = JLabel().apply {
+                DesktopWindow::class.java.getResource("/img/slon.png")?.let {
+                    icon = ImageIcon(ImageIcon(it).image.getScaledInstance(54, 54, java.awt.Image.SCALE_SMOOTH))
+                }
+            }
+            add(JPanel(BorderLayout(8, 0)).apply {
+                isOpaque = false
+                alignmentX = Component.LEFT_ALIGNMENT
+                maximumSize = Dimension(Int.MAX_VALUE, 60)
+                add(elephant, BorderLayout.WEST)
+                add(column().apply {
+                    space(6)
+                    add(label(saved.shop, 21f, true))
+                    add(label("Панель типографии", 11.5f, color = muted))
+                }, BorderLayout.CENTER)
+            })
+            space(20)
         }
         val entries = listOf(
             Page("Обзор", "Работа бота", "Состояние Telegram и показатели с первого запуска на этом компьютере.", overview()),
@@ -169,27 +193,41 @@ internal class DesktopWindow(private val files: AppFiles) {
             Page("Модели", "Модели ИИ", "Короткие вопросы идут быстрой модели, сложные — экспертной. У каждой свой провайдер.", pageBody(split(fast.panel, smart.panel))),
             Page("Изображения", "Генерация изображений", "Подключите отдельную модель для кнопки «Придумать дизайн» в Telegram.",
                 pageBody(images.panel, card(note("OpenAI и совместимый сервер должны поддерживать /images/generations с ответом b64_json. Для GigaChat выберите модель с генерацией изображений.")))),
-            Page("Прайс", "Прайс-лист", "Изменяйте ставки калькулятора или добавляйте новые позиции со своей единицей расчёта.", priceTabs),
-            Page("Журнал", "Журнал событий", "Запуск, подключение Telegram, доставка и ошибки моделей. Последние 300 событий на этом ПК.", journal),
-            Page("Диалоги", "Переписка с клиентами", "Здесь сохраняются новые сообщения, ответы бота и менеджера. История хранится на этом ПК.", chats),
-            Page("Автоответы", "Автоответы", "Сначала проверяются ваши ответы сверху вниз. Среди готовых ответов выбирается самый точный по фразе.", pageBody(card(originalFaqs), faqs)),
+            Page("Прайс", "Прайс-лист", "Изменяйте ставки калькулятора или добавляйте новые позиции со своей единицей расчёта.", prices),
+            Page("Журнал", "Журнал событий", "Запуск, подключение Telegram, доставка и ошибки моделей. Отфильтруйте события по коду HTTP, источнику или номеру запроса.", journal),
+            Page("Заказы", "Заказы Telegram", "Открытые, завершённые и отменённые заказы с ответственными и контактами.", orders),
+            Page("Диалоги", "Переписка с клиентами", "Выберите клиента и отправьте ответ прямо из панели.", chats),
+            Page("Автоответы", "Автоответы", "Сначала проверяются ваши ответы сверху вниз. Среди готовых ответов выбирается самый точный по фразе.", faqPage),
             Page("Сценарии", "Сценарии заявок", "Соберите вопросы по услуге. Клиент проверит ответы, а заявка уйдёт менеджеру.", flows),
             Page("Оформление", "Оформление бота", "Эти тексты видят клиенты в меню и в разделе «Контакты и макеты».", profile())
         )
-        entries.forEach { entry ->
+        val order = listOf("Обзор", "Заказы", "Диалоги", "Прайс", "Автоответы", "Сценарии", "Telegram",
+            "Модели", "Изображения", "Оформление", "Журнал")
+        entries.sortedBy { order.indexOf(it.tab) }.forEach { entry ->
             val toggle = JToggleButton(entry.tab).apply {
                 horizontalAlignment = SwingConstants.LEFT
-                foreground = Color.WHITE
-                background = Color(0x1e4249)
+                foreground = ink
+                background = Color.WHITE
                 isOpaque = true
-                margin = Insets(9, 12, 9, 12)
+                margin = Insets(8, 12, 8, 12)
                 alignmentX = Component.LEFT_ALIGNMENT
-                maximumSize = Dimension(Int.MAX_VALUE, 42)
-                addActionListener { cardLayout.show(pages, entry.tab) }
+                maximumSize = Dimension(Int.MAX_VALUE, 38)
+                minimumSize = Dimension(148, 32)
+                addItemListener {
+                    background = if (isSelected) accentPale else Color.WHITE
+                    foreground = if (isSelected) accent else ink
+                    font = font.deriveFont(if (isSelected) Font.BOLD else Font.PLAIN)
+                }
+                addActionListener {
+                    activePage = entry.tab
+                    cardLayout.show(pages, entry.tab)
+                    if (entry.tab == "Заказы") orders.refresh()
+                }
             }
             sections.add(toggle)
+            navigationButtons[entry.tab] = toggle
             nav.add(toggle)
-            nav.space(5)
+            nav.space(4)
             pages.add(page(entry), entry.tab)
             if (entry.tab == if (saved.token.isBlank()) "Telegram" else "Обзор") toggle.doClick(0)
         }
@@ -206,7 +244,7 @@ internal class DesktopWindow(private val files: AppFiles) {
             space(5)
             add(note(info.subtitle).apply { alignmentX = Component.LEFT_ALIGNMENT })
         }, BorderLayout.NORTH)
-        add(if (info.body === priceTabs || info.body === flows || info.body === chats || info.body === journal) info.body else scroll(info.body).apply {
+        add(if (info.body === prices || info.body === flows || info.body === chats || info.body === journal || info.body === orders || info.body === faqPage) info.body else scroll(info.body).apply {
             viewport.background = paper
         }, BorderLayout.CENTER)
     }
@@ -311,7 +349,7 @@ internal class DesktopWindow(private val files: AppFiles) {
 
     private fun save() {
         val settings = check { settings() } ?: return
-        val catalog = check { prices.value().withCustomItems(customPrices.value()) } ?: return
+        val catalog = check { prices.value() } ?: return
         background("Сохраняю настройки…",
             if (runtime.startedAt == null) "Настройки сохранены." else "Настройки сохранены. Нажмите «Применить и перезапустить».") {
             catalog.save(catalogFile)
@@ -321,7 +359,7 @@ internal class DesktopWindow(private val files: AppFiles) {
 
     private fun start() {
         val settings = check { settings().also { it.validateTelegram() } } ?: return
-        val catalog = check { prices.value().withCustomItems(customPrices.value()) } ?: return
+        val catalog = check { prices.value() } ?: return
         if (runtime.startedAt != null && JOptionPane.showConfirmDialog(frame,
                 "При применении настроек клиенты начнут незаконченные диалоги заново. Применить настройки?",
                 "Перезапуск бота", JOptionPane.OK_CANCEL_OPTION) != JOptionPane.OK_OPTION) return
@@ -337,7 +375,7 @@ internal class DesktopWindow(private val files: AppFiles) {
         background("Проверяю подключение к модели…", "Модель ответила на тестовый запрос.") {
             settings.validate()
             require(settings.provider != Provider.OFF) { "Выберите провайдера." }
-            runBlocking { HttpModelService(settings).generateWithHistory("Ответь словом «Готово».", emptyList(), "Проверка связи.") }
+            runBlocking { HttpModelService(settings) { runtime.journal.modelAttempt("Проверка модели", it) }.generateWithHistory("Ответь словом «Готово».", emptyList(), "Проверка связи.") }
         }
     }
 
@@ -345,7 +383,7 @@ internal class DesktopWindow(private val files: AppFiles) {
         background("Проверяю генерацию. Платный провайдер может списать стоимость изображения…", "") {
             settings.validate()
             require(settings.provider != Provider.OFF) { "Выберите провайдера изображений." }
-            val image = runBlocking { HttpModelService(settings).generateImage("Минималистичный синий цветок на белом фоне.") }
+            val image = runBlocking { HttpModelService(settings) { runtime.journal.modelAttempt("Проверка изображений", it) }.generateImage("Минималистичный синий цветок на белом фоне.") }
                 ?: error("Провайдер не вернул изображение. Проверьте возможности модели.")
             requireNotNull(javax.imageio.ImageIO.read(image.inputStream())) { "Получен неподдерживаемый формат изображения." }
         }.whenDone { bitmap ->
@@ -360,7 +398,8 @@ internal class DesktopWindow(private val files: AppFiles) {
 
     private fun refreshStatus() {
         chats.refresh()
-        journal.refresh()
+        if (activePage == "Заказы") orders.refresh()
+        if (activePage == "Журнал") journal.refresh()
         val started = runtime.startedAt
         val running = started != null
         openBot.isEnabled = (verifiedBot ?: runtime.username)?.startsWith('@') == true

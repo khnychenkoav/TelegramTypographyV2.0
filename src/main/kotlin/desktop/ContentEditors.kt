@@ -7,45 +7,103 @@ import javax.swing.*
 
 internal class FaqEditor(initial: List<Faq>, private val availableFlows: () -> List<OrderFlow>) : JPanel(BorderLayout(0, 12)) {
     private val items = initial.toMutableList()
-    private val list = JList<String>().apply { selectionMode = ListSelectionModel.SINGLE_SELECTION }
-    private val preview = area("", 8).apply { isEditable = false }
+    private var shown = emptyList<Int>()
+    private val list = JList<String>().apply {
+        selectionMode = ListSelectionModel.SINGLE_SELECTION
+        fixedCellHeight = 34
+        selectionBackground = accentPale
+        selectionForeground = ink
+    }
+    private val query = field().apply {
+        columns = 22
+        putClientProperty("JTextField.placeholderText", "Фраза, ответ или услуга")
+    }
+    private val scope = JComboBox(arrayOf("Все ответы", "Свои и изменённые", "Из комплекта"))
+    private val count = label("", 13f, color = muted)
+    private val details = label("Выберите автоответ", 13f, true, muted)
+    private val preview = area("", 8).apply { isEditable = false; background = java.awt.Color.WHITE }
+    private val editButton = action("Изменить") { edit(selected()) }
+    private val removeButton = action("Удалить") {
+        val index = selected()
+        if (index >= 0 && JOptionPane.showConfirmDialog(this, "Удалить выбранный автоответ?",
+                "Удаление автоответа", JOptionPane.OK_CANCEL_OPTION) == JOptionPane.OK_OPTION) {
+            items.removeAt(index)
+            refresh(index.coerceAtMost(items.lastIndex))
+        }
+    }
 
     init {
         isOpaque = false
         list.accessibleContext.accessibleName = "Автоответы"
-        list.addListSelectionListener {
-            preview.text = items.getOrNull(list.selectedIndex)?.answer.orEmpty()
-            preview.caretPosition = 0
-        }
-        add(row(action("Добавить автоответ", true) { edit(-1) }, action("Изменить") { edit(list.selectedIndex, false) },
-            action("Удалить") {
-                val index = list.selectedIndex
-                if (index >= 0) { items.removeAt(index); refresh(index.coerceAtMost(items.lastIndex)) }
-            }, action("Выше") { move(-1) }, action("Ниже") { move(1) }), BorderLayout.NORTH)
-        add(split(card(label("Фразы клиента", 16f, true), scroll(list).apply { preferredSize = Dimension(350, 260) }),
-            card(label("Ответ в Telegram", 16f, true), scroll(preview))), BorderLayout.CENTER)
+        list.addListSelectionListener { if (!it.valueIsAdjusting) updatePreview() }
+        list.addMouseListener(object : java.awt.event.MouseAdapter() {
+            override fun mouseClicked(event: java.awt.event.MouseEvent) {
+                if (event.clickCount == 2) edit(selected())
+            }
+        })
+        add(column().apply {
+            add(row(action("Добавить автоответ", true) { edit(-1, true) }, editButton, removeButton,
+                action("Выше") { move(-1) }, action("Ниже") { move(1) }))
+            space(8)
+            add(row(query, scope, count))
+        }, BorderLayout.NORTH)
+        add(split(card(label("Фразы клиента", 16f, true), scroll(list).apply {
+            preferredSize = Dimension(350, 260)
+            horizontalScrollBarPolicy = JScrollPane.HORIZONTAL_SCROLLBAR_NEVER
+        }),
+            card(label("Ответ в Telegram", 16f, true), details, Box.createVerticalStrut(8), scroll(preview))), BorderLayout.CENTER)
+        query.document.addDocumentListener(onChange { refresh(selected()) })
+        scope.addActionListener { refresh(selected()) }
         refresh(0)
     }
 
+    private fun selected() = shown.getOrNull(list.selectedIndex) ?: -1
+
+    private fun updatePreview() {
+        val faq = items.getOrNull(selected())
+        val linked = faq?.flowId?.let { id -> availableFlows().firstOrNull { it.id == id }?.name }
+        details.text = if (faq == null) "Выберите автоответ" else
+            (if (faq.exact) "Точное совпадение" else "По фразе") + (linked?.let { " · заявка: $it" } ?: "")
+        details.toolTipText = details.text
+        preview.text = faq?.answer.orEmpty()
+        preview.caretPosition = 0
+        editButton.isEnabled = faq != null
+        removeButton.isEnabled = faq != null
+    }
+
     private fun refresh(index: Int) {
-        list.setListData(items.map { it.triggers.joinToString(" · ") }.toTypedArray())
-        if (index in items.indices) list.selectedIndex = index else preview.text = ""
+        val text = query.text.trim()
+        val flows = availableFlows().associateBy(OrderFlow::id)
+        shown = items.indices.filter { position ->
+            val item = items[position]
+            val allowed = when (scope.selectedIndex) {
+                1 -> !AzarinDefaults.isPreset(item)
+                2 -> AzarinDefaults.isPreset(item)
+                else -> true
+            }
+            allowed && (item.answer.contains(text, true) || item.triggers.any { it.contains(text, true) } ||
+                flows[item.flowId]?.name?.contains(text, true) == true)
+        }
+        list.setListData(shown.map { items[it].triggers.take(3).joinToString(" · ") }.toTypedArray())
+        val row = shown.indexOf(index)
+        if (shown.isNotEmpty()) list.selectedIndex = row.coerceAtLeast(0)
+        count.text = "${shown.size} из ${items.size}"
+        updatePreview()
     }
 
     private fun move(delta: Int) {
-        val index = list.selectedIndex
-        val destination = index + delta
-        if (index in items.indices && destination in items.indices) {
-            items.add(destination, items.removeAt(index))
-            refresh(destination)
-        }
+        val source = list.selectedIndex
+        val index = shown.getOrNull(source) ?: return
+        val destination = shown.getOrNull(source + delta) ?: return
+        java.util.Collections.swap(items, index, destination)
+        refresh(destination)
     }
 
     private data class FaqLink(val id: String?, val name: String) {
         override fun toString() = name
     }
 
-    private fun edit(index: Int, add: Boolean = true) {
+    private fun edit(index: Int, add: Boolean = false) {
         if (index < 0 && !add) return
         val entry = items.getOrNull(index)
         val triggers = area(entry?.triggers?.joinToString("\n").orEmpty(), 4)
@@ -53,17 +111,25 @@ internal class FaqEditor(initial: List<Faq>, private val availableFlows: () -> L
         val exact = JCheckBox("Совпадение со всем сообщением", entry?.exact ?: false)
         val choices = listOf(FaqLink(null, "Без кнопки заявки")) + availableFlows().map { FaqLink(it.id, it.name) }
         val link = JComboBox(choices.toTypedArray()).apply { selectedItem = choices.firstOrNull { it.id == entry?.flowId } ?: choices.first() }
-        val form = fields("Фразы, по одной на строку" to scroll(triggers), "Ответ" to scroll(answer), "Условие" to exact,
-            "Кнопка «Оформить заявку»" to link)
+        val help = note("Одна фраза на строку. Кнопка заявки ведёт клиента к вопросам по выбранной услуге.")
+        val form = pageBody(help, fields("Фразы клиента" to scroll(triggers), "Ответ" to scroll(answer),
+            "Условие совпадения" to exact, "Кнопка «Оформить заявку»" to link))
         while (confirm(this, form, if (entry == null) "Новый автоответ" else "Изменить автоответ")) {
-            val phrases = triggers.text.lineSequence().map(String::trim).filter(String::isNotBlank).distinct().toList()
+            val phrases = triggers.text.lineSequence().map(String::trim).filter(String::isNotBlank)
+                .distinctBy(String::lowercase).toList()
             if (phrases.isEmpty() || answer.text.trim().length !in 1..3500) {
                 warn(this, "Добавьте фразу и ответ до 3500 символов.")
                 continue
             }
             val replacement = Faq(phrases, answer.text.trim(), exact.isSelected, (link.selectedItem as FaqLink).id)
-            if (entry == null) { items.add(replacement); refresh(items.lastIndex) }
-            else { items[index] = replacement; refresh(index) }
+            val target = if (entry == null) items.size else index
+            if (entry == null) items.add(replacement) else items[index] = replacement
+            refresh(target)
+            if (target !in shown) {
+                query.text = ""
+                scope.selectedIndex = 0
+                refresh(target)
+            }
             return
         }
     }
@@ -271,7 +337,7 @@ internal class FlowEditor(initial: List<OrderFlow>) : JPanel(BorderLayout(0, 12)
     fun value() = items.toList()
 }
 
-private fun confirm(parent: Component, content: JComponent, title: String): Boolean =
+internal fun confirm(parent: Component, content: JComponent, title: String): Boolean =
     JOptionPane.showConfirmDialog(parent, content, title, JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE) == JOptionPane.OK_OPTION
 
 internal fun warn(parent: Component, text: String) {

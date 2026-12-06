@@ -14,6 +14,15 @@ data class PriceRow(val document: String, val path: List<String>, val group: Str
 class PriceCatalog(val documents: JsonObject) {
     val customItems = documents["custom_items"]?.let { AppFiles.json.decodeFromJsonElement(customSerializer, it) }.orEmpty()
 
+    val customUnits = documents["custom_units"]?.let { AppFiles.json.decodeFromJsonElement(unitSerializer, it) }.orEmpty()
+
+    fun withCustomUnits(units: List<CustomPriceUnit>): PriceCatalog {
+        require(units.size <= 50 && units.map { it.name.lowercase() }.distinct().size == units.size) { "Проверьте список единиц измерения." }
+        units.forEach(CustomPriceUnit::validate)
+        return PriceCatalog(JsonObject(documents +
+            ("custom_units" to AppFiles.json.encodeToJsonElement(unitSerializer, units))))
+    }
+
     fun withCustomItems(items: List<CustomPriceItem>): PriceCatalog {
         require(items.size <= 100 && items.map { it.id }.distinct().size == items.size) { "Проверьте список дополнительных позиций." }
         items.forEach(CustomPriceItem::validate)
@@ -58,7 +67,12 @@ class PriceCatalog(val documents: JsonObject) {
                         val from = tier.getValue("from").jsonPrimitive.content
                         val to = tier.getValue("to").jsonPrimitive.content
                         val label = if (from == to) from else "$from–$to"
-                        visit(tier, path + index.toString(), "$label ${if (document == "products") "шт." else "мм"}")
+                        val unit = when {
+                            document != "products" -> "мм"
+                            path.firstOrNull() == "digital_printing" -> "лист."
+                            else -> "шт."
+                        }
+                        visit(tier, path + index.toString(), "$label $unit")
                     }
                     is JsonPrimitive -> if (!value.isString && value.doubleOrNull != null) {
                         val group = when (document) {
@@ -88,6 +102,7 @@ class PriceCatalog(val documents: JsonObject) {
     fun save(file: Path) = AppFiles.write(file, AppFiles.json.encodeToString(JsonObject.serializer(), documents))
 
     companion object {
+        private val unitSerializer = ListSerializer(CustomPriceUnit.serializer())
         private val customSerializer = ListSerializer(CustomPriceItem.serializer())
         private val structural = setOf("badges", "digital_printing", "types", "paper_type", "general_rules",
             "cutting", "printing", "prices_by_material", "prices", "surcharges", "price_per_item", "price", "price_per_meter")
