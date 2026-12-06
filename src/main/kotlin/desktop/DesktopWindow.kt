@@ -100,6 +100,10 @@ internal class DesktopWindow(private val files: AppFiles) {
     private val chats = ChatsPanel(runtime.chats, { runtime.startedAt != null || worker?.started != null }) { chat, body ->
         if (runtime.startedAt != null) runtime.sendPanelReply(chat, body) else localWorker.request(chat, body)
     }
+    private val analytics = UsagePanel(runtime.usage, runtime.chats, { runtime.panelBook(String(token.password))?.scope }) { chat ->
+        if (runtime.startedAt == null && localWorker.status() != null) localWorker.request(null, "clear-context:$chat")
+        else runtime.clearPanelContext(String(token.password), chat)
+    }
     private val journal = JournalPanel(runtime.journal, ::status)
     private val orders = OrdersPanel({ runtime.panelOrders(String(token.password)) }) { chat ->
         navigationButtons["Диалоги"]?.doClick(0)
@@ -223,6 +227,7 @@ internal class DesktopWindow(private val files: AppFiles) {
             space(13)
         }
         val entries = listOf(
+            Page("Аналитика", "Расход моделей и контекст", "Последние 24 часа, 7 и 30 дней. Оценочные токены показаны отдельно.", analytics),
             Page("Обзор", "Работа бота", "Состояние Telegram и показатели с первого запуска на этом компьютере.", overview()),
             Page("Telegram", "Подключение Telegram", "Проверьте токен, затем укажите чат, куда должны приходить заявки.", telegram()),
             Page("Модели", "Модели ИИ", "Короткие вопросы идут быстрой модели, сложные — экспертной. У каждой свой провайдер.", pageBody(split(fast.panel, smart.panel))),
@@ -239,7 +244,7 @@ internal class DesktopWindow(private val files: AppFiles) {
             Page("Оформление", "Оформление бота", "Тексты и картинки, которые клиенты видят в Telegram.", profile())
         )
         val groups = listOf(
-            "Работа" to linkedMapOf("Обзор" to BrandIcon.OVERVIEW, "Заказы" to BrandIcon.ORDERS,
+            "Работа" to linkedMapOf("Обзор" to BrandIcon.OVERVIEW, "Аналитика" to BrandIcon.JOURNAL, "Заказы" to BrandIcon.ORDERS,
                 "Менеджеры" to BrandIcon.MANAGERS, "Клиенты" to BrandIcon.CLIENTS, "Диалоги" to BrandIcon.CHAT),
             "Каталог и тексты" to linkedMapOf("Прайс" to BrandIcon.PRICE, "Автоответы" to BrandIcon.FAQ,
                 "Сценарии" to BrandIcon.FLOW, "Оформление" to BrandIcon.SHOP),
@@ -260,6 +265,7 @@ internal class DesktopWindow(private val files: AppFiles) {
                         cardLayout.show(pages, entry.tab)
                         if (entry.tab == "Заказы") orders.refresh()
                         if (entry.tab == "Менеджеры") managers.refresh()
+                        if (entry.tab == "Аналитика") analytics.refresh()
                         if (entry.tab == "Клиенты") clients.refresh()
                     }
                 }
@@ -291,7 +297,7 @@ internal class DesktopWindow(private val files: AppFiles) {
         headline.space(5)
         headline.add(note(info.subtitle).apply { alignmentX = Component.LEFT_ALIGNMENT })
         add(headline, BorderLayout.NORTH)
-        val ownScrolling = info.body in listOf(prices, flows, chats, journal, orders, faqPage, managers, clients) ||
+        val ownScrolling = info.body in listOf(prices, flows, chats, journal, orders, faqPage, managers, clients, analytics) ||
             info.body is JTabbedPane
         add(if (ownScrolling) info.body else pageScroll(info.body), BorderLayout.CENTER)
     }
@@ -466,6 +472,7 @@ internal class DesktopWindow(private val files: AppFiles) {
         chats.refresh()
         if (activePage == "Заказы") orders.refresh()
         if (activePage == "Менеджеры") managers.refresh()
+        if (activePage == "Аналитика" && firstTick % 5 == 0) analytics.refresh()
         if (activePage == "Клиенты") clients.refresh()
         if (activePage == "Журнал") journal.refresh()
         val started = runtime.startedAt ?: worker?.started?.let(Instant::ofEpochMilli)

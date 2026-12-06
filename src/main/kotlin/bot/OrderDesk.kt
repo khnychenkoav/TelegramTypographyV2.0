@@ -21,9 +21,11 @@ internal class OrderDesk(
     private val support: SupportInbox,
     private val archive: ChatArchive,
     private val managerChat: Long,
+    private val inbox: ManagerInbox,
     private val notesFor: (Long) -> String,
     private val onSummary: (Bot, WorkOrder, String) -> Unit,
     private val onStatus: (Bot, WorkOrder, String) -> Boolean,
+    private val onEstimate: (Bot, WorkOrder, String, String) -> Boolean,
     private val onDeliveryError: () -> Unit
 ) {
     fun queue(bot: Bot, page: Int = 0) {
@@ -69,8 +71,17 @@ internal class OrderDesk(
             }
             "claim" -> {
                 val owned = book.claim(id, manager)
-                answer(if (owned != null) "Карточка закреплена за вами." else unavailable(record))
-                if (owned != null) show(env.bot, owned)
+                answer(if (owned != null) "Карточка закреплена за вами."
+                    else if (record.awaitingEstimate) "Сначала отправьте клиенту ориентировочную цену." else unavailable(record))
+                if (owned != null) {
+                    inbox.handled(owned.client)
+                    show(env.bot, owned)
+                }
+            }
+            "estimate" -> {
+                if (!record.isOrder || book.assignForReply(id, manager) == null) { answer(unavailable(record)); return }
+                answer()
+                post(env.bot, "Ответьте на это сообщение строкой «Цена: 1200». Бот отправит клиенту ориентировочную стоимость.\n\nРедактирование::$id::", client = record.client)
             }
             "status" -> {
                 if (record.owner?.id != manager.id) { answer(unavailable(record)); return }
@@ -85,7 +96,7 @@ internal class OrderDesk(
             "edit" -> {
                 if (record.owner?.id != manager.id || record.status.closed) { answer(unavailable(record)); return }
                 answer()
-                post(env.bot, "Ответьте на это сообщение, указав только поля, которые меняются.\n\nЦена: 1200,00\nМакет: final-v3.pdf\nПараметры: согласованные материал, тираж и отделка\nАдрес: адрес пункта выдачи\nКогда: согласованное время выдачи\nЗаметка: внутренний комментарий\n\nРедактирование::${record.number}::")
+                post(env.bot, "Ответьте на это сообщение, указав только поля, которые меняются.\n\nЦена: 1200,00\nМакет: final-v3.pdf\nПараметры: согласованные материал, тираж и отделка\nАдрес: адрес пункта выдачи\nКогда: согласованное время выдачи\nЗаметка: внутренний комментарий\n\nРедактирование::${record.number}::", client = record.client)
             }
             "summary" -> {
                 answer()
@@ -98,7 +109,7 @@ internal class OrderDesk(
                     answer()
                     val rows = book.managers(manager.id).map { listOf(orderButton(it.name, "$PREFIX:transfer:$id:${it.id}")) }
                     post(env.bot, "${record.code}. Кому передать карточку? Здесь появятся коллеги, которые уже брали обращения.",
-                        InlineKeyboardMarkup.create(rows + listOf(listOf(orderButton("Вернуть в свободную очередь", "$PREFIX:transfer:$id:free")))))
+                        InlineKeyboardMarkup.create(rows + listOf(listOf(orderButton("Вернуть в свободную очередь", "$PREFIX:transfer:$id:free")))), client = record.client)
                 } else {
                     val recipient = mode.toLongOrNull()
                     if (mode != "free" && recipient == null) { answer("Менеджер не найден."); return }
@@ -117,33 +128,37 @@ internal class OrderDesk(
 
     fun editFromReply(bot: Bot, anchor: String, manager: Long, text: String?): Boolean {
         val number = Regex("""Редактирование::(\d+)::$""").find(anchor)?.groupValues?.get(1)?.toLongOrNull() ?: return false
+        val target = book.get(number)?.client
         val fields = text.orEmpty().lineSequence().mapNotNull { line ->
             val colon = line.indexOf(':')
             if (colon < 1) null else line.substring(0, colon).trim().lowercase() to line.substring(colon + 1).trim()
         }.toMap()
         val amount = fields["цена"]
-        val price = amount?.replace(" ", "")?.replace(',', '.')?.takeIf {
-            it.matches(Regex("""\d{1,9}(\.\d{1,2})?"""))
-        }?.replace('.', ',')
+        val price = rubleEstimate(amount)
         val artwork = fields["макет"]?.takeIf { it.length in 1..160 }
         val confirmed = fields["параметры"]?.takeIf { it.length in 1..900 }
         val address = fields["адрес"]?.takeIf { it.length in 1..220 }
         val pickupTime = fields["когда"]?.takeIf { it.length in 1..160 }
         val note = fields["заметка"]?.takeIf { it.length in 1..800 }
         if (amount != null && price == null || price == null && artwork == null && note == null && confirmed == null && address == null && pickupTime == null) {
-            post(bot, "Укажите хотя бы одно поле. Для цены подойдёт число, например «Цена: 1200,00».")
+            post(bot, "Укажите хотя бы одно поле. Для цены подойдёт число, например «Цена: 1200,00».", client = target)
             return true
         }
         val updated = book.updateDetails(number, manager, price, artwork, note, confirmed, address, pickupTime)
-        if (updated == null) post(bot, "Редактировать эту карточку может текущий ответственный, пока заказ открыт.")
-        else show(bot, updated)
+        if (updated == null) post(bot, "Редактировать эту карточку может текущий ответственный, пока заказ открыт.", client = target)
+        else if (price != null && !onEstimate(bot, updated, price, "Менеджер")) {
+            post(bot, "Оценка пока не доставлена. Чтобы открыть работу, повторите отправку цены.", client = target)
+        } else {
+            if (price != null) inbox.handled(updated.client)
+            show(bot, book.get(number) ?: updated)
+        }
         return true
     }
 
     private fun reopen(order: WorkOrder, manager: OrderOwner): WorkOrder? = synchronized(support) {
         val token = support.token(order.client)
         if (token != null && token != order.dialog) return@synchronized null
-        val owned = book.claim(order.number, manager) ?: return@synchronized null
+        val owned = book.assignForReply(order.number, manager) ?: return@synchronized null
         if (token != null) return@synchronized owned
         val fresh = support.newToken()
         val updated = book.bindDialog(owned.number, fresh) ?: return@synchronized null
@@ -158,15 +173,16 @@ internal class OrderDesk(
         if (managerChat == 0L) return@synchronized false
         val token = support.newToken()
         val updated = book.bindDialog(record.number, token) ?: return@synchronized false
-        val delivered = bot.sendMessage(ChatId.fromId(managerChat),
+        val delivered = inbox.post(bot, updated.client,
             "Клиент хочет обсудить заказ ${updated.code}.\nОтветственный: ${updated.owner?.name ?: "не назначен"}\n\n${orderAnchor(updated)}",
-            replyMarkup = InlineKeyboardMarkup.create(listOf(
+            markup = InlineKeyboardMarkup.create(listOf(
                 orderButton("Открыть диалог", "${KeyboardFactory.MANAGER_OPEN_PREFIX}${updated.client}:$token"),
                 orderButton("Карточка", "$PREFIX:view:${updated.number}")
-            ))).fold({ true }, { false })
+            )))
         if (delivered) {
             if (current != null && support.close(updated.client, current)) book.closeInquiry(updated.client, current)
             support.open(updated.client, token)
+            inbox.received(updated.client)
         } else onDeliveryError()
         delivered
     }
@@ -181,8 +197,8 @@ internal class OrderDesk(
         val message = env.callbackQuery.message
         if (message?.text?.contains("Выберите новый статус.") == true) {
             env.bot.editMessageText(ChatId.fromId(managerChat), message.messageId, text = text, replyMarkup = markup)
-                .fold({}, { post(env.bot, text, markup) })
-        } else post(env.bot, text, markup)
+                .fold({}, { post(env.bot, text, markup, record.client) })
+        } else post(env.bot, text, markup, record.client)
         if (record.isOrder && record.status.clientVisible) {
             val pickup = if (record.status == OrderStatus.READY && record.pickupAddress == null && record.pickupTime == null)
                 "\nАдрес и время выдачи можно уточнить у менеджера." else ""
@@ -192,16 +208,16 @@ internal class OrderDesk(
                     orderNumber = record.number, orderScope = book.scope) }.onFailure { onDeliveryError() }
             } else {
                 onDeliveryError()
-                post(env.bot, "${record.code}. Статус сохранён, но Telegram не доставил уведомление клиенту.")
+                post(env.bot, "${record.code}. Статус сохранён, но Telegram не доставил уведомление клиенту.", client = record.client)
             }
         }
     }
 
     private fun showStatuses(bot: Bot, record: WorkOrder) {
         val choices = nextStatuses(record)
-        if (choices.isEmpty()) { post(bot, "Для ${record.code} сейчас нет доступных переходов."); return }
+        if (choices.isEmpty()) { post(bot, "Для ${record.code} сейчас нет доступных переходов.", client = record.client); return }
         post(bot, "${record.code} · ${record.status.label}\nВыберите новый статус.",
-            InlineKeyboardMarkup.create(choices.map { listOf(orderButton(it.label, "$PREFIX:status:${record.number}:${it.name}")) }))
+            InlineKeyboardMarkup.create(choices.map { listOf(orderButton(it.label, "$PREFIX:status:${record.number}:${it.name}")) }), record.client)
     }
 
     private fun show(bot: Bot, record: WorkOrder) {
@@ -212,7 +228,8 @@ internal class OrderDesk(
                 orderButton("Завершить диалог", "${KeyboardFactory.MANAGER_CLOSE_PREFIX}${record.client}:${record.dialog}")))
             if (!record.status.closed) {
                 if (!active && support.token(record.client) == null) add(listOf(orderButton("Возобновить диалог", "$PREFIX:dialog:$id")))
-                if (record.owner == null) add(listOf(orderButton("Взять в работу", "$PREFIX:claim:$id")))
+                if (record.awaitingEstimate) add(listOf(orderButton("Отправить оценку", "$PREFIX:estimate:$id")))
+                else if (record.status == OrderStatus.NEW || record.owner == null) add(listOf(orderButton("Взять в работу", "$PREFIX:claim:$id")))
                 else {
                     add(listOf(orderButton("Статус", "$PREFIX:status:$id"), orderButton("Передать коллеге", "$PREFIX:transfer:$id")))
                     if (record.isOrder) add(listOf(orderButton("Согласованные параметры", "$PREFIX:edit:$id")))
@@ -224,11 +241,11 @@ internal class OrderDesk(
         val notes = notesFor(record.client).take(850)
         val details = listOf(record.managerSummary().take(if (notes.isBlank()) 3800 else 2840), notes)
             .filter(String::isNotBlank).joinToString("\n\n")
-        post(bot, details + tail, InlineKeyboardMarkup.create(rows))
+        post(bot, details + tail, InlineKeyboardMarkup.create(rows), record.client)
     }
 
-    private fun post(bot: Bot, text: String, markup: InlineKeyboardMarkup? = null) {
-        bot.sendMessage(ChatId.fromId(managerChat), text, replyMarkup = markup).fold({}, { onDeliveryError() })
+    private fun post(bot: Bot, text: String, markup: InlineKeyboardMarkup? = null, client: Long? = null) {
+        if (!inbox.post(bot, client, text, markup)) onDeliveryError()
     }
 
     private fun summary(bot: Bot, record: WorkOrder) {
@@ -243,6 +260,6 @@ internal class OrderDesk(
 
     companion object {
         const val PREFIX = "orders"
-        private const val PAGE_SIZE = 8
+        private const val PAGE_SIZE = 4
     }
 }

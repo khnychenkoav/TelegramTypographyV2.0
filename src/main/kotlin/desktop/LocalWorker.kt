@@ -111,7 +111,12 @@ internal class LocalWorker(private val directory: Path, private val db: LocalDat
                                 else when (body) {
                                     "reload" -> { reload(); startupIssue.set("") }
                                     "stop" -> { bot.stop(); startupIssue.set("") }
-                                    else -> throw OperationMessage("Команда фонового бота не распознана.")
+                                    else -> {
+                                        val target = body.takeIf { it.startsWith("clear-context:") }
+                                            ?.substringAfter(':')?.toLongOrNull()?.takeIf { it > 0 }
+                                            ?: throw OperationMessage("Команда фонового бота не распознана.")
+                                        bot.clearPanelContext(files.readSettings().token, target)
+                                    }
                                 }
                                 "OK"
                             }.getOrElse { diagnosticReason(it) }

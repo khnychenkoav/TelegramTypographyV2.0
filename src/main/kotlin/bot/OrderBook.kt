@@ -44,17 +44,23 @@ internal data class WorkOrder(
     val pickupAddress: String? = null,
     val pickupTime: String? = null,
     val updatedAt: Long = Instant.now().toEpochMilli(),
-    val closedBy: OrderOwner? = null
+    val closedBy: OrderOwner? = null,
+    val communicatedEstimate: String? = null,
+    val estimateAt: Long? = null,
+    val estimateSource: String? = null
 ) {
     val code get() = "AZ-" + number.toString().padStart(6, '0')
+    val awaitingEstimate get() = isOrder && status == OrderStatus.NEW && estimateAt == null
     fun clientSummary(): String = "$code · ${productName()}\nСтатус: ${status.label}" +
-        (price?.let { "\nСогласованная цена: $it ₽" } ?: "") +
+        (communicatedEstimate?.let { "\nОриентировочная стоимость: $it ₽" } ?: "") +
+        (price?.takeIf { estimateAt == null && status !in setOf(OrderStatus.PENDING, OrderStatus.NEW) }?.let { "\nЦена по карточке: $it ₽" } ?: "") +
         (artwork?.let { "\nВерсия макета: $it" } ?: "") +
         (pickupAddress?.let { "\nАдрес выдачи: $it" } ?: "") + (pickupTime?.let { "\nВремя выдачи: $it" } ?: "")
 
     fun managerSummary() = buildString {
         append(clientSummary())
         append("\nОтветственный: ${owner?.name ?: "не назначен"}")
+        if (awaitingEstimate) append("\nДо взятия в работу сообщите клиенту ориентировочную стоимость.")
         append("\n\n")
         append(brief)
         contact?.let { append("\n\nКонтакт: $it") }
@@ -97,13 +103,34 @@ internal class OrderBook(file: Path, private val db: LocalDatabase = LocalDataba
     fun get(number: Long): WorkOrder? = db.read { findOrders("number=? AND status <> 'PENDING'", number).singleOrNull() }
 
     @Synchronized
+    fun bySubmission(client: Long, submission: String) = db.read {
+        findOrders("client=? AND submission=? AND status <> 'PENDING'", client, submission).singleOrNull()
+    }
+
+    @Synchronized
     fun attached(client: Long, token: String): WorkOrder? =
         db.read { findOrders("client=? AND dialog=? AND status <> 'PENDING' ORDER BY number DESC LIMIT 1", client, token).firstOrNull() }
 
     @Synchronized
-    fun claim(number: Long, manager: OrderOwner): WorkOrder? = change(number) {
+    fun claim(number: Long, manager: OrderOwner): WorkOrder? = assign(number, manager, startWork = true)
+
+    @Synchronized
+    fun assignForReply(number: Long, manager: OrderOwner): WorkOrder? = assign(number, manager, startWork = false)
+
+    private fun assign(number: Long, manager: OrderOwner, startWork: Boolean): WorkOrder? = change(number) {
         if (it.status == OrderStatus.PENDING || it.status.closed || it.owner?.id?.let { id -> id != manager.id } == true) return@change null
-        it.copy(owner = manager, status = if (it.status == OrderStatus.NEW) OrderStatus.IN_WORK else it.status)
+        if (startWork && it.awaitingEstimate) return@change null
+        val next = if (it.status == OrderStatus.NEW && !it.awaitingEstimate) OrderStatus.IN_WORK else it.status
+        it.copy(owner = manager, status = next)
+    }
+
+    @Synchronized
+    fun recordEstimate(number: Long, amount: String, source: String): WorkOrder? {
+        val price = rubleEstimate(amount) ?: return null
+        return change(number) {
+            if (!it.isOrder || it.status == OrderStatus.PENDING || it.status.closed) return@change null
+            it.copy(communicatedEstimate = price, estimateAt = Instant.now().toEpochMilli(), estimateSource = source)
+        }
     }
 
     @Synchronized

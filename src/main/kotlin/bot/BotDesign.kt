@@ -39,7 +39,7 @@ internal fun ResponseHandler.requestDesign(bot: Bot, chatId: Long, text: String)
     }
     val session = sessionManager.getSession(chatId)
     val context = synchronized(session.conversationHistory) { session.conversationHistory.takeLast(4).map { it.first } }
-        .ifEmpty { archive.read(chatId, 8).first.filter { it.author == ChatAuthor.CLIENT }.map { it.text }.dropLast(1) }
+        .ifEmpty { archive.read(chatId, 8).first.filter { it.author == ChatAuthor.CLIENT && it.utc >= session.contextClearedAt }.map { it.text }.dropLast(1) }
     val request = redactLookupData(text.take(1200))
     val earlier = context.filterNot { it.startsWith("/") }.map { redactLookupData(it).take(450) }.takeLast(3)
     val available = models.select(ModelRole.SMART)
@@ -49,7 +49,9 @@ internal fun ResponseHandler.requestDesign(bot: Bot, chatId: Long, text: String)
     }
     val prompt = designBriefInstructions + earlier.takeIf(List<String>::isNotEmpty)?.joinToString("\n", "\n\nНедавние уточнения клиента:\n").orEmpty()
     val accepted = jobQueue.submit(LlmJob(chatId, prompt, emptyList(), request, ModelRole.SMART,
-        isCurrent = { sessionManager.getSession(chatId).lastClientMessageId == session.lastClientMessageId }) { answer ->
+        isCurrent = { sessionManager.getSession(chatId).let {
+            it.lastClientMessageId == session.lastClientMessageId && it.contextClearedAt == session.contextClearedAt
+        } }) { answer ->
         generateDesign(bot, chatId, visualPrompt(answer, request, earlier), fromConsultation = true)
     })
     if (!accepted) {
@@ -78,15 +80,16 @@ internal fun ResponseHandler.generateDesign(bot: Bot, chatId: Long, prompt: Stri
 
     scope.launch {
         val image = try {
-            model.generateImage(prompt)
+            model.generateImage(prompt) { usage.tokens(orders.scope, chatId, it) }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
             journal.error("Изображения", diagnosticReason(error))
             null
         }
+        if (image != null) usage.image(orders.scope, chatId)
         val afterWork = sessionManager.getSession(chatId)
-        if (afterWork.creativeOrder !== creativeOrder) return@launch
+        if (afterWork.creativeOrder !== creativeOrder || afterWork.contextClearedAt != previous.contextClearedAt) return@launch
         if (image == null) {
             metrics.add(Metric.AI_ERRORS)
             sendOrEditMessage(bot, chatId, "Не получилось создать прототип. Попробуйте чуть позже или напишите, как хотите уточнить идею.",

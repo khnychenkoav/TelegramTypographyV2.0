@@ -67,26 +67,43 @@ class KeyboardFactory(
 
 
     fun buildMainMenu(): InlineKeyboardMarkup = InlineKeyboardMarkup.create(buttons = buildList {
-        add(listOf(InlineKeyboardButton.CallbackData("Рассчитать стоимость", CALCULATE_ORDER_CALLBACK)))
-        add(listOf(InlineKeyboardButton.CallbackData("Мои заказы", "order:history:0")))
-        if (hasFlows) add(listOf(InlineKeyboardButton.CallbackData("Услуги и заявки", "flow:menu")))
-        add(listOf(InlineKeyboardButton.CallbackData("Передать макет", SEND_FILE_CALLBACK),
-            InlineKeyboardButton.CallbackData("Написать менеджеру", CONTACT_OPERATOR_CALLBACK)))
-        if (hasAi) add(listOf(InlineKeyboardButton.CallbackData("Спросить ИИ", START_CHAT_CALLBACK)))
-        if (hasImages) add(listOf(InlineKeyboardButton.CallbackData("Придумать дизайн", GENERATE_IMAGE_CALLBACK)))
-        add(listOf(InlineKeyboardButton.CallbackData("Контакты и макеты", INFO_CALLBACK)))
+        add(listOf(orderButton("Услуги и цены", "menu:shop"), orderButton("Мои заказы", "order:history:0")))
+        add(listOf(orderButton("Консультация", "menu:talk"), orderButton("Контакты", INFO_CALLBACK)))
+        add(listOf(orderButton("Настройки", "menu:settings")))
     })
+
+    fun shopMenu() = InlineKeyboardMarkup.create(buttons = buildList {
+        if (hasFlows) add(listOf(orderButton("Каталог услуг", "flow:menu")))
+        add(listOf(orderButton("Рассчитать цену", CALCULATE_ORDER_CALLBACK), orderButton("Передать макет", SEND_FILE_CALLBACK)))
+        if (hasImages) add(listOf(orderButton("Придумать дизайн", GENERATE_IMAGE_CALLBACK)))
+        add(listOf(orderButton("‹ Главное меню", BACK_TO_MAIN_MENU_CALLBACK)))
+    })
+
+    fun consultationMenu() = InlineKeyboardMarkup.create(
+        listOfNotNull(orderButton("Спросить ИИ", START_CHAT_CALLBACK).takeIf { hasAi },
+            orderButton("Менеджер", CONTACT_OPERATOR_CALLBACK)),
+        listOf(orderButton("‹ Главное меню", BACK_TO_MAIN_MENU_CALLBACK))
+    )
+
+    fun settingsMenu() = InlineKeyboardMarkup.create(
+        listOf(orderButton("Изменить имя", "pref:name"), orderButton("Очистить контекст", "pref:clear")),
+        listOf(orderButton("‹ Главное меню", BACK_TO_MAIN_MENU_CALLBACK))
+    )
+
+    fun settingsBack() = InlineKeyboardMarkup.create(listOf(orderButton("‹ Настройки", "menu:settings")))
+
+    fun confirmContextReset() = InlineKeyboardMarkup.create(
+        listOf(orderButton("Очистить", "pref:clear:yes"), orderButton("Отмена", "menu:settings"))
+    )
 
     fun aiChat(draftId: String? = null): InlineKeyboardMarkup = InlineKeyboardMarkup.create(buttons = buildList {
         if (draftId != null) add(listOf(InlineKeyboardButton.CallbackData("Отправить заявку менеджеру", "$AI_CONFIRM_PREFIX$draftId")))
-        add(listOf(InlineKeyboardButton.CallbackData("Написать менеджеру", CONTACT_OPERATOR_CALLBACK)))
-        add(listOf(InlineKeyboardButton.CallbackData("Завершить чат с ИИ", BACK_TO_MAIN_MENU_CALLBACK)))
+        add(listOf(orderButton("Менеджер", CONTACT_OPERATOR_CALLBACK), orderButton("‹ Меню", "menu:home")))
     })
 
     fun quoteOptions(labels: List<Pair<String, String>>): InlineKeyboardMarkup = InlineKeyboardMarkup.create(buttons = buildList {
         labels.forEach { (label, id) -> add(listOf(orderButton("Выбрать: $label", "ai:option:$id"))) }
-        add(listOf(orderButton("Написать менеджеру", CONTACT_OPERATOR_CALLBACK)))
-        add(listOf(orderButton("Завершить чат с ИИ", BACK_TO_MAIN_MENU_CALLBACK)))
+        add(listOf(orderButton("Менеджер", CONTACT_OPERATOR_CALLBACK), orderButton("‹ Меню", "menu:home")))
     })
 
     fun customerSupport(): InlineKeyboardMarkup = InlineKeyboardMarkup.create(
@@ -97,7 +114,8 @@ class KeyboardFactory(
     internal fun managerTicket(chatId: Long, token: String, record: WorkOrder): InlineKeyboardMarkup = InlineKeyboardMarkup.create(buttons = buildList {
         add(listOf(InlineKeyboardButton.CallbackData("Открыть диалог", "$MANAGER_OPEN_PREFIX$chatId:$token"),
             InlineKeyboardButton.CallbackData("Закрыть переписку", "$MANAGER_CLOSE_PREFIX$chatId:$token")))
-        if (record.owner == null && !record.status.closed) add(listOf(orderButton("Взять в работу", "orders:claim:${record.number}")))
+        if (record.awaitingEstimate) add(listOf(orderButton("Отправить оценку", "orders:estimate:${record.number}")))
+        else if (record.status == OrderStatus.NEW) add(listOf(orderButton("Взять в работу", "orders:claim:${record.number}")))
         add(listOf(orderButton("Карточка ${record.code}", "orders:view:${record.number}"), orderButton("Очередь", "orders:list:0")))
     })
 
@@ -112,13 +130,11 @@ class KeyboardFactory(
     })
 
     fun buildCalcProductTypeMenu(): InlineKeyboardMarkup = InlineKeyboardMarkup.create(buttons = buildList {
-        add(listOf(InlineKeyboardButton.CallbackData("Значки", CALC_PT_BADGE_CALLBACK)))
-        add(listOf(InlineKeyboardButton.CallbackData("Цифровая печать", CALC_PT_DIGITAL_PRINTING_CALLBACK)))
-        add(listOf(InlineKeyboardButton.CallbackData("Резка материалов", CALC_PT_CUTTING_CALLBACK)))
-        add(listOf(InlineKeyboardButton.CallbackData("Резка и печать", CALC_PT_CUTTING_AND_PRINTING_CALLBACK)))
+        add(listOf(orderButton("Значки", CALC_PT_BADGE_CALLBACK), orderButton("Цифровая печать", CALC_PT_DIGITAL_PRINTING_CALLBACK)))
+        add(listOf(orderButton("Резка", CALC_PT_CUTTING_CALLBACK), orderButton("Резка и печать", CALC_PT_CUTTING_AND_PRINTING_CALLBACK)))
         if (hasCustomPrices) add(listOf(InlineKeyboardButton.CallbackData("Прайс типографии", "price:list:0")))
         if (hasAi) add(listOf(InlineKeyboardButton.CallbackData("Консультация по другой услуге", CALC_PT_AI_ESTIMATION_CALLBACK)))
-        add(listOf(InlineKeyboardButton.CallbackData("Главное меню", BACK_TO_MAIN_MENU_CALLBACK)))
+        add(listOf(orderButton("‹ Услуги и цены", "menu:shop")))
     })
 
     fun buildCalcBadgeTypeMenu(): InlineKeyboardMarkup? {
@@ -183,7 +199,7 @@ class KeyboardFactory(
         return InlineKeyboardMarkup.create(buttons.chunked(2) + listOf(listOf(backButton(DEST_CALC_START))))
     }
 
-    fun buildCalcMaterialMenu(category: String): InlineKeyboardMarkup? {
+    fun buildCalcMaterialMenu(category: String, requestedPage: Int = 0): InlineKeyboardMarkup? {
         val materialsMap = when (category) {
             "wood" -> prices.materials.wood
             "plastic" -> prices.materials.plastic
@@ -199,13 +215,20 @@ class KeyboardFactory(
             return null
         }
 
-        val buttons = materialsMap.keys.map { materialKey ->
+        val pages = materialsMap.keys.chunked(6)
+        val page = requestedPage.coerceIn(pages.indices)
+        val buttons = pages[page].map { materialKey ->
             InlineKeyboardButton.CallbackData(
                 text = textProvider.get("material.$materialKey"),
                 callbackData = "$CALC_MATERIAL_PREFIX$materialKey"
             )
         }
-        return InlineKeyboardMarkup.create(buttons.chunked(2) + listOf(listOf(backButton(DEST_CHOOSE_MATERIAL_CAT))))
+        val navigation = buildList {
+            if (page > 0) add(orderButton("‹", "calc_mat_page:$category:${page - 1}"))
+            add(backButton(DEST_CHOOSE_MATERIAL_CAT))
+            if (page < pages.lastIndex) add(orderButton("›", "calc_mat_page:$category:${page + 1}"))
+        }
+        return InlineKeyboardMarkup.create(buttons.chunked(2) + listOf(navigation))
     }
 
     fun buildCalcPrintLayersMenu(): InlineKeyboardMarkup {

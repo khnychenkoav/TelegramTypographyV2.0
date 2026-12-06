@@ -51,6 +51,15 @@ internal fun ResponseHandler.handleManagerMessage(env: MessageHandlerEnvironment
         relayManagerMessage(env, repliedClient)
         return true
     }
+    val threadedClient = inbox.clientInThread(message.messageThreadId)
+    if (threadedClient != null) {
+        if (!support.isOpen(threadedClient)) {
+            inbox.post(env.bot, threadedClient, "Диалог закрыт. Чтобы возобновить его, откройте карточку клиента.")
+        } else if (claimForReply(env.bot, threadedClient, managerIdentity(requireNotNull(message.from)), message.messageId)) {
+            relayManagerMessage(env, threadedClient)
+        }
+        return true
+    }
     if (session.mode == UserMode.AWAITING_NEWS_MESSAGE) {
         broadcastService.startBroadcast(message, env.bot)
         sessionManager.updateSession(message.chat.id, session.copy(mode = UserMode.MAIN_MENU))
@@ -69,10 +78,9 @@ private fun ResponseHandler.claimForReply(bot: Bot, client: Long, manager: Order
     val token = support.token(client) ?: return false
     val order = orders.attached(client, token) ?: return true
     if (order.status.closed && order.owner?.id == manager.id) return true
-    if (orders.claim(order.number, manager) != null) return true
-    bot.sendMessage(ChatId.fromId(operatorChat),
-        order.owner?.let { "Ответственный: ${it.name}. Попросите коллегу передать карточку вам." }
-            ?: "Карточка закрыта.", replyToMessageId = messageId)
+    if (orders.assignForReply(order.number, manager) != null) return true
+    inbox.post(bot, client, order.owner?.let { "Ответственный: ${it.name}. Попросите коллегу передать карточку вам." }
+        ?: "Карточка закрыта.", replyTo = messageId)
     return false
 }
 
@@ -99,8 +107,7 @@ private fun ResponseHandler.relayManagerMessage(env: MessageHandlerEnvironment, 
     val sent = deliveredId
     if (sent == null) {
         metrics.add(Metric.DELIVERY_ERRORS)
-        env.bot.sendMessage(ChatId.fromId(operatorChat), "Сообщение пока не доставлено. Его можно отправить ещё раз.",
-            replyToMessageId = message.messageId)
+        inbox.post(env.bot, client, "Сообщение пока не доставлено. Его можно отправить ещё раз.", replyTo = message.messageId)
         return
     }
     recordManagerReply(client, sent, text ?: message.caption ?: "Вложение от менеджера", text == null, speaker)
@@ -116,6 +123,7 @@ internal fun ResponseHandler.replyFromPanel(bot: Bot, client: Long, text: String
         return false
     }
     recordManagerReply(client, messageId, text, false, fromPanel = true)
+    inbox.mirrorPanelReply(bot, client, text)
     journal.info("Переписка", "Сообщение менеджера отправлено из панели.")
     return true
 }
@@ -131,7 +139,11 @@ private fun ResponseHandler.recordManagerReply(client: Long, delivered: Long, bo
     sessionManager.updateSession(client, current.copy(mode = UserMode.AWAITING_OPERATOR_QUERY,
         conversationHistory = mutableListOf(), lastBotMessageId = delivered, lastBotMessageWasPhoto = attachment))
     support.open(client)
+    inbox.handled(client)
     val order = support.token(client)?.let { orders.attached(client, it) }
+    if (order?.isOrder == true) managerEstimate(body)?.let { amount ->
+        orders.recordEstimate(order.number, amount, manager?.name ?: "Панель")
+    }
     runCatching {
         manager?.let(orders::rememberManager)
         archive.append(client, ChatAuthor.OPERATOR, body,
@@ -155,10 +167,7 @@ internal fun ResponseHandler.handleSupportMessage(env: MessageHandlerEnvironment
             acknowledgeSupport(env.bot, chatId, message.messageId)
         }
     } else {
-        var copied: Long? = null
-        if (operatorChat != 0L) env.bot.copyMessage(
-            ChatId.fromId(operatorChat), ChatId.fromId(chatId), message.messageId
-        ).fold({ copied = it?.result?.messageId }, {})
+        val copied = inbox.copy(env.bot, chatId, message.messageId)
         if (copied == null) {
             metrics.add(Metric.DELIVERY_ERRORS)
             sendOrEditMessage(env.bot, chatId, "Не получилось передать вложение. Попробуйте прикрепить его как файл.",
@@ -198,6 +207,7 @@ internal fun ResponseHandler.handleManagerCallback(env: CallbackQueryHandlerEnvi
     if (value == "${KeyboardFactory.MANAGER_CLOSE_PREFIX}$client:$token") {
         if (support.close(client, token)) {
             orders.closeInquiry(client, token)
+            inbox.handled(client)
             resetConversation(client)
             sendOrEditMessage(env.bot, client,
                 if (order?.isOrder == true) "Менеджер завершил диалог. Заказ ${order.code} остаётся в статусе «${order.status.label}». Его можно открыть в «Моих заказах»."
@@ -208,7 +218,7 @@ internal fun ResponseHandler.handleManagerCallback(env: CallbackQueryHandlerEnvi
         return
     }
     if (value != "${KeyboardFactory.MANAGER_OPEN_PREFIX}$client:$token") return
-    if (order != null && !order.status.closed && orders.claim(order.number, managerIdentity(env.callbackQuery.from)) == null) {
+    if (order != null && !order.status.closed && orders.assignForReply(order.number, managerIdentity(env.callbackQuery.from)) == null) {
         env.bot.answerCallbackQuery(env.callbackQuery.id, text = "Карточку уже взял другой менеджер.")
         return
     }
@@ -233,7 +243,7 @@ internal fun ResponseHandler.summarizeForManager(bot: Bot, record: WorkOrder, ex
             else "${record.code} · Сводка ИИ\nПроверьте по карточке.\n\n$text"
         val internalNotes = customerRecords.noteSummary(record.client)
         val summaryForTeam = listOf(body.take(3000), internalNotes.take(1000)).filter(String::isNotBlank).joinToString("\n\n")
-        bot.sendMessage(ChatId.fromId(operatorChat), summaryForTeam).fold({}, { metrics.add(Metric.DELIVERY_ERRORS) })
+        if (!inbox.post(bot, record.client, summaryForTeam)) metrics.add(Metric.DELIVERY_ERRORS)
     }
     val prompt = "Составьте сводку для менеджера типографии до 6 коротких строк. " +
         "Выведите изделие и тираж, согласованное, что осталось уточнить и следующий шаг. " +
@@ -254,8 +264,9 @@ internal fun ResponseHandler.closeByCustomer(bot: Bot, chatId: Long) {
     val token = support.token(chatId) ?: return
     if (support.close(chatId, token) && operatorChat != 0L) {
         orders.closeInquiry(chatId, token)
-        bot.sendMessage(ChatId.fromId(operatorChat), "Клиент завершил диалог.\n${displayName(chatId)} · ID $chatId.")
-            .fold({}, { metrics.add(Metric.DELIVERY_ERRORS) })
+        inbox.handled(chatId)
+        if (!inbox.post(bot, chatId, "Клиент завершил диалог.\n${displayName(chatId)} · ID $chatId."))
+            metrics.add(Metric.DELIVERY_ERRORS)
     }
 }
 
@@ -271,7 +282,6 @@ internal fun ResponseHandler.handoff(bot: Bot, chatId: Long, reason: String, tex
         if (deliver(bot, chatId, ticket)) {
             metrics.add(Metric.OPERATOR)
             resetConversation(chatId)
-            support.open(chatId)
             sendOrEditMessage(bot, chatId, "Передал ваш вопрос менеджеру. Ответ появится здесь, можно добавить детали.",
                 keyboardFactory.customerSupport(), editPrevious = false, markdown = false)
         } else {
@@ -288,17 +298,15 @@ internal fun ResponseHandler.onFileReceived(env: MessageHandlerEnvironment) {
         sendOrEditMessage(env.bot, chatId, "Отправьте макет как файл или фото.", keyboardFactory.buildBackToMainMenuKeyboard())
         return
     }
-    val sent = operatorChat != 0L && env.bot.forwardMessage(
-        chatId = ChatId.fromId(operatorChat), fromChatId = ChatId.fromId(chatId), messageId = env.message.messageId
-    ).fold({ true }, { false })
-    if (sent && deliver(env.bot, chatId, "Получен макет от клиента. Ответьте на это сообщение.")) {
+    val sent = inbox.copy(env.bot, chatId, env.message.messageId)
+    if (sent != null && deliver(env.bot, chatId, "Получен макет от клиента. Ответьте на это сообщение.", replyTo = sent)) {
         flows.clear(chatId)
         customPrices.clear(chatId)
-        sessionManager.updateSession(chatId, session.copy(mode = UserMode.AWAITING_FILE_CAPTION))
+        sessionManager.updateSession(chatId, session.copy(mode = UserMode.AWAITING_OPERATOR_QUERY))
         sendOrEditMessage(env.bot, chatId, "Макет передан менеджеру. Можете добавить комментарий.",
             keyboardFactory.customerSupport(), editPrevious = false)
     } else {
-        if (!sent) metrics.add(Metric.DELIVERY_ERRORS)
+        if (sent == null) metrics.add(Metric.DELIVERY_ERRORS)
         sendOrEditMessage(env.bot, chatId, "Не удалось передать макет. Попробуйте позже.",
             keyboardFactory.buildBackToMainMenuKeyboard(), editPrevious = false)
     }
@@ -333,16 +341,22 @@ internal fun ResponseHandler.deliver(bot: Bot, chatId: Long, text: String, pendi
             if (pending != null && record.status != OrderStatus.PENDING) return@runCatching true
             val token = record.dialog
             val assignment = record.owner?.name ?: "не назначен"
+            val continuation = pending == null && record.status != OrderStatus.PENDING && inbox.hasClientTopic(chatId) &&
+                (text.startsWith("Продолжение диалога") || text.startsWith("Вложение от клиента"))
+            if (continuation) {
+                val arrived = inbox.post(bot, chatId, "${text.take(3870)}\n\n${orderAnchor(record)}", replyTo = replyTo)
+                if (arrived) inbox.received(chatId)
+                return@runCatching arrived
+            }
             val notes = customerRecords.noteSummary(chatId).take(850)
             val details = listOf(text.take(if (notes.isBlank()) 3730 else 2800), notes)
                 .filter(String::isNotBlank).joinToString("\n\n")
-            val delivered = bot.sendMessage(
-                ChatId.fromId(operatorChat), "${record.code} · Ответственный: $assignment\n\n$details\n\n${orderAnchor(record)}",
-                replyMarkup = keyboardFactory.managerTicket(chatId, token, record), replyToMessageId = replyTo
-            ).fold({ true }, { false })
+            val delivered = inbox.post(bot, chatId, "${record.code} · Ответственный: $assignment\n\n$details\n\n${orderAnchor(record)}",
+                markup = keyboardFactory.managerTicket(chatId, token, record), replyTo = replyTo)
             if (delivered) {
                 orders.markDelivered(record.number)
                 support.open(chatId, token)
+                inbox.received(chatId)
             }
             delivered
         }.getOrElse {
@@ -372,7 +386,6 @@ internal fun ResponseHandler.handleOperatorQuery(env: TextHandlerEnvironment, te
     if (deliver(env.bot, chatId, "Вопрос менеджеру · ${displayName(chatId)}\n\n${text.take(1700)}$context")) {
         handoffContexts.remove(chatId)
         metrics.add(Metric.OPERATOR)
-        support.open(chatId)
         sendOrEditMessage(env.bot, chatId, "Передал ваше сообщение. Менеджер ответит здесь. Если хотите что-то добавить, просто напишите следом.",
             keyboardFactory.customerSupport(), editPrevious = false, markdown = false)
     } else {

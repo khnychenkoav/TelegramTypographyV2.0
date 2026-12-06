@@ -134,11 +134,11 @@ internal fun ResponseHandler.handleQuantitySelected(bot: Bot, chatId: Long, text
     finishCalculation(bot, chatId)
 }
 
-internal fun ResponseHandler.handleMaterialCategorySelected(bot: Bot, chatId: Long, category: String) {
+internal fun ResponseHandler.handleMaterialCategorySelected(bot: Bot, chatId: Long, category: String, page: Int = 0) {
     val session = sessionManager.getSession(chatId)
     sessionManager.updateSession(chatId, session.copy(mode = UserMode.CALC_AWAITING_MATERIAL_AND_THICKNESS))
 
-    val keyboard = keyboardFactory.buildCalcMaterialMenu(category)
+    val keyboard = keyboardFactory.buildCalcMaterialMenu(category, page)
     if (keyboard == null) {
         logger.error("Не удалось создать клавиатуру для категории материалов '$category' или в ней нет материалов.")
         sendOrEditMessage(bot, chatId, "В категории '$category' не найдено материалов для расчета. Пожалуйста, выберите другую категорию.", keyboardFactory.buildCalcMaterialCategoryMenu())
@@ -153,17 +153,8 @@ internal fun ResponseHandler.handleMaterialSelected(bot: Bot, chatId: Long, mate
     val calcData = session.currentCalculation ?: return
     calcData.originalMaterialKey = materialKey
 
-    val regex = """^([a-z_]+)_(\d+(\.\d+)?)mm$""".toRegex()
-    val matchResult = regex.find(materialKey)
-
-    if (matchResult != null) {
-        val (materialName, thicknessString) = matchResult.destructured
-        calcData.material = materialName
-        calcData.thicknessMm = thicknessString.toDoubleOrNull()
-    } else {
-        calcData.material = materialKey
-        calcData.thicknessMm = null
-    }
+    calcData.material = materialKey
+    calcData.thicknessMm = Regex("""_(\d+(?:\.\d+)?)mm$""").find(materialKey)?.groupValues?.get(1)?.toDoubleOrNull()
 
     sessionManager.updateSession(chatId, session.copy(mode = UserMode.CALC_AWAITING_DIMENSIONS))
     val materialDisplayName = textProvider.get("material.$materialKey")
@@ -285,5 +276,8 @@ internal fun ResponseHandler.handleSubmitOrder(bot: Bot, chatId: Long) {
     if (session.quotedTotal == null) return
     val params = session.currentCalculation?.toOrderParameters() ?: return
     val result = calculatorService.calculate(params)
-    beginOrder(bot, chatId, PendingOrder("Новая заявка по расчёту\n\n${formatCalculationResult(result)}"))
+    val estimate = result.finalTotalPrice.takeIf { result.items.isNotEmpty() && it.isFinite() }?.let {
+        java.math.BigDecimal.valueOf(it).setScale(2, java.math.RoundingMode.HALF_UP).toPlainString()
+    }
+    beginOrder(bot, chatId, PendingOrder("Новая заявка по расчёту\n\n${formatCalculationResult(result)}", estimateRub = estimate))
 }

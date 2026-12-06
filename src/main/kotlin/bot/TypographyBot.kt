@@ -52,6 +52,10 @@ class TypographyBot internal constructor(
         dispatch {
             telegramError { onIssue(describePollingError(error.getErrorMessage())) }
             command("start") { if (message.chat.type == "private" && message.addressedHere()) { onUpdate(); handler.onStartCommand(this) } }
+            command("settings") {
+                if (message.chat.type == "private" && message.addressedHere()) handler.showPreferences(bot, message.chat.id)
+            }
+            command("important") { if (message.addressedHere()) handler.configureImportant(bot, message) }
             command("orders") {
                 if (message.chat.accepted() && message.addressedHere()) { onUpdate(); handler.onOrdersCommand(this) }
             }
@@ -79,7 +83,10 @@ class TypographyBot internal constructor(
         }
     }
 
-    fun start() = client.startPolling()
+    fun start() {
+        client.startPolling()
+        handler.startReminders(client)
+    }
     fun stop() = client.stopPolling()
     internal fun replyFromPanel(chatId: Long, text: String) = handler.replyFromPanel(client, chatId, text)
 

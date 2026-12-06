@@ -1,6 +1,8 @@
 package com.azarin.typography.services
 
 
+data class TokenUsage(val total: Long, val reported: Boolean)
+
 interface LlmService {
     /**
      * Генерирует ответ на новый запрос пользователя, учитывая предыдущую историю диалога.
@@ -12,8 +14,9 @@ interface LlmService {
     suspend fun generateWithHistory(
         systemPrompt: String,
         history: List<Pair<String, String>>,
-        newUserPrompt: String
+        newUserPrompt: String,
+        onUsage: (TokenUsage) -> Unit = {}
     ): String
 
-    suspend fun generateImage(prompt: String): ByteArray?
+    suspend fun generateImage(prompt: String, onUsage: (TokenUsage) -> Unit = {}): ByteArray?
 }

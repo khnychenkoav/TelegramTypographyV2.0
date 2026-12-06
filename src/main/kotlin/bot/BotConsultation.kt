@@ -50,8 +50,7 @@ internal fun ResponseHandler.requestAi(bot: Bot, chatId: Long, text: String, rol
     }
     val starting = sessionManager.getSession(chatId)
     if (starting.mode != UserMode.LLM_CHAT) {
-        resetConversation(chatId, starting)
-        sessionManager.updateSession(chatId, sessionManager.getSession(chatId).copy(mode = UserMode.LLM_CHAT))
+        sessionManager.updateSession(chatId, starting.copy(mode = UserMode.LLM_CHAT))
     }
     val session = sessionManager.getSession(chatId)
     val history = session.conversationHistory
@@ -76,7 +75,7 @@ internal fun ResponseHandler.requestAi(bot: Bot, chatId: Long, text: String, rol
                 journal.warning("Консультация", "Модель вернула некорректный формат ответа. Запрашиваю исправление.")
                 """{"format_error":true}"""
             } else if (decoded.lookup != null) {
-                lookup.retrieve(chatId, decoded.lookup, text).also { result -> if (isCurrent()) retrievedFacts[chatId] = result }
+                lookup.retrieve(chatId, decoded.lookup, text, session.contextClearedAt).also { result -> if (isCurrent()) retrievedFacts[chatId] = result }
             } else if (decoded.pricing == null && decoded.options.isEmpty() && decoded.order == null &&
                 decoded.handoff == null && (GENERIC_QUOTE.containsMatchIn(decoded.text) ||
                     UNVERIFIED_MONEY.containsMatchIn(decoded.text) && PRICE_INTENT.containsMatchIn(text))) {
@@ -104,7 +103,7 @@ internal fun ResponseHandler.requestAi(bot: Bot, chatId: Long, text: String, rol
             val result = pricing.quote(option.lines)
             val optionDraft = option.order?.takeIf { result.calculated && !mentionsDiscount(it.product + " " + it.quantity) }?.let {
                 val details = it.details.lineSequence().filterNot { UNVERIFIED_MONEY.containsMatchIn(it) || mentionsDiscount(it) }.joinToString("\n")
-                it.copy(details = "$label\n$details".trim(), estimate = result.text.take(1700))
+                it.copy(details = "$label\n$details".trim(), estimate = result.text.take(1700), estimateRub = result.completeAmount)
             }
             Triple(label, result, optionDraft)
         }
@@ -134,7 +133,7 @@ internal fun ResponseHandler.requestAi(bot: Bot, chatId: Long, text: String, rol
             current.lastClientMessageId == session.lastClientMessageId && !mentionsDiscount(it.product + " " + it.quantity)
         }?.let { order ->
             val details = order.details.lineSequence().filterNot { UNVERIFIED_MONEY.containsMatchIn(it) || mentionsDiscount(it) }.joinToString("\n")
-            order.copy(details = details, estimate = quote?.takeIf { it.calculated }?.text?.take(1700))
+            order.copy(details = details, estimate = quote?.takeIf { it.calculated }?.text?.take(1700), estimateRub = quote?.completeAmount)
         }
         val message = if (draft != null) {
             aiDrafts[chatId] = draft
@@ -196,11 +195,11 @@ internal fun ResponseHandler.selectPricingOption(bot: Bot, chatId: Long, id: Str
 internal fun ResponseHandler.confirmAiOrder(bot: Bot, chatId: Long, id: String) {
     val current = sessionManager.getSession(chatId)
     val draft = aiDrafts[chatId]?.takeIf { it.id == id && current.mode == UserMode.LLM_CHAT } ?: return
-    beginOrder(bot, chatId, PendingOrder("Новая заявка из консультации\n\n${draft.summary()}", title = draft.product))
+    beginOrder(bot, chatId, PendingOrder("Новая заявка из консультации\n\n${draft.summary()}", title = draft.product, estimateRub = draft.estimateRub))
 }
 
 internal fun ResponseHandler.recentClientText(chatId: Long) =
-    archive.read(chatId, 42).first.filter { it.author == ChatAuthor.CLIENT }.map { it.text }.dropLast(1)
+    archive.read(chatId, 42).first.filter { it.author == ChatAuthor.CLIENT && it.utc >= sessionManager.getSession(chatId).contextClearedAt }.map { it.text }.dropLast(1)
 
 internal fun ResponseHandler.handleOrderDiscussion(bot: Bot, chatId: Long, text: String): Boolean {
     val number = orderCode.find(text)?.groupValues?.get(1)?.toLongOrNull()
@@ -219,7 +218,7 @@ internal fun ResponseHandler.handleOrderDiscussion(bot: Bot, chatId: Long, text:
         showClientOrder(bot, chatId, order.number)
         return true
     }
-    if (refersToPrice(text) && order?.price != null) {
+    if (refersToPrice(text) && order?.communicatedEstimate != null) {
         showClientOrder(bot, chatId, order.number)
         return true
     }
@@ -227,8 +226,10 @@ internal fun ResponseHandler.handleOrderDiscussion(bot: Bot, chatId: Long, text:
     val quote = pricing.quotePaperPoster(facts)
     if (quote.calculated) metrics.add(Metric.QUOTES)
     val header = listOfNotNull(order?.code, facts.display()).joinToString(" · ")
-    sendOrEditMessage(bot, chatId, "$header\n\n${quote.text}",
-        keyboardFactory.aiChat(), editPrevious = false, markdown = false)
+    if (sendOrEditMessage(bot, chatId, "$header\n\n${quote.text}", keyboardFactory.aiChat(),
+            editPrevious = false, markdown = false) && order != null) {
+        quote.completeAmount?.let { orders.recordEstimate(order.number, it, "Калькулятор") }
+    }
     return true
 }
 
@@ -266,7 +267,7 @@ internal fun ResponseHandler.showRequestedOrder(bot: Bot, chatId: Long, text: St
 
 internal fun ResponseHandler.clientOrderList(bot: Bot, chatId: Long, page: Int) {
     val known = orders.clientOrders(chatId)
-    val pageSize = 6
+    val pageSize = 4
     if (page !in 0..(known.size - 1).coerceAtLeast(0) / pageSize) return
     val markup = buildList<List<InlineKeyboardButton>> {
         known.drop(page * pageSize).take(pageSize).forEach {
@@ -392,14 +393,16 @@ internal fun ResponseHandler.submitOrderContact(bot: Bot, chatId: Long, supplied
     }
     pendingOrders.remove(chatId)
     order.imageId?.let {
-        bot.sendPhoto(ChatId.fromId(operatorChat), TelegramFile.ByFileId(it))
-            .fold({}, { metrics.add(Metric.DELIVERY_ERRORS) })
+        if (!inbox.photo(bot, chatId, it)) metrics.add(Metric.DELIVERY_ERRORS)
     }
     metrics.add(Metric.ORDERS)
-    support.open(chatId)
-    val number = support.token(chatId)?.let { orders.attached(chatId, it)?.code }
-    val received = if (number == null) "Заявка у менеджера." else "Заявка у менеджера. Номер $number."
-    sendArtworkOrText(bot, chatId, ArtworkSlot.SUBMITTED, "$received Если хотите добавить детали, напишите их здесь — я передам.",
+    val record = orders.bySubmission(chatId, order.submission)
+    if (record != null && record.estimateAt == null) order.estimateRub?.let { sendEstimate(bot, record, it, "Калькулятор") }
+    val current = record?.let { orders.get(it.number) }
+    val received = if (current == null) "Заявка у менеджера." else "Заявка у менеджера. Номер ${current.code}."
+    val next = if (current?.awaitingEstimate == true) "Менеджер сначала сообщит ориентировочную стоимость. До этого заказ ждёт оценки."
+        else "Если хотите добавить детали, напишите их здесь — я передам."
+    sendArtworkOrText(bot, chatId, ArtworkSlot.SUBMITTED, "$received $next",
         keyboardFactory.customerSupport(), editPrevious = false, markdown = false)
 }
 

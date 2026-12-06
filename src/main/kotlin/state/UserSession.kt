@@ -89,7 +89,8 @@ data class UserSession(
     @Volatile var lastBotMessageWasPhoto: Boolean = false,
     var lastUserTextMessage: String? = null,
     var creativeOrder: CreativeOrderData? = null,
-    val quotedTotal: Double? = null
+    val quotedTotal: Double? = null,
+    val contextClearedAt: Long = 0L
 )
 
 @Serializable

@@ -26,6 +26,7 @@ class BotRuntime(private val directory: Path, private val apiAddress: String = "
     @Volatile private var savedOrders: Pair<String, OrderBook>? = null
     internal val database = LocalDatabase(directory)
     internal val customers = CustomerRecords(database)
+    internal val usage = UsageLedger(database)
     val users = UserRepository(directory.resolve("users.txt").toString())
     internal val journal = DiagnosticJournal(
         directory.resolve(if (headless) "worker-journal.json" else "journal.json"),
@@ -85,13 +86,13 @@ class BotRuntime(private val directory: Path, private val apiAddress: String = "
                             messages: TextProvider, account: String) {
         val id = requireNotNull(telegramToken(settings.token)).substringBefore(':')
         val orderBook = OrderBook(directory.resolve("orders-$id.json"), database)
-        val queue = JobQueue(models, metrics)
+        val queue = JobQueue(models, metrics, onUsage = { chat, count -> usage.tokens(id, chat, count) })
         val broadcast = BroadcastService(users) { chatId, text ->
             runCatching { chats.append(chatId, ChatAuthor.BOT, text) }
         }
         val handler = ResponseHandler(SessionManager(database, id), messages, queue, CalculatorService(prices, messages),
             prices, ComplexityAnalyzer(), users, broadcast, settings, models, metrics, catalog, chats,
-            SupportInbox(directory.resolve("support-${telegramToken(settings.token)?.substringBefore(':')}-${settings.operatorChat}.json"), database), journal, orderBook, RequestLimiter(database, id), database, TelegramArtwork(directory))
+            SupportInbox(directory.resolve("support-${telegramToken(settings.token)?.substringBefore(':')}-${settings.operatorChat}.json"), database), journal, orderBook, RequestLimiter(database, id), database, TelegramArtwork(directory), apiAddress, usage)
         val telegram = TypographyBot(handler, requireNotNull(telegramToken(settings.token)), settings.operatorChat,
             account.removePrefix("@"), onIssue = {
                 if (issue != it) journal.warning("Telegram", it)
@@ -176,6 +177,15 @@ class BotRuntime(private val directory: Path, private val apiAddress: String = "
             .also { savedOrders = id to it }
     }
 
+    internal fun clearPanelContext(token: String, chat: Long) {
+        val active = running
+        if (active != null) active.clearContext(chat)
+        else {
+            val scope = panelBook(token)?.scope ?: throw OperationMessage("Сначала настройте токен Telegram.")
+            SessionManager(database, scope).clearAiContext(chat)
+        }
+    }
+
     internal fun sendPanelReply(chatId: Long, text: String) {
         val active = running ?: throw OperationMessage("Сначала запустите бота.")
         if (chats.profile(chatId) == null && !users.contains(chatId)) throw OperationMessage("Клиент пока не написал боту.")
@@ -197,6 +207,8 @@ class BotRuntime(private val directory: Path, private val apiAddress: String = "
         private val queue: JobQueue,
         private val broadcast: BroadcastService
     ) : AutoCloseable {
+        fun clearContext(chat: Long) = handler.clearAiContext(chat)
+
         fun send(chatId: Long, text: String) = telegram.replyFromPanel(chatId, text)
 
         override fun close() {

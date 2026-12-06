@@ -7,8 +7,21 @@ internal data class PendingOrder(
     val text: String,
     val imageId: String? = null,
     val title: String = orderTitle(text),
-    val submission: String = java.util.UUID.randomUUID().toString()
+    val submission: String = java.util.UUID.randomUUID().toString(),
+    val estimateRub: String? = null
 )
+
+internal fun rubleEstimate(raw: String?): String? = raw?.trim()?.replace(" ", "")?.replace(',', '.')?.toBigDecimalOrNull()
+    ?.takeIf { it.signum() > 0 && it <= java.math.BigDecimal("1000000000") && it.scale() in 0..2 }
+    ?.stripTrailingZeros()?.toPlainString()?.replace('.', ',')
+
+private val spokenEstimate = Regex(
+    """(?iuU)^\h*(?:цена|оценка|ориентировочн(?:ая стоимость|о)|примерно|итого)\h*[:—-]?\h*(\d[\d \u00a0]*(?:[.,]\d{1,2})?)\h*(?:₽|руб(?:\.|лей)?|р\.)\h*[.!]?\h*$"""
+)
+
+internal fun managerEstimate(text: String): String? = text.lineSequence().mapNotNull { line ->
+    spokenEstimate.matchEntire(line)?.groupValues?.get(1)?.replace('\u00a0', ' ')?.let(::rubleEstimate)
+}.singleOrNull()
 
 private fun orderTitle(text: String): String {
     Regex("""(?im)^(?:Изделие|Продукт):\h*(\S[^\r\n]*)""").find(text)?.groupValues?.get(1)?.let { return it.trim().take(100) }

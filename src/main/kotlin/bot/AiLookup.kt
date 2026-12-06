@@ -7,7 +7,7 @@ import java.time.Instant
 internal data class LookupRequest(val type: String, val query: String, val number: Long?)
 
 internal class AiLookup(private val archive: ChatArchive, private val orders: OrderBook) {
-    fun retrieve(chat: Long, input: LookupRequest, currentText: String): String = buildJsonObject {
+    fun retrieve(chat: Long, input: LookupRequest, currentText: String, since: Long = 0): String = buildJsonObject {
         put("source", input.type)
         when (input.type) {
             "orders" -> {
@@ -26,20 +26,20 @@ internal class AiLookup(private val archive: ChatArchive, private val orders: Or
                         val parameters = order.confirmedDetails ?: order.brief.lineSequence()
                             .filterNot { it.startsWith("Идея:", ignoreCase = true) }.joinToString("\n")
                         put("parameters", redactLookupData(parameters).take(750))
-                        order.price?.let { put("confirmed_price_rub", it) }
+                        order.communicatedEstimate?.let { put("estimated_price_rub", it) }
                         order.artwork?.let { put("artwork_version", redactLookupData(it)) }
                     }) }
                 }
                 if (matches.isEmpty() && input.number == null) {
-                    put("previous_conversation", history(chat, terms, currentText))
+                    put("previous_conversation", history(chat, terms, currentText, since))
                 }
             }
-            "history" -> put("matches", history(chat, words(input.query), currentText))
+            "history" -> put("matches", history(chat, words(input.query), currentText, since))
         }
     }.toString()
 
-    private fun history(chat: Long, terms: List<String>, currentText: String): JsonArray {
-        val entries = archive.read(chat, 1800).first
+    private fun history(chat: Long, terms: List<String>, currentText: String, since: Long): JsonArray {
+        val entries = archive.read(chat, 1800).first.filter { it.utc >= since }
         val history = if (entries.lastOrNull()?.text == currentText) entries.dropLast(1) else entries
         val selected = if (terms.isEmpty()) history.takeLast(8) else {
             val indexes = history.indices.mapNotNull { index ->

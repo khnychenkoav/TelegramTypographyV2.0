@@ -39,6 +39,9 @@ import com.azarin.typography.desktop.DiagnosticJournal
 import com.azarin.typography.services.ModelRole
 import com.azarin.typography.services.ModelRouter
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import com.azarin.typography.utils.TextProvider
 import org.slf4j.LoggerFactory
 import kotlinx.serialization.builtins.serializer
@@ -64,18 +67,22 @@ internal class ResponseHandler(
     internal val requestLimiter: RequestLimiter,
     private val database: com.azarin.typography.desktop.LocalDatabase,
     private val artwork: com.azarin.typography.desktop.TelegramArtwork,
+    apiAddress: String,
+    internal val usage: com.azarin.typography.desktop.UsageLedger,
 ) : AutoCloseable {
     internal val operatorChat = settings.operatorChat
     internal val customerRecords = com.azarin.typography.desktop.CustomerRecords(database)
+    internal val inbox = ManagerInbox(operatorChat, orders.scope, telegramToken(settings.token).orEmpty(), apiAddress,
+        database, ::displayName) { journal.warning("Приёмная", it) }
     internal val discussion = OrderDiscussion(orders, database)
-    internal val care = ClientCare(operatorChat, orders, archive, customerRecords, jobQueue, journal, support::token) { bot, chat, text ->
+    internal val care = ClientCare(operatorChat, orders, archive, customerRecords, jobQueue, journal, support::token, inbox) { bot, chat, text ->
         val session = sessionManager.getSession(chat)
         if (session.mode == UserMode.AWAITING_OPERATOR_QUERY) {
             sessionManager.updateSession(chat, session.copy(mode = UserMode.MAIN_MENU))
         }
         sendOrEditMessage(bot, chat, text, keyboardFactory.buildMainMenu(), editPrevious = false, markdown = false)
     }
-    internal val orderDesk = OrderDesk(orders, support, archive, operatorChat, customerRecords::noteSummary, ::summarizeForManager, ::sendOrderNotice) { metrics.add(Metric.DELIVERY_ERRORS) }
+    internal val orderDesk = OrderDesk(orders, support, archive, operatorChat, inbox, customerRecords::noteSummary, ::summarizeForManager, ::sendOrderNotice, ::sendEstimate) { metrics.add(Metric.DELIVERY_ERRORS) }
     private fun <T : Any> dialogState(key: String, serializer: kotlinx.serialization.KSerializer<T>) =
         com.azarin.typography.desktop.DialogState(database, orders.scope, key, serializer)
 
@@ -95,7 +102,24 @@ internal class ResponseHandler(
     internal val handoffContexts = dialogState("handoff", String.serializer())
     internal val repeatPreviews = dialogState("repeat-preview", PendingOrder.serializer())
     internal val pendingOrders = dialogState("pending-order", PendingOrder.serializer())
+    private val editingName = dialogState("edit-customer-name", Boolean.serializer())
     internal val askedName = dialogState("asked-name", Boolean.serializer())
+    fun startReminders(bot: Bot) = scope.launch {
+        inbox.seedUnprocessed(orders.queue())
+        while (kotlinx.coroutines.currentCoroutineContext().isActive) {
+            runCatching { inbox.remind(bot) }.onFailure { journal.warning("Приёмная", "Не удалось проверить ожидающие обращения.") }
+            delay(30_000)
+        }
+    }
+
+    fun configureImportant(bot: Bot, message: Message) {
+        if (message.chat.id != operatorChat || message.from?.isBot != false) return
+        val thread = message.messageThreadId
+        val changed = thread != null && inbox.useImportantTopic(thread)
+        if (changed) inbox.post(bot, 0, "Буду присылать в эту тему напоминания по обращениям, которые ждут ответа больше часа.")
+        else inbox.post(bot, null, "Откройте отдельную тему для важных уведомлений и отправьте /important в ней.")
+    }
+
     override fun close() = scope.cancel()
 
     internal val logger = LoggerFactory.getLogger(javaClass)
@@ -124,14 +148,18 @@ internal class ResponseHandler(
         val ORDER_INTENT = Regex("хочу заказать|мне нужно|нужно напечатать|оформите|сделайте|срочно", RegexOption.IGNORE_CASE)
     }
 
+    private val deliveryGuards = Array(64) { Any() }
+
+    private fun deliveryGuard(chat: Long) = deliveryGuards[chat.hashCode() and (deliveryGuards.size - 1)]
+
     internal fun sendOrEditMessage(
         bot: Bot,
         chatId: Long,
         text: String,
         replyMarkup: InlineKeyboardMarkup?,
         editPrevious: Boolean = true,
-        markdown: Boolean = true
-    ) {
+        markdown: Boolean = false
+    ): Boolean = synchronized(deliveryGuard(chatId)) {
         val parse = if (markdown) ParseMode.MARKDOWN else null
         val session = sessionManager.getSession(chatId)
         val messageIdToEdit = session.lastBotMessageId?.takeIf {
@@ -157,7 +185,7 @@ internal class ResponseHandler(
                         chatId = ChatId.fromId(chatId),
                         text = text,
                         replyMarkup = replyMarkup,
-                        parseMode = parse
+                        parseMode = null
                     ).fold(
                         { newMessage -> finalMessageId = newMessage.messageId },
                         { metrics.add(Metric.DELIVERY_ERRORS) }
@@ -180,14 +208,7 @@ internal class ResponseHandler(
             sessionManager.updateMessage(chatId, session, it)
             archiveMessage(chatId, ChatAuthor.BOT, text)
         }
-    }
-
-    private fun escapeMarkdownV1(text: String): String {
-        return text
-            .replace("_", "\\_")
-            .replace("*", "\\*")
-            .replace("`", "\\`")
-            .replace("[", "\\[")
+        finalMessageId != null
     }
 
     fun onStartCommand(env: CommandHandlerEnvironment) {
@@ -207,6 +228,7 @@ internal class ResponseHandler(
         archiveClient(env.message)
         if (env.message.chat.type == "private" && env.message.chat.id != operatorChat) userRepository.addUser(env.message.chat.id)
         val chatId = env.message.chat.id
+        if (env.message.chat.type == "private" && chatId != operatorChat) pendingOrders.forget(chatId)
         if (chatId == operatorChat) orderDesk.queue(env.bot)
         else if (env.message.chat.type == "private") clientOrderList(env.bot, chatId, 0)
     }
@@ -252,6 +274,7 @@ internal class ResponseHandler(
     }
 
     internal fun resetConversation(chatId: Long, session: UserSession = sessionManager.getSession(chatId)) {
+        editingName.forget(chatId)
         pendingOrders.remove(chatId)
         repeatPreviews.remove(chatId)
         retrievedFacts.remove(chatId)
@@ -263,6 +286,47 @@ internal class ResponseHandler(
         aiDrafts.remove(chatId)
         sessionManager.updateSession(chatId, session.copy(mode = UserMode.MAIN_MENU,
             conversationHistory = mutableListOf(), currentCalculation = null, quotedTotal = null, creativeOrder = null))
+    }
+
+    fun clearAiContext(chatId: Long) {
+        sessionManager.clearAiContext(chatId)
+    }
+
+    fun showPreferences(bot: Bot, chatId: Long) {
+        editingName.forget(chatId)
+        sendOrEditMessage(bot, chatId, "Настройки\n\nКак к вам обращаться: ${displayName(chatId)}.",
+            keyboardFactory.settingsMenu(), editPrevious = false, markdown = false)
+    }
+
+    private fun customerMenu(bot: Bot, chat: Long, data: String): Boolean {
+        when (data) {
+            "menu:home", "menu:shop", "menu:talk" -> {
+                editingName.forget(chat)
+                flows.clear(chat)
+                customPrices.clear(chat)
+                val current = sessionManager.getSession(chat)
+                sessionManager.updateSession(chat, current.copy(mode = UserMode.MAIN_MENU,
+                    currentCalculation = null, quotedTotal = null, creativeOrder = null))
+                when (data) {
+                    "menu:shop" -> sendOrEditMessage(bot, chat, "Услуги и цены", keyboardFactory.shopMenu(), markdown = false)
+                    "menu:talk" -> sendOrEditMessage(bot, chat, "К кому хотите обратиться?", keyboardFactory.consultationMenu(), markdown = false)
+                    else -> showMainMenu(bot, chat)
+                }
+            }
+            "menu:settings" -> showPreferences(bot, chat)
+            "pref:name" -> {
+                editingName[chat] = true
+                sendOrEditMessage(bot, chat, "Напишите имя, которым к вам обращаться.", keyboardFactory.settingsBack(), markdown = false)
+            }
+            "pref:clear" -> sendOrEditMessage(bot, chat, "Начать консультацию с чистого листа? Заказы и переписка останутся в архиве.",
+                keyboardFactory.confirmContextReset(), markdown = false)
+            "pref:clear:yes" -> {
+                clearAiContext(chat)
+                showPreferences(bot, chat)
+            }
+            else -> return false
+        }
+        return true
     }
 
     fun handleAnyMessage(env: MessageHandlerEnvironment) {
@@ -280,6 +344,16 @@ internal class ResponseHandler(
             lastClientMessageId = maxOf(session.lastClientMessageId, message.messageId)
         ))
         archiveClient(message)
+        if (editingName[chatId] == true && message.text != null) {
+            val name = likelyName(message.text.orEmpty())
+            if (name == null) sendOrEditMessage(env.bot, chatId, "Введите имя словами. Например, Анна или Анна Петрова.",
+                keyboardFactory.settingsBack(), editPrevious = false, markdown = false)
+            else {
+                rememberName(chatId, name)
+                showPreferences(env.bot, chatId)
+            }
+            return
+        }
         val attached = support.token(chatId)?.let { orders.attached(chatId, it) }
         val asksManager = message.text?.let { wantsManager(chatId, it) } == true
         if (asksManager) {
@@ -288,6 +362,10 @@ internal class ResponseHandler(
             return
         }
         if (message.text?.let { care.customerConcern(env.bot, chatId, it, attached) } == true) return
+        if (support.isOpen(chatId) && !care.waiting(chatId) && pendingOrders[chatId] == null) {
+            handleSupportMessage(env)
+            return
+        }
         val designBrief = message.text ?: message.caption
         if (designBrief != null && session.mode != UserMode.AWAITING_IMAGE_GENERATION_PROMPT && requestsDesign(designBrief)) {
             requestDesign(env.bot, chatId, designBrief)
@@ -296,13 +374,11 @@ internal class ResponseHandler(
         val introduced = message.text?.let(::introducedName)
         if (introduced != null) rememberName(chatId, introduced)
         if (pendingOrders[chatId] == null &&
-            (support.isOpen(chatId) || session.mode in listOf(UserMode.MAIN_MENU, UserMode.LLM_CHAT)) &&
+            session.mode in listOf(UserMode.MAIN_MENU, UserMode.LLM_CHAT) &&
             message.text?.let {
                 !refersToPrice(it) && showRequestedOrder(env.bot, chatId, it) || handleOrderDiscussion(env.bot, chatId, it)
             } == true) return
-        if (support.isOpen(chatId) && !care.waiting(chatId)) {
-            handleSupportMessage(env)
-        } else if ((pendingOrders[chatId] != null) && introduced != null) {
+        if ((pendingOrders[chatId] != null) && introduced != null) {
             sendOrEditMessage(env.bot, chatId, "Спасибо, $introduced. Теперь пришлите контакт для заявки.",
                 keyboardFactory.orderContact(telegramUsername(chatId)), editPrevious = false, markdown = false)
         } else if ((pendingOrders[chatId] != null)) {
@@ -333,7 +409,7 @@ internal class ResponseHandler(
         sessionManager.updateSession(chatId, session.copy(lastUserTextMessage = text))
 
         when (session.mode) {
-            UserMode.AWAITING_NAME -> handleNameInput(env, text)
+            UserMode.AWAITING_NAME -> showPreferences(env.bot, chatId)
             UserMode.MAIN_MENU -> {
                 val words = text.trim().split(Regex("\\s+")).size
                 val askPrice = models.select(ModelRole.FAST) != null && PRICE_INTENT.containsMatchIn(text)
@@ -388,15 +464,7 @@ internal class ResponseHandler(
                 sendOrEditMessage(env.bot, chatId, "Прикрепите макет как файл или фото.",
                     keyboardFactory.buildBackToMainMenuKeyboard())
             }
-            UserMode.AWAITING_FILE_CAPTION -> {
-                if (deliver(env.bot, chatId, "Комментарий к макету\n\n$text")) {
-                    sessionManager.updateSession(chatId, session.copy(mode = UserMode.MAIN_MENU))
-                    sendOrEditMessage(env.bot, chatId, "Комментарий передан менеджеру.", keyboardFactory.buildMainMenu())
-                } else {
-                    sendOrEditMessage(env.bot, chatId, "Комментарий пока не доставлен. Повторите отправку.",
-                        keyboardFactory.buildBackToMainMenuKeyboard())
-                }
-            }
+            UserMode.AWAITING_FILE_CAPTION -> handleOperatorQuery(env, text)
 
             UserMode.IMAGE_GEN_AWAITING_PRODUCT -> {
                 handleCreativeOrderProduct(env.bot, chatId, text)
@@ -439,15 +507,21 @@ internal class ResponseHandler(
             return
         }
         metrics.add(Metric.CLICKS)
-        val current = sessionManager.getSession(chatId)
+        val current = synchronized(deliveryGuard(chatId)) { sessionManager.getSession(chatId) }
         if (env.callbackQuery.message?.messageId != current.lastBotMessageId) {
             env.bot.answerCallbackQuery(env.callbackQuery.id, text = "Эта кнопка из предыдущего сообщения. Используйте кнопки внизу чата.")
             return
         }
         env.bot.answerCallbackQuery(env.callbackQuery.id)
+        if (callbackData.startsWith("menu:") || callbackData in setOf(KeyboardFactory.START_CHAT_CALLBACK,
+                KeyboardFactory.CALCULATE_ORDER_CALLBACK, KeyboardFactory.SEND_FILE_CALLBACK,
+                KeyboardFactory.GENERATE_IMAGE_CALLBACK, KeyboardFactory.BACK_TO_MAIN_MENU_CALLBACK) ||
+            callbackData.startsWith("flow:") || callbackData.startsWith("price:") || callbackData.startsWith("order:history:"))
+            pendingOrders.forget(chatId)
+        if (customerMenu(env.bot, chatId, callbackData)) return
         if (callbackData == "flow:menu" || callbackData.startsWith("flow:group:") || callbackData.startsWith("flow:open:") || callbackData.startsWith("price:list:")) {
             sessionManager.updateSession(chatId, current.copy(mode = UserMode.MAIN_MENU, currentCalculation = null,
-                quotedTotal = null, conversationHistory = mutableListOf(), creativeOrder = null))
+                quotedTotal = null, creativeOrder = null))
         }
         val slot = when {
             callbackData == "flow:menu" || callbackData.startsWith("flow:group:") -> ArtworkSlot.SERVICES
@@ -458,7 +532,7 @@ internal class ResponseHandler(
             if (slot != null) sendArtworkOrText(env.bot, chatId, slot, body, buttons, markdown = false)
             else showFlow(env.bot, chatId, body, buttons)
         }
-        val sendOrder: (String) -> Unit = { body -> beginOrder(env.bot, chatId, PendingOrder(body)) }
+        val sendOrder: (PendingOrder) -> Unit = { beginOrder(env.bot, chatId, it) }
         if (flows.callback(chatId, callbackData, show, sendOrder)) {
             customPrices.clear(chatId)
             return
@@ -527,9 +601,7 @@ internal class ResponseHandler(
             }
 
             callbackData == KeyboardFactory.BACK_TO_MAIN_MENU_CALLBACK -> {
-                closeByCustomer(env.bot, chatId)
-                resetConversation(chatId)
-                showMainMenu(env.bot, chatId)
+                customerMenu(env.bot, chatId, "menu:home")
             }
 
             callbackData.startsWith(KeyboardFactory.BACK_CALLBACK_PREFIX) -> {
@@ -566,6 +638,12 @@ internal class ResponseHandler(
                 if (sides != null) {
                     handlePrintSidesSelected(env.bot, chatId, sides)
                 }
+            }
+            callbackData.startsWith("calc_mat_page:") -> {
+                val parts = callbackData.split(':')
+                val page = parts.getOrNull(2)?.toIntOrNull() ?: return
+                val category = parts.getOrNull(1) ?: return
+                handleMaterialCategorySelected(env.bot, chatId, category, page)
             }
             callbackData.startsWith(KeyboardFactory.CALC_MATERIAL_CATEGORY_PREFIX) -> {
                 val category = callbackData.removePrefix(KeyboardFactory.CALC_MATERIAL_CATEGORY_PREFIX)
@@ -650,14 +728,6 @@ internal class ResponseHandler(
         return TextHandlerEnvironment(bot, update, message, message.text!!)
     }
 
-    private fun handleNameInput(env: TextHandlerEnvironment, name: String) {
-        val chatId = env.message.chat.id
-        val session = sessionManager.getSession(chatId)
-        sessionManager.updateSession(chatId, session.copy(name = name, mode = UserMode.MAIN_MENU))
-
-        sendOrEditMessage(env.bot, chatId, textProvider.get("greeting.personal", name), keyboardFactory.buildMainMenu(), editPrevious = false)
-    }
-
     internal fun showMainMenu(bot: Bot, chatId: Long, editPrevious: Boolean = true) {
         sendArtworkOrText(bot, chatId, ArtworkSlot.HOME, "${settings.shop}\n\n${settings.greeting}",
             keyboardFactory.buildMainMenu(), editPrevious, markdown = false)
@@ -666,8 +736,7 @@ internal class ResponseHandler(
     internal fun startLlmChat(bot: Bot, chatId: Long) {
         val session = sessionManager.getSession(chatId)
         if (session.mode != UserMode.LLM_CHAT) {
-            resetConversation(chatId, session)
-            sessionManager.updateSession(chatId, sessionManager.getSession(chatId).copy(mode = UserMode.LLM_CHAT))
+            sessionManager.updateSession(chatId, session.copy(mode = UserMode.LLM_CHAT))
         }
         sendArtworkOrText(bot, chatId, ArtworkSlot.AI, "Расскажите, что хотите напечатать или узнать. Можно написать своими словами — я уточню детали и при необходимости соберу заявку.",
             keyboardFactory.aiChat(), editPrevious = false, markdown = false)
@@ -677,11 +746,23 @@ internal class ResponseHandler(
 
     internal fun sendArtworkOrText(
         bot: Bot, chatId: Long, slot: ArtworkSlot, text: String, replyMarkup: InlineKeyboardMarkup?,
-        editPrevious: Boolean = true, markdown: Boolean = true
+        editPrevious: Boolean = true, markdown: Boolean = false
     ) {
         val photo = picture(slot)
         if (photo == null) sendOrEditMessage(bot, chatId, text, replyMarkup, editPrevious, markdown)
         else sendPhotoMessage(bot, chatId, slot, text, replyMarkup, markdown, photo)
+    }
+
+    internal fun sendEstimate(bot: Bot, record: WorkOrder, raw: String, source: String): Boolean {
+        val price = rubleEstimate(raw) ?: return false
+        val text = "${record.code}. Ориентировочная стоимость заказа: $price ₽."
+        if (!bot.sendMessage(ChatId.fromId(record.client), text).fold({ true }, { false })) {
+            metrics.add(Metric.DELIVERY_ERRORS)
+            return false
+        }
+        orders.recordEstimate(record.number, price, source)
+        archiveMessage(record.client, ChatAuthor.BOT, text)
+        return true
     }
 
     private fun sendOrderNotice(bot: Bot, order: WorkOrder, text: String): Boolean {
@@ -706,7 +787,7 @@ internal class ResponseHandler(
         artworkSlot: ArtworkSlot,
         text: String,
         replyMarkup: InlineKeyboardMarkup?,
-        markdown: Boolean = true,
+        markdown: Boolean = false,
         photo: com.azarin.typography.desktop.TelegramPicture? = picture(artworkSlot)
     ) {
         val session = sessionManager.getSession(chatId)

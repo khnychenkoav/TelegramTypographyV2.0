@@ -56,6 +56,16 @@ internal class LocalDatabase(directory: Path) : AutoCloseable {
             exec("""CREATE TABLE IF NOT EXISTS worker_requests (
                 id INTEGER PRIMARY KEY AUTOINCREMENT, created INTEGER, chat INTEGER, body TEXT, result TEXT)""")
             exec("CREATE INDEX IF NOT EXISTS worker_requests_pending ON worker_requests(id) WHERE result IS NULL")
+            exec("""CREATE TABLE IF NOT EXISTS inbox_topics (
+                scope TEXT, group_id INTEGER, client INTEGER, thread INTEGER,
+                PRIMARY KEY(scope,group_id,client), UNIQUE(scope,group_id,thread))""")
+            exec("""CREATE TABLE IF NOT EXISTS inbox_wait (
+                scope TEXT, group_id INTEGER, client INTEGER, since INTEGER, alerted INTEGER DEFAULT 0,
+                PRIMARY KEY(scope,group_id,client))""")
+            exec("CREATE INDEX IF NOT EXISTS inbox_due ON inbox_wait(scope,group_id,since) WHERE alerted=0")
+            exec("""CREATE TABLE IF NOT EXISTS model_usage (
+                scope TEXT, at INTEGER, chat INTEGER, tokens INTEGER DEFAULT 0, estimated INTEGER DEFAULT 0, photos INTEGER DEFAULT 0)""")
+            exec("CREATE INDEX IF NOT EXISTS model_usage_period ON model_usage(scope,at)")
         }
     }
 

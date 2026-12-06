@@ -52,4 +52,19 @@ class SessionManager internal constructor(private val db: LocalDatabase?, privat
     }
 
     fun resetSession(userId: Long) = updateSession(userId, UserSession())
+
+    internal fun clearAiContext(chat: Long) = synchronized(guard(chat)) {
+        val current = getSession(chat).copy(conversationHistory = mutableListOf(), contextClearedAt = System.currentTimeMillis(),
+            lastUserTextMessage = null)
+        val store = db
+        if (store != null) {
+            store.transaction {
+                exec("INSERT OR REPLACE INTO sessions VALUES (?,?,?)", scope, chat, AppFiles.json.encodeToString(current))
+                exec("""DELETE FROM dialog_state WHERE scope=? AND chat=? AND kind IN (
+                    'quote-order-parameters','retrieved-facts','handoff','asked-name','ai-choices','ai-draft','repeat-preview'
+                )""", scope, chat)
+            }
+        }
+        sessions[chat] = current
+    }
 }

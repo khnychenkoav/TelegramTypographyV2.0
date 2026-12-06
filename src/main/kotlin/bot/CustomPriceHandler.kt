@@ -27,7 +27,7 @@ internal class CustomPriceHandler(private val items: List<CustomPriceItem>, db: 
         picks.forget(chat)
     }
 
-    fun callback(chat: Long, data: String, show: (String, InlineKeyboardMarkup) -> Unit, beginOrder: (String) -> Unit): Boolean {
+    fun callback(chat: Long, data: String, show: (String, InlineKeyboardMarkup) -> Unit, beginOrder: (PendingOrder) -> Unit): Boolean {
         if (!data.startsWith("price:")) return false
         val args = data.split(':')
         when (args.getOrNull(1)) {
@@ -45,7 +45,8 @@ internal class CustomPriceHandler(private val items: List<CustomPriceItem>, db: 
             "order" -> {
                 val selected = load(chat)?.takeIf { it.item.id == args.getOrNull(2) } ?: return true
                 val quantity = selected.quantity ?: return true
-                beginOrder("Новая заявка по прайсу\n\n${selected.item.quote(quantity)}")
+                beginOrder(PendingOrder("Новая заявка по прайсу\n\n${selected.item.quote(quantity)}",
+                    estimateRub = selected.item.amount(quantity).toPlainString()))
             }
         }
         return true
@@ -68,7 +69,7 @@ internal class CustomPriceHandler(private val items: List<CustomPriceItem>, db: 
     }
 
     private fun showPage(requested: Int, show: (String, InlineKeyboardMarkup) -> Unit) {
-        val pages = items.chunked(8)
+        val pages = items.chunked(4)
         if (pages.isEmpty()) return
         val page = requested.coerceIn(pages.indices)
         val options = buildList {
@@ -95,5 +96,5 @@ internal class CustomPriceHandler(private val items: List<CustomPriceItem>, db: 
 
     private fun button(label: String, data: String) = InlineKeyboardButton.CallbackData(label, data)
     private fun buttons(rows: List<InlineKeyboardButton>) = InlineKeyboardMarkup.create(rows.map(::listOf))
-    private fun main() = button("Главное меню", KeyboardFactory.BACK_TO_MAIN_MENU_CALLBACK)
+    private fun main() = button("‹ Услуги и цены", "menu:shop")
 }

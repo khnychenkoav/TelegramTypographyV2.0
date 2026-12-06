@@ -55,17 +55,17 @@ class HttpModelService(
     }.build()
 
     override suspend fun generateWithHistory(
-        systemPrompt: String, history: List<Pair<String, String>>, newUserPrompt: String
+        systemPrompt: String, history: List<Pair<String, String>>, newUserPrompt: String, onUsage: (TokenUsage) -> Unit
     ): String = retryModel("Ответ модели") {
         val messages = listOf("system" to systemPrompt) +
             history.flatMap { listOf("user" to it.first, "assistant" to it.second) } + ("user" to newUserPrompt)
-        complete(messages)
+        complete(messages, onUsage = onUsage)
     }
 
-    override suspend fun generateImage(prompt: String): ByteArray? {
+    override suspend fun generateImage(prompt: String, onUsage: (TokenUsage) -> Unit): ByteArray? {
         return retryModel("Генерация изображения") {
-            if (!giga) return@retryModel generateCompatibleImage(prompt)
-            val content = complete(listOf("user" to "Нарисуй: $prompt"), image = true)
+            if (!giga) return@retryModel generateCompatibleImage(prompt, onUsage)
+            val content = complete(listOf("user" to "Нарисуй: $prompt"), image = true, onUsage = onUsage)
             val id = Regex("<img[^>]+src=\"([A-Za-z0-9_-]+)\"").find(content)?.groupValues?.get(1)
                 ?: return@retryModel null
             withBearer { token ->
@@ -105,18 +105,20 @@ class HttpModelService(
         else -> false
     }
 
-    private fun generateCompatibleImage(prompt: String): ByteArray {
+    private fun generateCompatibleImage(prompt: String, onUsage: (TokenUsage) -> Unit): ByteArray {
         val payload = buildJsonObject { put("model", settings.model); put("prompt", prompt); put("n", 1) }
         val call = request("$base/images/generations", settings.key, 180).header("Content-Type", "application/json")
             .POST(HttpRequest.BodyPublishers.ofString(payload.toString())).build()
-        val image = sendJson(call)["data"]?.jsonArray?.firstOrNull()?.jsonObject?.get("b64_json")?.jsonPrimitive?.contentOrNull
+        val response = sendJson(call)
+        recordUsage(response, prompt.length, onUsage)
+        val image = response["data"]?.jsonArray?.firstOrNull()?.jsonObject?.get("b64_json")?.jsonPrimitive?.contentOrNull
         require(image != null && image.length <= 18_000_000) {
             "Сервис изображений должен вернуть изображение в поле b64_json."
         }
         return Base64.getDecoder().decode(image)
     }
 
-    private fun complete(messages: List<Pair<String, String>>, image: Boolean = false): String {
+    private fun complete(messages: List<Pair<String, String>>, image: Boolean = false, onUsage: (TokenUsage) -> Unit): String {
         val payload = buildJsonObject {
             put("model", settings.model)
             put("stream", false)
@@ -135,7 +137,17 @@ class HttpModelService(
         }
         val content = response["choices"]?.jsonArray?.firstOrNull()
             ?.jsonObject?.get("message")?.jsonObject?.get("content")?.jsonPrimitive?.contentOrNull
+        recordUsage(response, messages.sumOf { it.second.length } + content.orEmpty().length, onUsage)
         return content?.trim()?.takeIf(String::isNotEmpty) ?: error("Модель вернула пустой ответ.")
+    }
+
+    private fun recordUsage(response: JsonObject, chars: Int, callback: (TokenUsage) -> Unit) {
+        val usage = response["usage"] as? JsonObject
+        fun field(name: String) = (usage?.get(name) as? JsonPrimitive)?.longOrNull?.takeIf { it in 0..1_000_000_000 }
+        val input = field("prompt_tokens") ?: field("input_tokens")
+        val output = field("completion_tokens") ?: field("output_tokens")
+        val total = field("total_tokens") ?: if (input != null && output != null) input + output else null
+        runCatching { callback(TokenUsage(total ?: ((chars.toLong() + 2) / 3), total != null)) }
     }
 
     private fun <T> withBearer(send: (String) -> T): T {

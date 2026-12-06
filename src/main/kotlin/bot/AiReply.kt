@@ -8,7 +8,7 @@ import java.util.UUID
 @Serializable
 internal data class AiOrderDraft(
     val product: String, val quantity: String, val details: String,
-    val id: String = UUID.randomUUID().toString().take(12), val estimate: String? = null
+    val id: String = UUID.randomUUID().toString().take(12), val estimate: String? = null, val estimateRub: String? = null
 ) {
     fun summary() = listOf("Изделие: $product", "Тираж: $quantity", details, estimate.orEmpty()).filter(String::isNotBlank).joinToString("\n")
 }

@@ -27,7 +27,7 @@ internal data class PricingLine(
     val basis: String? = null
 )
 
-internal data class PricingResult(val text: String, val calculated: Boolean, val total: String? = null)
+internal data class PricingResult(val text: String, val calculated: Boolean, val total: String? = null, val completeAmount: String? = null)
 
 internal class AiPricing(
     private val catalog: PriceCatalog,
@@ -105,7 +105,7 @@ internal class AiPricing(
         val caveat = if (estimate || incomplete) "\nРасчёт предварительный. Итог зависит от указанных допущений и работ, которые ещё нужно уточнить."
             else "\nРасчёт по указанным параметрам. Дополнительные работы учитываются отдельно."
         val total = "$heading: ${money(subtotal)} ₽."
-        return PricingResult("$description\n\n$total$caveat", true, total)
+        return PricingResult("$description\n\n$total$caveat", true, total, if (incomplete) null else rubleEstimate(subtotal.setScale(2, RoundingMode.HALF_UP).toPlainString()))
     }
 
     private fun calculate(line: PricingLine): Line {

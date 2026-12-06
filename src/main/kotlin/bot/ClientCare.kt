@@ -23,6 +23,7 @@ internal class ClientCare(
     private val queue: JobQueue,
     private val journal: DiagnosticJournal,
     private val dialog: (Long) -> String?,
+    private val inbox: ManagerInbox,
     private val reply: (Bot, Long, String) -> Unit
 ) {
     private val scope = book.scope
@@ -44,7 +45,7 @@ internal class ClientCare(
         if (Instant.now().toEpochMilli() - manager.utc > 172_800_000) return false
         if (!referencesManager.containsMatchIn(text) && reviewSignal(manager.text) == null) return false
         if (existing != null && existing.status != "NEW") {
-            if (group != 0L && post(bot, "Дополнение клиента · уточнение ${existing.id}\n\n${text.take(900)}\n\n${anchor(existing.id)}")) {
+            if (group != 0L && post(bot, chat, "Дополнение клиента · уточнение ${existing.id}\n\n${text.take(900)}\n\n${anchor(existing.id)}")) {
                 reply(bot, chat, "Передал уточнение команде. Напишу здесь, когда получу подтверждение.")
             } else reply(bot, chat, "Я ещё жду подтверждения. Ваш исходный вопрос уже у команды.")
             return true
@@ -61,7 +62,7 @@ internal class ClientCare(
         val signal = reviewSignal(text) ?: return false
         val existing = records.openCase(scope, chat)
         if (existing != null && existing.status != "NEW") {
-            post(bot, "Дополнение к уточнению. Проверьте формулировку перед отправкой.\n\n${text.take(1000)}\n\n${anchor(existing.id)}")
+            post(bot, chat, "Дополнение к уточнению. Проверьте формулировку перед отправкой.\n\n${text.take(1000)}\n\n${anchor(existing.id)}")
         } else {
             open(bot, chat, "Проверьте формулировку менеджера и фактическую ситуацию.\nСообщение: ${text.take(1000)}", order)
         }
@@ -88,7 +89,8 @@ internal class ClientCare(
         val ticket = listOf(heading, "Последние реплики\n$history".take(750), notes.take(430),
             "Ответьте на это сообщение через «Ответить». Напишите подтверждённые факты и следующий шаг для клиента. Бот оформит и доставит ответ.",
             anchor(record.id)).filter(String::isNotBlank).joinToString("\n\n")
-        if (post(bot, ticket)) {
+        if (post(bot, chat, ticket)) {
+            inbox.received(chat)
             records.caseStatus(scope, record.id, "NEW", "OPEN")
             journal.info("Уточнения", "Передан запрос на подтверждение ситуации.")
             if (clientText != null) reply(bot, chat, "Понимаю, что эта ситуация может тревожить. Я попрошу команду проверить, что произошло, и напишу сюда, как только получу подтверждение. Пока можете посмотреть услуги, рассчитать другой заказ или задать мне другой вопрос.")
@@ -102,12 +104,12 @@ internal class ClientCare(
         val id = anchorPattern.find(ticket)?.groupValues?.get(1) ?: return false
         val current = records.getCase(scope, id)
         if (current == null || current.status != "OPEN") {
-            post(bot, "Это уточнение уже отправлено клиенту или сейчас обрабатывается.")
+            post(bot, current?.client, "Это уточнение уже отправлено клиенту или сейчас обрабатывается.")
             return true
         }
         val body = plainAiText(raw.orEmpty().trim().removePrefix("Ответ:").trim())
         if (body.length !in 3..2500 || reviewSignal(body) != null || promisesDiscount(body)) {
-            post(bot, "Уточнение осталось открытым. Ответьте на исходную карточку спокойным текстом: что подтверждено и что клиенту делать дальше. Условия скидок через этот маршрут не отправляются.")
+            post(bot, current.client, "Уточнение осталось открытым. Ответьте на исходную карточку спокойным текстом: что подтверждено и что клиенту делать дальше. Условия скидок через этот маршрут не отправляются.")
             if (reviewSignal(body) != null) review(current.client, current.order?.let(book::get), manager, body, "clarification:$id:${body.hashCode()}")
             return true
         }
@@ -125,11 +127,15 @@ internal class ClientCare(
         if (delivered) {
             runCatching {
                 book.rememberManager(manager)
+                  if (order?.isOrder == true) managerEstimate(body)?.let {
+                      book.recordEstimate(order.number, it, manager.name)
+                  }
                 archive.append(current.client, ChatAuthor.OPERATOR, message, managerId = manager.id, managerName = manager.name,
                     orderNumber = current.order, orderScope = scope)
             }.onFailure { journal.warning("Уточнения", "Ответ доставлен, запись в архиве не сохранилась.") }
-            post(bot, "Уточнение доставлено клиенту.")
-        } else post(bot, "Telegram пока не доставил ответ. Уточнение открыто. Можно повторить ответ на исходную карточку.")
+            inbox.handled(current.client)
+            post(bot, current.client, "Уточнение доставлено клиенту.")
+        } else post(bot, current.client, "Telegram пока не доставил ответ. Уточнение открыто. Можно повторить ответ на исходную карточку.")
         return true
     }
 
@@ -157,8 +163,7 @@ internal class ClientCare(
         })
     }
 
-    private fun post(bot: Bot, body: String) = group != 0L &&
-        runCatching { bot.sendMessage(ChatId.fromId(group), body).fold({ true }, { false }) }.getOrDefault(false)
+    private fun post(bot: Bot, chat: Long?, body: String) = inbox.post(bot, chat, body)
 
     private data class Check(val reason: String)
 

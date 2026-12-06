@@ -34,7 +34,7 @@ internal class FlowHandler(private val flows: List<OrderFlow>, db: LocalDatabase
     }
 
     private val sections = flows.groupBy(OrderFlow::menuCategory)
-    private val pageSize = 8
+    private val pageSize = 4
 
     private fun showCatalog(show: (String, InlineKeyboardMarkup) -> Unit) {
         val single = sections.keys.singleOrNull()
@@ -43,7 +43,7 @@ internal class FlowHandler(private val flows: List<OrderFlow>, db: LocalDatabase
             return
         }
         val buttons = FlowCategory.entries.filter { it in sections }.map { groupButton(it, 0, it.title) }
-        show("Выберите раздел услуг.", keyboard(buttons + mainMenu()))
+        show("Выберите раздел услуг.", InlineKeyboardMarkup.create(buttons.chunked(2) + listOf(listOf(mainMenu()))))
     }
 
     private fun showSection(section: FlowCategory, page: Int, show: (String, InlineKeyboardMarkup) -> Unit) {
@@ -64,7 +64,7 @@ internal class FlowHandler(private val flows: List<OrderFlow>, db: LocalDatabase
 
     fun callback(
         chat: Long, data: String, show: (String, InlineKeyboardMarkup) -> Unit,
-        beginOrder: (String) -> Unit
+        beginOrder: (PendingOrder) -> Unit
     ): Boolean {
         if (!data.startsWith("flow:")) return false
         if (data == "flow:menu") {
@@ -108,7 +108,8 @@ internal class FlowHandler(private val flows: List<OrderFlow>, db: LocalDatabase
                 render(run, show)
             }
             data == "flow:send" && question == null -> {
-                beginOrder("Новая заявка · ${run.flow.name}\n\n${run.summary()}")
+                beginOrder(PendingOrder("Новая заявка · ${run.flow.name}\n\n${run.summary()}",
+                    estimateRub = run.flow.price?.calculate(run.answers)))
             }
             question?.type == QuestionType.CHOICE && data.startsWith("flow:pick:${question.id}:") -> {
                 val choice = data.substringAfterLast(':').toIntOrNull()?.let(question.options::getOrNull)
@@ -164,5 +165,5 @@ internal class FlowHandler(private val flows: List<OrderFlow>, db: LocalDatabase
 
     private fun keyboard(buttons: List<InlineKeyboardButton>) = InlineKeyboardMarkup.create(buttons.map(::listOf))
     private fun button(label: String, data: String) = InlineKeyboardButton.CallbackData(label, data)
-    private fun mainMenu() = button("Главное меню", KeyboardFactory.BACK_TO_MAIN_MENU_CALLBACK)
+    private fun mainMenu() = button("‹ Услуги и цены", "menu:shop")
 }
