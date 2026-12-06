@@ -74,6 +74,7 @@ internal class DesktopWindow(private val files: AppFiles) {
     private val prices = PriceEditor(initialCatalog)
     private val customPrices = CustomPriceEditor(initialCatalog.customItems)
     private val chats = ChatsPanel(runtime.chats)
+    private val journal = JournalPanel(runtime.journal, ::status)
     private val priceTabs = JTabbedPane().apply {
         addTab("Готовые расчёты", prices)
         addTab("Свои позиции", customPrices)
@@ -116,8 +117,12 @@ internal class DesktopWindow(private val files: AppFiles) {
         frame.setSize(1220, 805)
         frame.setLocationRelativeTo(null)
         frame.isVisible = true
+        runtime.journal.info("Панель", "Панель открыта. Версия ${BuildInfo.version}.")
         refreshStatus()
-        if (runtime.metrics.lastIssue.isNotEmpty()) status(runtime.metrics.lastIssue)
+        if (runtime.metrics.lastIssue.isNotEmpty()) {
+            status(runtime.metrics.lastIssue)
+            runtime.journal.warning("Метрики", runtime.metrics.lastIssue)
+        }
         timer.start()
     }
 
@@ -165,6 +170,7 @@ internal class DesktopWindow(private val files: AppFiles) {
             Page("Изображения", "Генерация изображений", "Подключите отдельную модель для кнопки «Придумать дизайн» в Telegram.",
                 pageBody(images.panel, card(note("OpenAI и совместимый сервер должны поддерживать /images/generations с ответом b64_json. Для GigaChat выберите модель с генерацией изображений.")))),
             Page("Прайс", "Прайс-лист", "Изменяйте ставки калькулятора или добавляйте новые позиции со своей единицей расчёта.", priceTabs),
+            Page("Журнал", "Журнал событий", "Запуск, подключение Telegram, доставка и ошибки моделей. Последние 300 событий на этом ПК.", journal),
             Page("Диалоги", "Переписка с клиентами", "Здесь сохраняются новые сообщения, ответы бота и менеджера. История хранится на этом ПК.", chats),
             Page("Автоответы", "Автоответы", "Сначала проверяются ваши ответы сверху вниз. Среди готовых ответов выбирается самый точный по фразе.", pageBody(card(originalFaqs), faqs)),
             Page("Сценарии", "Сценарии заявок", "Соберите вопросы по услуге. Клиент проверит ответы, а заявка уйдёт менеджеру.", flows),
@@ -200,7 +206,7 @@ internal class DesktopWindow(private val files: AppFiles) {
             space(5)
             add(note(info.subtitle).apply { alignmentX = Component.LEFT_ALIGNMENT })
         }, BorderLayout.NORTH)
-        add(if (info.body === priceTabs || info.body === flows || info.body === chats) info.body else scroll(info.body).apply {
+        add(if (info.body === priceTabs || info.body === flows || info.body === chats || info.body === journal) info.body else scroll(info.body).apply {
             viewport.background = paper
         }, BorderLayout.CENTER)
     }
@@ -218,13 +224,13 @@ internal class DesktopWindow(private val files: AppFiles) {
         border = BorderFactory.createCompoundBorder(BorderFactory.createMatteBorder(1, 0, 0, 0, line),
             EmptyBorder(8, 30, 8, 18))
         add(feedback, BorderLayout.CENTER)
-        add(action("Папка данных") {
+        add(row(label("Версия ${BuildInfo.version}", 13f, color = muted), action("Папка данных") {
             try {
                 Desktop.getDesktop().open(files.directory.toFile())
             } catch (_: Exception) {
                 status(files.directory.toString())
             }
-        }, BorderLayout.EAST)
+        }), BorderLayout.EAST)
     }
 
     private fun overview(): JPanel {
@@ -264,6 +270,7 @@ internal class DesktopWindow(private val files: AppFiles) {
                 verifiedBot = account
                 refreshStatus()
                 status("Токен подтверждён: $account")
+                runtime.journal.info("Telegram", "Проверка токена прошла успешно.")
             }
         }, openBot),
         Box.createVerticalStrut(18),
@@ -343,6 +350,7 @@ internal class DesktopWindow(private val files: AppFiles) {
             requireNotNull(javax.imageio.ImageIO.read(image.inputStream())) { "Получен неподдерживаемый формат изображения." }
         }.whenDone { bitmap ->
             status("Модель сгенерировала тестовое изображение.")
+            runtime.journal.info("Изображения", "Тестовое изображение получено.")
             val scale = minOf(1.0, 360.0 / maxOf(bitmap.width, bitmap.height))
             val preview = bitmap.getScaledInstance((bitmap.width * scale).toInt().coerceAtLeast(1),
                 (bitmap.height * scale).toInt().coerceAtLeast(1), java.awt.Image.SCALE_SMOOTH)
@@ -352,6 +360,7 @@ internal class DesktopWindow(private val files: AppFiles) {
 
     private fun refreshStatus() {
         chats.refresh()
+        journal.refresh()
         val started = runtime.startedAt
         val running = started != null
         openBot.isEnabled = (verifiedBot ?: runtime.username)?.startsWith('@') == true
@@ -398,7 +407,7 @@ internal class DesktopWindow(private val files: AppFiles) {
         if (closing || savingMetrics) return
         savingMetrics = true
         object : SwingWorker<Unit, Unit>() {
-            override fun doInBackground() = runtime.metrics.flush()
+            override fun doInBackground() = runtime.flushData()
 
             override fun done() {
                 savingMetrics = false
@@ -435,7 +444,10 @@ internal class DesktopWindow(private val files: AppFiles) {
                 refreshStatus()
                 try {
                     val value = get()
-                    if (success.isNotEmpty()) status(success)
+                    if (success.isNotEmpty()) {
+                        status(success)
+                        runtime.journal.info("Панель", success)
+                    }
                     result.callback(value)
                 } catch (failure: ExecutionException) {
                     val reason = when (val cause = failure.cause) {
@@ -445,6 +457,7 @@ internal class DesktopWindow(private val files: AppFiles) {
                         is java.net.ConnectException -> "Не удалось подключиться. Проверьте адрес и запущен ли сервер."
                         else -> "Операция завершилась ошибкой. Проверьте подключение и доступ к папке данных."
                     }.orEmpty()
+                    runtime.journal.error("Панель", "$message ${diagnosticReason(failure.cause)}")
                     status(reason)
                     warn(frame, reason)
                 }

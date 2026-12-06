@@ -129,6 +129,24 @@ class OwnerWorkflowTest {
     }
 
     @Test
+    fun journalKeepsItsNewestEventsAndExcludesRawFailureText() {
+        val file = Files.createTempDirectory("typography-journal-test").resolve("journal.json")
+        val journal = DiagnosticJournal(file)
+        repeat(302) { journal.info("Панель", "Событие $it") }
+        val error = IllegalStateException("unknown response containing private content")
+        journal.error("Модели", diagnosticReason(error))
+        journal.flush()
+
+        val (_, restored) = assertNotNull(DiagnosticJournal(file).changesSince(-1))
+        assertEquals(300, restored.size)
+        assertEquals("Событие 3", restored.first().detail)
+        assertEquals(JournalLevel.ERROR, restored.last().level)
+        assertFalse(Files.readString(file).contains("private content"))
+        assertEquals("Сервис вернул HTTP 429.", diagnosticReason(IllegalStateException("Сервис модели вернул HTTP 429.")))
+        assertTrue(BuildInfo.version.matches(Regex("""\d+\.\d+\.\d+""")))
+    }
+
+    @Test
     fun autosaveSurvivesReopeningAndExactFaqDoesNotMatchOtherPhrases() {
         val files = AppFiles(Files.createTempDirectory("typography-settings-test"))
         val faq = Faq(listOf("до скольки вы работаете"), "До 19:00", exact = true)

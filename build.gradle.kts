@@ -5,7 +5,7 @@ plugins {
 }
 
 group = "com.example"
-version = providers.gradleProperty("releaseVersion").getOrElse("2.5.0")
+version = providers.gradleProperty("releaseVersion").getOrElse("2.5.1")
 
 
 dependencies {
@@ -19,6 +19,12 @@ dependencies {
     testImplementation(platform("org.junit:junit-bom:5.10.3"))
     testImplementation(kotlin("test-junit5"))
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
+}
+
+tasks.processResources {
+    val buildVersion = project.version.toString()
+    inputs.property("buildVersion", buildVersion)
+    filesMatching("build-info.properties") { expand("version" to buildVersion) }
 }
 
 tasks.test {

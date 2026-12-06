@@ -14,7 +14,7 @@ enum class Metric(val label: String) {
     DELIVERY_ERRORS("Ошибки доставки"), AI_TOTAL_MS("Время ответов ИИ")
 }
 
-class Metrics(private val file: Path) {
+class Metrics(private val file: Path, private val onIncrement: (Metric) -> Unit = {}) {
     private val counters = ConcurrentHashMap<Metric, AtomicLong>()
     val pending = AtomicLong()
     private var saved = emptyMap<String, Long>()
@@ -34,6 +34,7 @@ class Metrics(private val file: Path) {
 
     fun add(metric: Metric, count: Long = 1) {
         counters.computeIfAbsent(metric) { AtomicLong() }.addAndGet(count)
+        onIncrement(metric)
     }
 
     operator fun get(metric: Metric) = counters[metric]?.get() ?: 0L

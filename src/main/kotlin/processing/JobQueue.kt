@@ -18,7 +18,11 @@ data class LlmJob(
     val onResult: (String?) -> Unit
 )
 
-class JobQueue(private val models: ModelRouter, private val metrics: Metrics) : AutoCloseable {
+class JobQueue(
+    private val models: ModelRouter,
+    private val metrics: Metrics,
+    private val onModelFailure: (ModelRole, Exception) -> Unit = { _, _ -> }
+) : AutoCloseable {
     private val channel = Channel<LlmJob>(32)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val active = mutableMapOf<Long, Int>()
@@ -38,8 +42,9 @@ class JobQueue(private val models: ModelRouter, private val metrics: Metrics) : 
                             }
                         } catch (cancelled: CancellationException) {
                             throw cancelled
-                        } catch (_: Exception) {
+                        } catch (error: Exception) {
                             metrics.add(Metric.AI_ERRORS)
+                            onModelFailure(role, error)
                             null
                         }
                     }

@@ -45,6 +45,8 @@ import org.example.desktop.telegramToken
 import com.github.kotlintelegrambot.entities.Message
 import org.example.desktop.Metric
 import org.example.desktop.Metrics
+import org.example.desktop.DiagnosticJournal
+import org.example.desktop.diagnosticReason
 import org.example.services.ModelRole
 import org.example.services.ModelRouter
 import kotlinx.coroutines.cancel
@@ -69,6 +71,7 @@ internal class ResponseHandler(
     catalog: PriceCatalog,
     private val archive: ChatArchive,
     private val support: SupportInbox,
+    private val journal: DiagnosticJournal,
 ) : AutoCloseable {
     private val operatorChat = settings.operatorChat
     private val botId = telegramToken(settings.token)?.substringBefore(':')?.toLongOrNull()
@@ -1295,9 +1298,13 @@ internal class ResponseHandler(
         sendOrEditMessage(env.bot, chatId, textProvider.get("image_gen.in_progress"), null, editPrevious = false)
 
         scope.launch {
-            val imageBytes = runCatching { models.imageService?.generateImage(text) }.getOrNull()
+            val generation = runCatching { models.imageService?.generateImage(text) }
+            val imageBytes = generation.getOrNull()
             if (sessionManager.getSession(chatId).creativeOrder !== creativeOrderData) return@launch
-            if (imageBytes == null) metrics.add(Metric.AI_ERRORS)
+            if (imageBytes == null) {
+                metrics.add(Metric.AI_ERRORS)
+                journal.error("Изображения", generation.exceptionOrNull()?.let(::diagnosticReason) ?: "Провайдер не вернул изображение.")
+            }
 
             if (imageBytes != null) {
                 val photo = TelegramFile.ByByteArray(imageBytes, "generated_idea.png")
@@ -1320,6 +1327,8 @@ internal class ResponseHandler(
                             lastBotMessageId = sentMessage.messageId, lastBotMessageWasPhoto = true
                         ))
                     }
+                } else {
+                    metrics.add(Metric.DELIVERY_ERRORS)
                 }
 
             } else {
