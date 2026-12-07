@@ -1,6 +1,10 @@
 package com.azarin.typography.desktop
 
 import com.azarin.typography.bot.AiReply
+import com.azarin.typography.bot.AiPricing
+import com.azarin.typography.calculation.CalculatorService
+import com.azarin.typography.calculation.PriceListProvider
+import com.azarin.typography.utils.TextProvider
 import com.azarin.typography.services.*
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
@@ -40,6 +44,13 @@ class CloudPrivacyTest {
         assertEquals("мелованная_200-300г", item.code)
         assertEquals("250", item.quantity)
         assertEquals(2, item.sides)
+        val catalog = PriceCatalog.defaults()
+        val prices = PriceListProvider(catalog.documents)
+        val totals = AiPricing(catalog, prices, CalculatorService(prices, TextProvider("messages_ru.properties")), emptyList())
+            .quote(listOf(item))
+        assertTrue(totals.calculated)
+        val amount = assertNotNull(totals.completeAmount)
+        assertEquals(4000.0, amount.replace(',', '.').toDouble())
         assertTrue(fallback.calls.isEmpty())
     }
 
