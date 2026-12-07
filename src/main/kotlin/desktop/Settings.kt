@@ -2,6 +2,7 @@ package com.azarin.typography.desktop
 
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import com.sun.jna.Platform
@@ -43,7 +44,8 @@ data class ModelSettings(
     val key: String = "",
     val scope: String = "GIGACHAT_API_PERS",
     val certificate: String = "",
-    val timeoutSeconds: Int = 0
+    val timeoutSeconds: Int = 0,
+    @Transient internal val builtIn: Boolean = false
 ) {
     fun validate() {
         if (provider == Provider.OFF) return

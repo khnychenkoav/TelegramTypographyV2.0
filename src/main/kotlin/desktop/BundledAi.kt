@@ -15,6 +15,8 @@ import java.nio.file.Path
 import java.time.Duration
 import java.util.UUID
 
+internal const val BUNDLED_CONTEXT_TOKENS = 12_288
+
 internal enum class LocalAiProfile(val title: String, val weights: String, val layers: Int, val cpuFallback: Boolean) {
     CPU("Ноутбук: Qwen3 1.7B · CPU", "Qwen3-1.7B-Q4_K_M.gguf", 0, true),
     CUDA("NVIDIA: Qwen3 1.7B · CUDA (при сбое — CPU)", "Qwen3-1.7B-Q4_K_M.gguf", 99, true),
@@ -84,12 +86,12 @@ internal class BundledAi private constructor(private val process: Process, val s
             val key = UUID.randomUUID().toString()
             val alias = "azarin-${profile.name.lowercase()}"
             val process = ProcessBuilder(exe.toString(), "--model", weights.toString(), "--host", "127.0.0.1",
-                "--port", port.toString(), "--alias", alias, "--api-key", key, "--ctx-size", "2048",
+                "--port", port.toString(), "--alias", alias, "--api-key", key, "--ctx-size", BUNDLED_CONTEXT_TOKENS.toString(),
                 "--threads", "4", "--parallel", "1", "--n-gpu-layers", layers.toString(), "--no-webui")
                 .directory(exe.parent.toFile()).redirectInput(ProcessBuilder.Redirect.PIPE)
                 .redirectOutput(ProcessBuilder.Redirect.DISCARD).redirectError(ProcessBuilder.Redirect.DISCARD).start()
             val local = BundledAi(process, ModelSettings(Provider.LLAMA_CPP, "http://127.0.0.1:$port/v1", alias,
-                key, timeoutSeconds = if (config.timeoutSeconds == 0) 120 else config.timeoutSeconds))
+                key, timeoutSeconds = if (config.timeoutSeconds == 0) 120 else config.timeoutSeconds, builtIn = true))
             try {
                 val verifier = HttpClient.newBuilder().proxy(LocalAiNoProxy).connectTimeout(Duration.ofSeconds(2)).build()
                 val request = HttpRequest.newBuilder(URI.create("${local.settings.url}/models"))
