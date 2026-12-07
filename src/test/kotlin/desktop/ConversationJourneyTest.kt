@@ -41,7 +41,8 @@ class ConversationJourneyTest {
             val response = if (method == "completions") {
                 val modelHistory = Json.parseToJsonElement(raw).jsonObject.getValue("messages").jsonArray
                 modelCalls.add(modelHistory)
-                val question = modelHistory.last().jsonObject.getValue("content").jsonPrimitive.content
+                val rawQuestion = modelHistory.last().jsonObject.getValue("content").jsonPrimitive.content
+                val question = rawQuestion.substringAfterLast("Текущее сообщение клиента:\n")
                 val answer = when (question) {
                     "Придумай и нарисуй логотип для кофейни" ->
                         """{"prompt":"Лаконичная чашка с паром в форме листа, тёплая охра, спокойная композиция"}"""
@@ -197,14 +198,14 @@ class ConversationJourneyTest {
 
             input(99, client, "Анна")
             assertContains(next(99).text, "Спасибо, Анна.")
-            val nameContext = modelRequest().first().jsonObject.getValue("content").jsonPrimitive.content
+            val nameContext = modelRequest().joinToString("\n") { it.jsonObject.getValue("content").jsonPrimitive.content }
             assertContains(nameContext, "Клиента уже спросили")
 
             input(99, client, "100 штук")
             val proposal = next(99)
             assertContains(proposal.text, "Тираж: 100 шт.")
             val history = modelRequest().map { it.jsonObject.getValue("content").jsonPrimitive.content }
-            assertContains(history.first(), "Имя для обращения: Анна")
+            assertContains(history.joinToString("\n"), "Имя для обращения: Анна")
             assertTrue(unusual in history)
             assertTrue(history.any { it.contains("Какой у вас тираж?") })
             assertEquals(0L, runtime.metrics[Metric.ORDERS])
@@ -308,7 +309,8 @@ class ConversationJourneyTest {
             assertContains(next(99).text, "Какой у вас тираж?")
             val newDialog = modelRequest()
             assertTrue(newDialog.size > 2, "Режим менеджера не должен стирать контекст консультации")
-            assertContains(newDialog.first().jsonObject.getValue("content").jsonPrimitive.content, "Имя для обращения: Мария")
+            assertContains(newDialog.joinToString("\n") { it.jsonObject.getValue("content").jsonPrimitive.content },
+                "Имя для обращения: Мария")
 
             input(99, client, "У меня нестандартный заказ")
             assertContains(next(99).text, "Подберу подходящий способ печати")
@@ -398,7 +400,7 @@ class ConversationJourneyTest {
             assertEquals("sendPhoto", prototype.method)
             assertContains(prototype.text, "Первый визуальный прототип")
             assertContains(assertNotNull(imageCalls.poll(3, TimeUnit.SECONDS)), "чашка с паром в форме листа")
-            assertContains(modelRequest().first().jsonObject.getValue("content").jsonPrimitive.content, "Сам предложи")
+            assertContains(modelRequest().joinToString("\n") { it.jsonObject.getValue("content").jsonPrimitive.content }, "Сам предложи")
             val posterClient = person(100, "Артём")
             val poster = orderBook.reserve(100, "poster-dialog", "poster-order", true,
                 "Идея: Бумажный воздушный змей", "Заявка на дизайн\n\nИдея: Бумажный воздушный змей\nПродукт: Постер\nКоличество: 3")
@@ -467,7 +469,7 @@ class ConversationJourneyTest {
             val revision = next(101)
             assertContains(revision.text, "800 шт.")
             assertContains(revision.markup, "Подтвердить изменения")
-            assertContains(modelRequest().first().jsonObject.getValue("content").jsonPrimitive.content, newPoster.code)
+            assertContains(modelRequest().joinToString("\n") { it.jsonObject.getValue("content").jsonPrimitive.content }, newPoster.code)
             tap(revision, newClient, assertNotNull(Regex("ai:send:[A-Za-z0-9_-]+").find(revision.markup)).value)
             assertContains(next(123).text, "Клиент подтвердил изменения")
             assertContains(next(101).text, "Изменения сохранены")
@@ -483,7 +485,7 @@ class ConversationJourneyTest {
             tap(cardQuote, cardClient, "ai:quote:accept")
             val cardDraft = next(102)
             assertContains(cardDraft.text, "3100 ₽")
-            assertContains(modelRequest().first().jsonObject.getValue("content").jsonPrimitive.content, "3100 ₽")
+            assertContains(modelRequest().joinToString("\n") { it.jsonObject.getValue("content").jsonPrimitive.content }, "3100 ₽")
             tap(cardDraft, cardClient, assertNotNull(Regex("ai:send:[A-Za-z0-9_-]+").find(cardDraft.markup)).value)
             assertContains(next(102).text, "Оставьте контакт")
             input(102, cardClient, "card@example.com")

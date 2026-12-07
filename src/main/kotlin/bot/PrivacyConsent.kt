@@ -43,7 +43,6 @@ internal data class ConsentTerms(val version: String, val policyUrl: String, val
     }
 
     val fingerprint get() = digest(Json.encodeToString(serializer(), this))
-    val demo get() = version.startsWith("demo-", ignoreCase = true)
     val displayedText get() = "Согласие на обработку персональных данных\n\n$consentText"
 
     companion object {
@@ -162,7 +161,6 @@ internal class PrivacyConsent(
         val (ad, adKey) = advertisingTerms
         val (dataActive, adActive) = active
         val text = if (full) display(terms.terms) else buildString {
-            if (terms.terms.demo) append("Тестовый режим. Подтверждение проверяет только работу кнопок.\n\n")
             append(if (dataActive) "Согласие на обработку данных действует." else DATA_NOTICE)
             if (ad != null) append(if (adActive) "\nРекламная подписка включена." else "\nРеклама — по желанию. Можно пользоваться ботом без подписки.")
         }

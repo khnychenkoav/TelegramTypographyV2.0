@@ -37,7 +37,6 @@ internal class BroadcastService(
     }
 
     internal fun recipients(): List<Long> {
-        if (privacy.currentTerms()?.demo != false || advertising.currentTerms()?.demo != false) return emptyList()
         return advertising.activeRecipients().filter { it > 0 && it != operatorChat && privacy.accepted(it) }
     }
 
@@ -115,8 +114,7 @@ internal class BroadcastService(
             var failed = 0
             for (id in ids) {
                 currentCoroutineContext().ensureActive()
-                if (privacy.currentTerms()?.demo != false || advertising.currentTerms()?.demo != false ||
-                    !advertising.accepted(id) || !privacy.accepted(id)) {
+                if (!advertising.accepted(id) || !privacy.accepted(id)) {
                     skipped++
                     continue
                 }

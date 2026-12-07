@@ -14,7 +14,7 @@ import com.azarin.typography.processing.BroadcastService
 import com.azarin.typography.processing.JobQueue
 import com.azarin.typography.services.ModelRouter
 import com.azarin.typography.services.HorizonPrivacy
-import com.azarin.typography.services.TDecisionPrivacy
+import com.azarin.typography.services.isTrustedCloudProvider
 import com.azarin.typography.state.SessionManager
 import com.azarin.typography.state.RequestLimiter
 import com.azarin.typography.state.UserRepository
@@ -51,6 +51,10 @@ class BotRuntime(private val directory: Path, private val apiAddress: String = "
     internal val attachments = AttachmentArchive(database)
     internal val fileDownloads = TelegramFileDownload(apiAddress, directory)
 
+    init {
+        BundledAi.configure(directory)
+    }
+
     @Volatile var startedAt: Instant? = null
         private set
     @Volatile var username: String? = null
@@ -84,19 +88,23 @@ class BotRuntime(private val directory: Path, private val apiAddress: String = "
             users.reload()
             metrics.reload()
             val configured = listOf(settings.fast, settings.smart)
-            val remoteConfigured = configured.any { it.provider != Provider.OFF && clientModel(it) != it }
+            val remoteText = configured.any { it.provider != Provider.OFF && clientModel(it) != it }
+            val foreignText = configured.any {
+                it.provider != Provider.OFF && clientModel(it) != it && !isTrustedCloudProvider(it)
+            }
             val fallback = ModelSettings(Provider.BUNDLED, model = settings.fallbackLocalProfile)
-                .takeIf { settings.fallbackToLocal && remoteConfigured }
+                .takeIf { settings.fallbackToLocal && remoteText }
             val remoteImage = clientModel(settings.image) != settings.image
-            val verifier = LocalAiProfile.COMPACT.settings().takeIf { (remoteConfigured || remoteImage) && settings.allowCloudText }
-            val profiles = (configured.filter { it.provider == Provider.BUNDLED } + listOfNotNull(fallback, verifier))
+            val foreignImage = remoteImage && !isTrustedCloudProvider(settings.image)
+            val profiles = (configured.filter { it.provider == Provider.BUNDLED } + listOfNotNull(fallback))
                 .distinctBy { it.model }
             val library = LocalModelLibrary(directory)
-            if (remoteConfigured) journal.info("Персональные данные",
-                if (settings.allowCloudText) "Перед облачной отправкой обязательны Horizon, Qwen3 0.6B и T-Decision."
-                else "Облачный режим не включён в панели. Переписка и файлы не отправляются.")
-            if (remoteImage) journal.info("Персональные данные",
-                "Облачные изображения используют ограниченный словарь мотивов, цветов и стилей после локальных проверок.")
+            if (configured.any { isTrustedCloudProvider(it) }) journal.info("Персональные данные",
+                "GigaChat подключён напрямую: получает историю, прайс и черновики без пакета защиты.")
+            if (foreignText && settings.allowCloudText) journal.info("Персональные данные",
+                "Зарубежные облачные модели получают запрос после локальной маскировки имён, контактов и адресов.")
+            if (remoteImage) journal.info("Изображения",
+                "Модель изображений получает творческий запрос; контакты и имена вырезаются локально.")
             for (choice in profiles) {
                 try {
                     runningModels[choice.model] = BundledAi.open(choice, library) { journal.warning("Локальная модель", it) }
@@ -109,29 +117,25 @@ class BotRuntime(private val directory: Path, private val apiAddress: String = "
             }
             val pack = PrivacyModelPack(directory)
             var horizon: HorizonPrivacy? = null
-            var privacyDecision: TDecisionPrivacy? = null
-            if (verifier != null && runningModels[verifier.model] != null && pack.verified()) {
+            // Optional local redactor. Without the pack the built-in rules still mask contacts.
+            if ((foreignText || foreignImage) && settings.allowCloudText && pack.verified()) {
                 try {
                     horizon = HorizonPrivacy(pack.directory).also { privacyEngines.add(it) }
-                    val llama = BundledAi.openPrivacyDecision(pack.decisionWeights).also { privacyEngines.add(it) }
-                    privacyDecision = TDecisionPrivacy(llama.settings.url, llama.settings.key)
                 } catch (interrupted: InterruptedException) {
                     Thread.currentThread().interrupt()
                     throw interrupted
                 } catch (_: Exception) {
-                    journal.warning("Персональные данные", "Один из дополнительных локальных проверяющих не запустился.")
+                    journal.warning("Персональные данные", "Локальный редактор Horizon не запустился; используются встроенные правила.")
                 } catch (_: LinkageError) {
-                    journal.warning("Персональные данные", "Локальный проверяющий не загрузил необходимые библиотеки.")
+                    journal.warning("Персональные данные", "Локальный редактор Horizon не загрузил необходимые библиотеки.")
                 }
             }
             val effective = configured.map { if (it.provider == Provider.BUNDLED) runningModels[it.model]?.settings ?: ModelSettings() else it }
             val models = ModelRouter(effective[0], effective[1], settings.image, allowCloudText = settings.allowCloudText,
                 localFallback = fallback?.let { runningModels[it.model]?.settings },
-                localPrivacyVerifier = verifier?.let { runningModels[it.model]?.settings },
-                redactPrivate = { horizon?.redact(it) }, hasPrivateSpans = { horizon?.hasPrivateSpans(it) },
-                decisionApproves = { privacyDecision?.allows(it) == true }, onAttempt = journal::modelAttempt)
-            if (verifier != null && (runningModels[verifier.model] == null || horizon == null || privacyDecision == null)) journal.warning("Персональные данные",
-                "Пакет моделей защиты не установлен или не прошёл запуск. Облачные запросы закрыты; проверьте раздел «Модели».")
+                redactPrivate = { horizon?.redact(it) }, onAttempt = journal::modelAttempt)
+            if ((foreignText || foreignImage) && settings.allowCloudText && horizon == null) journal.info("Персональные данные",
+                "Пакет защиты не установлен: используются встроенные правила маскировки. Это не блокирует работу облака.")
             startLocked(settings, catalog, prices, models, messages, account, runningModels.values.toList() + privacyEngines)
             runningLock = lock
         } catch (error: Exception) {

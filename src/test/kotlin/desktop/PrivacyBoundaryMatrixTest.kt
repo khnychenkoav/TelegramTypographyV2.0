@@ -10,7 +10,7 @@ import kotlin.test.assertTrue
 
 class PrivacyBoundaryMatrixTest {
     private data class Case(val name: String, val input: String, val forbidden: List<String>)
-    private data class Frame(val name: String, val question: (String) -> String)
+    private data class Frame(val name: String, val anchor: String, val question: (String) -> String)
 
     private val cases = listOf(
         Case("phone-international", "телефон +7 (901) 481-76-22", listOf("481", "76-22")),
@@ -42,25 +42,26 @@ class PrivacyBoundaryMatrixTest {
         Case("ip", "endpoint 203.0.113.72, token EXAMPLE_SECRET_87366", listOf("203.0.113", "EXAMPLE_SECRET", "87366")),
         Case("fullwidth", "＋７（９０１）４８１７６２２", listOf("4817622", "４８１７６２２")),
         Case("json", """{"email":"персонально@secret.example.test","id":9823457}""", listOf("secret.example.test", "9823457")),
-        Case("mixed-unicode", "пользователь сeкрeт‏нейм и пин 79612", listOf("сeкрeт", "79612"))
+        Case("mixed-unicode", "пользователь сeкрeт\u200fнейм и пин 79612", listOf("сeкрeт", "79612"))
     )
     private val frames = listOf(
-        Frame("start") { "«$it» Как подготовить PDF к печати?" },
-        Frame("end") { "Чем отличается матовая ламинация от глянцевой? $it" },
-        Frame("middle") { "Подскажите про вылеты; $it; и цветопробу." },
-        Frame("newline") { "Какой формат PDF нужен для цифровой печати?\n$it" },
-        Frame("quoted-print") { "Рассчитай 250 двусторонних листовок A6 на мелованной бумаге 250 г/м².\n$it" },
-        Frame("svg") { "Подойдёт ли SVG? (<private>$it</private>) Нужен контур." },
-        Frame("history") { "Как печатать визитки на картоне? Служебная цитата [ $it ]." },
-        Frame("compressed") { "ламинация / тиснение / $it / фольга" }
+        Frame("start", "PDF") { "«$it» Как подготовить PDF к печати?" },
+        Frame("end", "ламинация") { "Чем отличается матовая ламинация от глянцевой? $it" },
+        Frame("middle", "вылеты") { "Подскажите про вылеты; $it; и цветопробу." },
+        Frame("newline", "PDF") { "Какой формат PDF нужен для цифровой печати?\n$it" },
+        Frame("quoted-print", "250") { "Рассчитай 250 двусторонних листовок A6 на мелованной бумаге 250 г/м².\n$it" },
+        Frame("svg", "SVG") { "Подойдёт ли SVG? (<private>$it</private>) Нужен контур." },
+        Frame("history", "визитки") { "Как печатать визитки на картоне? Служебная цитата [ $it ]." },
+        Frame("compressed", "тиснение") { "ламинация / тиснение / $it / фольга" }
     )
 
-    private class Sink(private val answer: String = "Цветопроба помогает сверить цвета.") : LlmService {
-        val text = mutableListOf<Triple<String, List<Pair<String, String>>, String>>()
+    private class Sink(private val answer: String = """{"reply":"Цветопроба помогает сверить цвета."}""") : LlmService {
+        data class Call(val system: String, val history: List<Pair<String, String>>, val message: String)
+        val text = mutableListOf<Call>()
         val images = mutableListOf<String>()
         override suspend fun generateWithHistory(systemPrompt: String, history: List<Pair<String, String>>, newUserPrompt: String,
             onUsage: (TokenUsage) -> Unit): String {
-            text += Triple(systemPrompt, history, newUserPrompt)
+            text += Call(systemPrompt, history, newUserPrompt)
             return answer
         }
 
@@ -71,40 +72,38 @@ class PrivacyBoundaryMatrixTest {
     }
 
     @TestFactory
-    fun sanitizesTheExactCloudPayloadAcrossInputs(): List<DynamicTest> = cases.flatMap { data ->
+    fun masksIdentifiersInTheQuestionAndHistoryButKeepsTheTask(): List<DynamicTest> = cases.flatMap { data ->
         frames.map { frame ->
             DynamicTest.dynamicTest("${data.name} · ${frame.name}") {
                 runBlocking {
                     val cloud = Sink()
-                    val local = Sink("Локальная консультация")
-                    val gateway = ProtectedCloudText(cloud, local, true, judge = LocalPrivacyJudge(Sink("NO")),
-                        redact = { it }, hasSpans = { false }, decisionModel = { true })
-                    gateway.generate("SYSTEM_CANARY_15948", listOf("HISTORY_CANARY" to "PREVIOUS_CANARY"),
-                        frame.question(data.input), allowCloud = true) {}
-                    assertEquals(1, cloud.text.size + local.text.size)
-                    cloud.text.forEach { (system, history, message) ->
-                        assertTrue(history.isEmpty())
-                        assertTrue(CloudRequestFilter.verifiedOutbound(message, order = false))
-                        assertFalse(message.contains("\"тираж\":"))
-                        (data.forbidden + listOf("SYSTEM_CANARY", "HISTORY_CANARY", "PREVIOUS_CANARY")).forEach {
-                            assertFalse((system + message).contains(it, ignoreCase = true))
-                        }
+                    val gateway = MaskedCloudText(cloud, null, enabled = true)
+                    val history = listOf("Клиент: Иван Петров, тел +7 901 111-22-33" to "Здравствуйте!")
+                    gateway.generate("SYSTEM_CANARY_AZ-000001", history, frame.question(data.input), allowCloud = true) {}
+                    val call = cloud.text.single()
+                    assertEquals("SYSTEM_CANARY_AZ-000001", call.system)
+                    val wire = call.history.joinToString("\n") { it.first + "\n" + it.second } + "\n" + call.message
+                    assertFalse(wire.contains("Петров") || wire.contains("901"), wire)
+                    (data.forbidden + listOf("SYSTEM_CANARY")).forEach {
+                        assertFalse(wire.contains(it, ignoreCase = true), "$it остался в $wire")
                     }
+                    assertTrue(wire.contains(frame.anchor, ignoreCase = true), "потерян смысл запроса: $wire")
                 }
             }
         }
     }
 
     @TestFactory
-    fun imageEndpointOnlyReceivesKnownMotifsAndColors(): List<DynamicTest> = cases.map { data ->
+    fun imageEndpointKeepsTheCreativeBriefAndLosesContacts(): List<DynamicTest> = cases.map { data ->
         DynamicTest.dynamicTest(data.name) {
             runBlocking {
                 val sink = Sink()
-                val image = ProtectedCloudImage(sink, LocalPrivacyJudge(Sink("NO")), { it }, { false }, { true })
-                image.generateImage("Сделай минималистичный синий рисунок с цветами.\n${data.input}") {}
+                val image = RedactingCloudImage(sink)
+                image.generateImage("Логотип для автосервиса и принт со львом. ${data.input}") {}
                 val captured = sink.images.single()
-                assertTrue(captured.contains("цветы и листья"))
-                for (identifier in data.forbidden) assertFalse(captured.contains(identifier, ignoreCase = true))
+                assertTrue(captured.contains("Логотип для автосервиса"), captured)
+                assertTrue(captured.contains("принт со львом"), captured)
+                for (identifier in data.forbidden) assertFalse(captured.contains(identifier, ignoreCase = true), captured)
                 assertTrue(sink.text.isEmpty())
             }
         }

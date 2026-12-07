@@ -13,7 +13,7 @@ import java.nio.file.StandardCopyOption
 import java.time.Duration
 import java.util.UUID
 
-internal data class LocalModelEntry(val id: String, val title: String, val path: Path, val cuda: Boolean) {
+internal data class LocalModelEntry(val id: String, val title: String, val path: Path, val cuda: Boolean, val moe: Boolean = false) {
     fun settings() = ModelSettings(provider = Provider.BUNDLED, model = id)
 }
 
@@ -38,7 +38,7 @@ internal class LocalModelLibrary(directory: Path) {
     }
 
     @Serializable
-    private data class Record(val id: String, val path: String, val cuda: Boolean = false)
+    private data class Record(val id: String, val path: String, val cuda: Boolean = false, val moe: Boolean = false)
 
     private fun read(): List<Record> =
         if (Files.notExists(registry)) emptyList()
@@ -46,8 +46,12 @@ internal class LocalModelLibrary(directory: Path) {
 
     private fun Record.entry(): LocalModelEntry {
         val file = Path.of(path)
-        val mode = if (cuda) "CUDA" else "CPU"
-        return LocalModelEntry(id, "${file.fileName.toString().dropLast(5)} · $mode", file, cuda)
+        val mode = when {
+            cuda && moe -> "CUDA · эксперты в ОЗУ"
+            cuda -> "CUDA"
+            else -> "CPU"
+        }
+        return LocalModelEntry(id, "${file.fileName.toString().dropLast(5)} · $mode", file, cuda, moe)
     }
 
     private fun write(records: List<Record>) {
@@ -69,13 +73,13 @@ internal class LocalModelLibrary(directory: Path) {
 
     fun resolve(id: String): LocalModelEntry? = models().firstOrNull { it.id == id }
 
-    fun register(path: Path, cuda: Boolean = false): LocalModelEntry = synchronized(registryLock) {
+    fun register(path: Path, cuda: Boolean = false, moe: Boolean = false): LocalModelEntry = synchronized(registryLock) {
         rejectExplicitNetworkPath(path)
         val file = path.toRealPath()
         verifyGguf(file)
         val records = read()
-        records.firstOrNull { Path.of(it.path) == file && it.cuda == cuda }?.entry() ?: run {
-            val record = Record("gguf:${UUID.randomUUID()}", file.toString(), cuda)
+        records.firstOrNull { Path.of(it.path) == file && it.cuda == cuda && it.moe == moe }?.entry() ?: run {
+            val record = Record("gguf:${UUID.randomUUID()}", file.toString(), cuda, moe)
             write(records + record)
             record.entry()
         }

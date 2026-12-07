@@ -154,9 +154,10 @@ internal class DesktopWindow(private val files: AppFiles) {
         add(faqs, BorderLayout.CENTER)
     }
     private val modelLibrary = LocalModelLibrary(files.directory)
+    private val cudaAddon = CudaAddon(files.directory)
     private val fast = ModelEditor("Быстрая модель", saved.fast, library = modelLibrary, test = ::testModel)
     private val smart = ModelEditor("Экспертная модель", saved.smart, library = modelLibrary, test = ::testModel)
-    private val cloud = JCheckBox("Разрешить безопасные запросы к облачным моделям", saved.allowCloudText)
+    private val cloud = JCheckBox("Разрешить зарубежные облачные модели с локальной маскировкой", saved.allowCloudText)
     private val advertisingEnabled = JCheckBox("Разрешить рекламную рассылку из чата менеджеров", saved.advertisingEnabled)
     private val expertLimit = JSpinner(SpinnerNumberModel(saved.dailyExpertRequests, 0, 1000, 1))
     private val imageLimit = JSpinner(SpinnerNumberModel(saved.dailyImages, 0, 1000, 1))
@@ -167,9 +168,9 @@ internal class DesktopWindow(private val files: AppFiles) {
     }
     private val privacyPack = PrivacyModelPack(files.directory)
     private val privacyPackStatus = JLabel(if (privacyPack.hasFiles()) "Пакет защиты на диске (проверится при запуске)"
-        else "Пакет защиты не установлен. Облачные обращения закрыты.")
+        else "Пакет защиты не установлен. Маскировка работает по встроенным правилам.")
     private val installPrivacyPack = action("Скачать пакет защиты · около 1,3 ГБ") {
-        background("Скачиваю и проверяю пакет защиты…", "Пакет установлен. Примените настройки, чтобы использовать облако.") {
+        background("Скачиваю и проверяю пакет защиты…", "Пакет установлен. Примените настройки для дополнительной очистки.") {
             privacyPack.download()
             SwingUtilities.invokeLater { privacyPackStatus.text = "Пакет защиты установлен. Примените настройки." }
         }
@@ -179,7 +180,7 @@ internal class DesktopWindow(private val files: AppFiles) {
         chooser.fileFilter = javax.swing.filechooser.FileNameExtensionFilter("Пакет защиты ZIP", "zip")
         if (chooser.showOpenDialog(frame) == JFileChooser.APPROVE_OPTION) {
             val path = chooser.selectedFile.toPath()
-            background("Проверяю пакет защиты…", "Пакет установлен. Примените настройки для облачных моделей.") {
+            background("Проверяю пакет защиты…", "Пакет установлен. Примените настройки для дополнительной очистки.") {
                 privacyPack.importZip(path)
                 SwingUtilities.invokeLater { privacyPackStatus.text = "Пакет защиты установлен. Примените настройки." }
             }
@@ -188,13 +189,13 @@ internal class DesktopWindow(private val files: AppFiles) {
     private val modelPage = JTabbedPane().apply {
         addTab("Роли и резерв", pageScroll(pageBody(
             split(fast.panel, smart.panel),
-            card(row(cloud), note("Исходный текст очищается на этом компьютере. Для облака нужны все три локальные проверки: Horizon, Qwen и T-Decision."),
+            card(row(cloud), note("GigaChat работает напрямую: получает историю, прайс и черновики без пакета защиты. Зарубежным моделям отправляется запрос с локально вырезанными именами, контактами и адресами."),
                 row(privacyPackStatus), row(installPrivacyPack, importPrivacyPack),
                 row(localFallback), fields("Локальная модель для резерва" to fallbackProfile.field,
                     "Сложных запросов на клиента в сутки" to expertLimit),
-                note("После исчерпания лимита бот перестаёт повышать роль консультации до экспертной."))
+                note("Пакет защиты нужен только для зарубежного облака и необязателен. После исчерпания лимита бот перестаёт повышать роль консультации до экспертной."))
         )))
-        addTab("Локальная библиотека", LocalModelLibraryPanel(modelLibrary) {
+        addTab("Локальная библиотека", LocalModelLibraryPanel(modelLibrary, cudaAddon) {
             fast.refreshLocalModels()
             smart.refreshLocalModels()
             fallbackProfile.refresh()

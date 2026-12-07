@@ -1,6 +1,6 @@
 param(
     [ValidatePattern('^\d+\.\d+\.\d+$')]
-    [string]$Version = '3.3.6',
+    [string]$Version = '3.3.7',
     [switch]$WithLocalAi,
     [switch]$IncludeCuda
 )
@@ -66,7 +66,9 @@ try {
     if ($WithLocalAi) {
         Write-Host "[3/5] Testing the bundled CPU models and local privacy decisions"
         $localAi = Join-Path $bundle 'app/local-ai'
-        & (Join-Path $PSScriptRoot 'package-local-ai.ps1') -Destination $localAi -Cache (Join-Path $stage 'ai-cache') -IncludeCuda:$IncludeCuda
+        $cudaZip = Join-Path $output "TypographyBot-$Version-cuda-addon.zip"
+        & (Join-Path $PSScriptRoot 'package-local-ai.ps1') -Destination $localAi -Cache (Join-Path $stage 'ai-cache') `
+            -IncludeCuda:$IncludeCuda -CudaAddonZip $cudaZip
 
         # Public GitHub assets must stay under 2 GiB. Additional weights are not added to this bundle.
         $binarySize = (Get-ChildItem -LiteralPath $bundle -Recurse -File | Measure-Object -Property Length -Sum).Sum
@@ -85,6 +87,7 @@ try {
         if ($privacySmoke.ExitCode -ne 0) { throw 'Horizon/T-Decision privacy pack failed the Windows smoke test.' }
         Write-Host 'Windows Horizon and T-Decision smoke passed.'
         $releaseExtras += $privacyZip
+        $releaseExtras += $cudaZip
     }
 
     $generatedInstaller = Join-Path $installers "TypographyBot-$Version.exe"
