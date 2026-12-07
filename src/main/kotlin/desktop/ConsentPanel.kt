@@ -41,6 +41,8 @@ internal class ConsentPanel(
         showReceipts()
     } }
 
+    private val refreshContext: () -> Unit
+
     init {
         isOpaque = false
         add(JTabbedPane().apply {
@@ -92,8 +94,6 @@ internal class ConsentPanel(
         olderButton.isEnabled = false
         newerButton.isEnabled = false
     }
-
-    private val refreshContext: () -> Unit
 
     fun refresh() = safe { refreshContext() }
 
