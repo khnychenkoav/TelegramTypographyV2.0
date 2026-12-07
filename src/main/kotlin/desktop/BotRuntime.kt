@@ -88,7 +88,7 @@ class BotRuntime(private val directory: Path, private val apiAddress: String = "
                 .distinctBy { it.model }
             val library = LocalModelLibrary(directory)
             if (remoteConfigured) journal.info("Персональные данные",
-                if (settings.allowCloudText) "Внешним текстовым моделям доступны только распознанные параметры печати. Переписка и файлы не отправляются."
+                if (settings.allowCloudText) "Внешним текстовым моделям доступны только распознанные темы и параметры печати. Переписка и файлы не отправляются."
                 else "Облачный режим не включён в панели. Переписка и файлы не отправляются.")
             if (clientModel(settings.image) != settings.image) journal.warning("Персональные данные",
                 "Изображения для клиентов требуют локального API. Кнопка проверки генерации использует только демонстрационное описание.")
