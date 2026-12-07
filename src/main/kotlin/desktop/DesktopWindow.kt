@@ -138,6 +138,14 @@ internal class DesktopWindow(private val files: AppFiles) {
         navigationButtons["Диалоги"]?.doClick(0)
         chats.openChat(chat)
     }
+    private fun consentScope() = telegramToken(files.readSettings().token)?.substringBefore(':')
+    private val dataConsent = ConsentPanel(files.directory, runtime.database, botScope = ::consentScope)
+    private val advertisingConsent = ConsentPanel(files.directory, runtime.database, advertising = true, botScope = ::consentScope)
+    private val consent = JTabbedPane().apply {
+        addTab("Персональные данные", dataConsent)
+        addTab("Реклама", advertisingConsent)
+        addChangeListener { (selectedComponent as? ConsentPanel)?.refresh() }
+    }
     private val flows = FlowEditor(saved.flows)
     private val faqs = FaqEditor(saved.faqs, flows::value)
     private val faqPage = JPanel(BorderLayout(0, 12)).apply {
@@ -254,6 +262,7 @@ internal class DesktopWindow(private val files: AppFiles) {
             Page("Изображения", "Генерация изображений", "Подключите отдельную модель для кнопки «Придумать дизайн» в Telegram.",
                 pageBody(images.panel, card(note("OpenAI и совместимый сервер должны поддерживать /images/generations с ответом b64_json. Для GigaChat выберите модель с генерацией изображений.")))),
             Page("Прайс", "Прайс-лист", "Изменяйте ставки калькулятора или добавляйте новые позиции со своей единицей расчёта.", prices),
+            Page("Согласия", "Согласия на обработку данных", "Документы для клиентов и локальный журнал подтверждений.", consent),
             Page("Журнал", "Журнал событий", "Диагностика подключения и доставки, запросы к моделям и действия ИИ по клиентам.", journals),
             Page("Заказы", "Заказы Telegram", "Открытые, завершённые и отменённые заказы с ответственными и контактами.", orders),
             Page("Менеджеры", "Статистика менеджеров", "Завершённые и отменённые заказы, открытые карточки и сообщения по каждому заказу.", managers),
@@ -269,7 +278,7 @@ internal class DesktopWindow(private val files: AppFiles) {
             "Каталог и тексты" to linkedMapOf("Прайс" to BrandIcon.PRICE, "Автоответы" to BrandIcon.FAQ,
                 "Сценарии" to BrandIcon.FLOW, "Оформление" to BrandIcon.SHOP),
             "Подключения" to linkedMapOf("Telegram" to BrandIcon.TELEGRAM, "Модели" to BrandIcon.MODEL,
-                "Изображения" to BrandIcon.IMAGE, "Журнал" to BrandIcon.JOURNAL)
+                "Изображения" to BrandIcon.IMAGE, "Согласия" to BrandIcon.JOURNAL, "Журнал" to BrandIcon.JOURNAL)
         )
         val byTab = entries.associateBy(Page::tab)
         groups.forEach { (name, tabs) ->
@@ -287,6 +296,7 @@ internal class DesktopWindow(private val files: AppFiles) {
                         if (entry.tab == "Менеджеры") managers.refresh()
                         if (entry.tab == "Аналитика") analytics.refresh()
                         if (entry.tab == "Клиенты") clients.refresh()
+                        if (entry.tab == "Согласия") (consent.selectedComponent as? ConsentPanel)?.refresh()
                     }
                 }
                 sections.add(toggle)
@@ -317,7 +327,7 @@ internal class DesktopWindow(private val files: AppFiles) {
         headline.space(5)
         headline.add(note(info.subtitle).apply { alignmentX = Component.LEFT_ALIGNMENT })
         add(headline, BorderLayout.NORTH)
-        val ownScrolling = info.body in listOf(prices, flows, chats, journal, orders, faqPage, managers, clients, analytics) ||
+        val ownScrolling = info.body in listOf(prices, flows, chats, journal, orders, faqPage, managers, clients, analytics, consent) ||
             info.body is JTabbedPane
         add(if (ownScrolling) info.body else pageScroll(info.body), BorderLayout.CENTER)
     }

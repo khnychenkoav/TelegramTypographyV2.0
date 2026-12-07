@@ -21,6 +21,14 @@ internal class LocalDatabase(directory: Path) : AutoCloseable {
                 scope TEXT NOT NULL, telegram_user INTEGER NOT NULL, fingerprint TEXT NOT NULL,
                 version TEXT NOT NULL, accepted_at TEXT NOT NULL, consent_text TEXT NOT NULL, policy_url TEXT NOT NULL,
                 PRIMARY KEY(scope,telegram_user,fingerprint))""")
+            exec("""CREATE TABLE IF NOT EXISTS consent_configuration (
+                scope TEXT PRIMARY KEY, version TEXT NOT NULL, policy_url TEXT NOT NULL,
+                consent_text TEXT NOT NULL, consent_url TEXT, generation TEXT NOT NULL)""")
+            exec("""CREATE TABLE IF NOT EXISTS consent_withdrawals (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, scope TEXT NOT NULL, telegram_user INTEGER NOT NULL,
+                generation TEXT NOT NULL, withdrawn_at TEXT NOT NULL)""")
+            exec("CREATE INDEX IF NOT EXISTS consent_withdrawals_user ON consent_withdrawals(scope,telegram_user,id DESC)")
+            exec("CREATE INDEX IF NOT EXISTS consent_receipts_recent ON consent_receipts(scope,accepted_at DESC)")
             exec("""CREATE TABLE IF NOT EXISTS orders (
                 scope TEXT, number INTEGER, client INTEGER, status TEXT, actual INTEGER, updated INTEGER, payload TEXT,
                 submission TEXT, dialog TEXT,
@@ -81,6 +89,9 @@ internal class LocalDatabase(directory: Path) : AutoCloseable {
             exec("CREATE INDEX IF NOT EXISTS ai_audit_client ON ai_audit(scope,chat,id)")
             exec("CREATE INDEX IF NOT EXISTS ai_audit_date ON ai_audit(at)")
         }
+        migrate("consent-document-url") {
+            exec("ALTER TABLE consent_receipts ADD COLUMN consent_url TEXT")
+        }
     }
 
     @Synchronized
@@ -89,8 +100,12 @@ internal class LocalDatabase(directory: Path) : AutoCloseable {
     @Synchronized
     override fun close() = connection.close()
 
-    fun <T> transaction(action: Connection.() -> T): T = read {
-        exec("BEGIN IMMEDIATE")
+    fun <T> snapshot(action: Connection.() -> T): T = inTransaction("BEGIN", action)
+
+    fun <T> transaction(action: Connection.() -> T): T = inTransaction("BEGIN IMMEDIATE", action)
+
+    private fun <T> inTransaction(begin: String, action: Connection.() -> T): T = read {
+        exec(begin)
         try {
             val result = action()
             exec("COMMIT")

@@ -111,20 +111,18 @@ class BotRuntime(private val directory: Path, private val apiAddress: String = "
     private fun startLocked(settings: AppSettings, catalog: PriceCatalog, prices: PriceListProvider, models: ModelRouter,
                             messages: TextProvider, account: String, localAi: BundledAi?) {
         val id = requireNotNull(telegramToken(settings.token)).substringBefore(':')
-        val terms = ConsentTerms.read(directory, id)
-        if (terms == null) journal.warning("Персональные данные",
-            "Настройте privacy-$id.json в папке данных. До этого клиентский приём закрыт.")
-        val privacy = PrivacyConsent(database, id, terms)
+        val privacy = PrivacyConsent(database, id, ConsentTerms.read(directory, id))
+        if (runCatching { privacy.currentTerms() }.getOrNull() == null) journal.warning("Персональные данные",
+            "Настройте документы в разделе «Согласия». До этого клиентский приём закрыт.")
         val orderBook = OrderBook(directory.resolve("orders-$id.json"), database)
         val queue = JobQueue(models, metrics, onUsage = { chat, count -> usage.tokens(id, chat, count) })
-        val broadcast = BroadcastService(users) { chatId, text ->
-            runCatching { chats.append(chatId, ChatAuthor.BOT, text) }
-        }
+        val advertising = PrivacyConsent(database, PrivacyConsent.advertisingScope(id), null, advertising = true)
+        val broadcast = BroadcastService(privacy, advertising, settings.operatorChat)
         val handler = ResponseHandler(SessionManager(database, id), messages, queue, CalculatorService(prices, messages),
-            prices, ComplexityAnalyzer(), users, broadcast, settings, models, metrics, catalog, chats,
+            prices, ComplexityAnalyzer(), users, settings, models, metrics, catalog, chats,
             SupportInbox(directory.resolve("support-${telegramToken(settings.token)?.substringBefore(':')}-${settings.operatorChat}.json"), database), journal, orderBook, RequestLimiter(database, id), database, TelegramArtwork(directory), apiAddress, usage)
         val telegram = TypographyBot(handler, requireNotNull(telegramToken(settings.token)), settings.operatorChat,
-            account.removePrefix("@"), privacy, onIssue = {
+            account.removePrefix("@"), privacy, advertising, broadcast, onIssue = {
                 if (issue != it) journal.warning("Telegram", it)
                 issue = it
             }, onHealthy = {
