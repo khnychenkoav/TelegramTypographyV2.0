@@ -47,4 +47,43 @@ class PrivacyConsentTest {
             assertEquals(listOf(Triple(time.toString(), terms.displayedText, terms.policyUrl)), rows)
         }
     }
+    @Test
+    fun editorChangesAreLiveAndResetsAndWithdrawalsPreserveHistory() {
+        val folder = Files.createTempDirectory("typography-consent-live")
+        val terms = writeTestPrivacy(folder)
+        LocalDatabase(folder).use { runtime ->
+            LocalDatabase(folder).use { panel ->
+                val bot = PrivacyConsent(runtime, "12345", terms)
+                val editor = PrivacyConsent(panel, "12345", terms)
+                val another = PrivacyConsent(panel, "77777", terms)
+                val oldButton = PrivacyConsent.ACCEPT + terms.fingerprint
+                assertTrue(bot.accept(99, oldButton, terms.displayedText))
+                assertTrue(bot.accept(98, oldButton, terms.displayedText))
+                assertTrue(another.accept(99, oldButton, terms.displayedText))
+                editor.saveTerms(terms)
+                assertTrue(bot.accepted(99))
+                assertTrue(bot.withdraw(99, PrivacyConsent.WITHDRAW + terms.fingerprint))
+                assertFalse(bot.accepted(99))
+                assertTrue(bot.accepted(98))
+                assertFalse(bot.accept(99, oldButton, terms.displayedText))
+                assertFalse(bot.withdraw(99, PrivacyConsent.WITHDRAW + terms.fingerprint))
+                assertEquals(listOf(true, false), editor.receipts().map { it.second.active })
+
+                editor.renewForAll()
+                assertFalse(bot.accepted(98))
+                assertFalse(bot.accept(98, oldButton, terms.displayedText))
+                assertTrue(another.accepted(99))
+                val changed = terms.copy(version = "2", consentText = "Согласие новой редакции",
+                    policyUrl = "https://new.example.test/policy", consentUrl = "https://new.example.test/consent")
+                editor.saveTerms(changed)
+                assertEquals(changed, bot.currentTerms())
+                assertEquals(2, editor.receipts().size)
+                assertTrue(editor.receipts().none { it.second.active })
+                editor.saveTerms(terms)
+                assertFalse(bot.accept(98, oldButton, terms.displayedText))
+                assertEquals(2, editor.receipts().size)
+            }
+        }
+    }
+
 }
