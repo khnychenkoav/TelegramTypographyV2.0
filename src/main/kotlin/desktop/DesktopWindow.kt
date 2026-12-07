@@ -153,10 +153,29 @@ internal class DesktopWindow(private val files: AppFiles) {
         add(row(originalFaqs), BorderLayout.NORTH)
         add(faqs, BorderLayout.CENTER)
     }
-    private val fast = ModelEditor("Быстрая модель", saved.fast, test = ::testModel)
-    private val smart = ModelEditor("Экспертная модель", saved.smart, test = ::testModel)
+    private val modelLibrary = LocalModelLibrary(files.directory)
+    private val fast = ModelEditor("Быстрая модель", saved.fast, library = modelLibrary, test = ::testModel)
+    private val smart = ModelEditor("Экспертная модель", saved.smart, library = modelLibrary, test = ::testModel)
+    private val cloud = JCheckBox("Разрешить безопасные запросы к облачным моделям", saved.allowCloudText)
+    private val localFallback = JCheckBox("Автоматически переключаться на локальную модель при сбое", saved.fallbackToLocal)
+    private val fallbackProfile = BundledModelSelector(saved.fallbackLocalProfile, modelLibrary).apply {
+        setEnabled(localFallback.isSelected)
+        localFallback.addActionListener { setEnabled(localFallback.isSelected) }
+    }
+    private val modelPage = JTabbedPane().apply {
+        addTab("Роли и резерв", pageScroll(pageBody(
+            split(fast.panel, smart.panel),
+            card(row(cloud), note("В облако уходят только распознанные параметры печати. Переписка, контакты, файлы и заявки остаются вне облака."),
+                row(localFallback), fields("Локальная модель для резерва" to fallbackProfile.field))
+        )))
+        addTab("Локальная библиотека", LocalModelLibraryPanel(modelLibrary) {
+            fast.refreshLocalModels()
+            smart.refreshLocalModels()
+            fallbackProfile.refresh()
+        })
+    }
     private val artworkEditor = ArtworkEditor(TelegramArtwork(files.directory), saved.telegramArtwork)
-    private val images = ModelEditor("Генератор изображений", saved.image, imageProviders, "Проверить генерацию", ::testImage)
+    private val images = ModelEditor("Генератор изображений", saved.image, imageProviders, "Проверить генерацию", test = ::testImage)
     private val live = label("Подключите Telegram, чтобы начать.", 15f)
     private val users = label("0", 25f, true)
     private val values = Metric.entries.associateWith { label("0", 17f, true) }
@@ -258,7 +277,7 @@ internal class DesktopWindow(private val files: AppFiles) {
             Page("Аналитика", "Расход моделей и контекст", "Последние 24 часа, 7 и 30 дней. Оценочные токены показаны отдельно.", analytics),
             Page("Обзор", "Работа бота", "Состояние Telegram и показатели с первого запуска на этом компьютере.", overview()),
             Page("Telegram", "Подключение Telegram", "Проверьте токен, затем укажите чат, куда должны приходить заявки.", telegram()),
-            Page("Модели", "Модели ИИ", "Короткие вопросы идут быстрой модели, сложные — экспертной. У каждой свой провайдер.", pageBody(split(fast.panel, smart.panel))),
+            Page("Модели", "Модели ИИ", "Выберите модели для двух ролей и настройте, что делать при сбое облака.", modelPage),
             Page("Изображения", "Генерация изображений", "Подключите отдельную модель для кнопки «Придумать дизайн» в Telegram.",
                 pageBody(images.panel, card(note("OpenAI и совместимый сервер должны поддерживать /images/generations с ответом b64_json. Для GigaChat выберите модель с генерацией изображений.")))),
             Page("Прайс", "Прайс-лист", "Изменяйте ставки калькулятора или добавляйте новые позиции со своей единицей расчёта.", prices),
@@ -444,7 +463,8 @@ internal class DesktopWindow(private val files: AppFiles) {
 
     private fun settings() = AppSettings(telegramToken(String(token.password)) ?: String(token.password).trim(), chatId(), shop.text.trim(),
         greeting.text.trim(), contacts.text.trim(), requirements.text.trim(), instructions.text.trim(),
-        fast.value(), smart.value(), faqs.value(), flows.value(), originalFaqs.isSelected, images.value(), telegramArtwork = artworkEditor.value()).also { it.validate() }
+        fast.value(), smart.value(), faqs.value(), flows.value(), originalFaqs.isSelected, images.value(), telegramArtwork = artworkEditor.value(),
+        allowCloudText = cloud.isSelected, fallbackToLocal = localFallback.isSelected, fallbackLocalProfile = fallbackProfile.value()).also { it.validate() }
 
     private fun save() {
         val settings = check { settings() } ?: return
@@ -476,7 +496,7 @@ internal class DesktopWindow(private val files: AppFiles) {
         background("Проверяю подключение к модели…", "Модель ответила на тестовый запрос.") {
             settings.validate()
             require(settings.provider != Provider.OFF) { "Выберите провайдера." }
-            val local = if (settings.provider == Provider.BUNDLED) BundledAi.open(settings) {
+            val local = if (settings.provider == Provider.BUNDLED) BundledAi.open(settings, modelLibrary) {
                 runtime.journal.warning("Локальная модель", it)
             } else null
             local.use {

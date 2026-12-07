@@ -2,9 +2,33 @@ package com.azarin.typography.desktop
 
 import javax.swing.*
 
+private data class LocalModelOption(val id: String, val label: String) {
+    override fun toString() = label
+}
+
+internal class BundledModelSelector(initial: String, private val library: LocalModelLibrary?) {
+    private val choices = JComboBox<LocalModelOption>()
+    val field: JComponent get() = choices
+    init { refresh(initial) }
+
+    fun value(): String = (choices.selectedItem as? LocalModelOption)?.id ?: LocalAiProfile.CPU.name
+
+    fun refresh(prefer: String = value()) {
+        val installed = LocalAiProfile.entries.map { LocalModelOption(it.name, it.title) } +
+            library?.models().orEmpty().map { LocalModelOption(it.id, it.title) }
+        val candidates = if (installed.none { it.id == prefer } && LocalModelLibrary.isRegisteredId(prefer))
+            installed + LocalModelOption(prefer, "Файл GGUF недоступен") else installed
+        choices.model = DefaultComboBoxModel(candidates.toTypedArray())
+        choices.selectedItem = candidates.firstOrNull { it.id == prefer } ?: candidates.first { it.id == LocalAiProfile.CPU.name }
+    }
+
+    fun setEnabled(enabled: Boolean) { choices.isEnabled = enabled }
+}
+
 internal class ModelEditor(
     title: String, initial: ModelSettings, providers: Array<Provider> = Provider.entries.toTypedArray(),
-    testLabel: String = "Проверить модель", test: (ModelSettings) -> Unit
+    testLabel: String = "Проверить модель", private val library: LocalModelLibrary? = null,
+    test: (ModelSettings) -> Unit
 ) {
     private val provider = JComboBox(providers).apply { selectedItem = initial.provider }
     private val url = field(initial.url)
@@ -19,10 +43,8 @@ internal class ModelEditor(
     private val certificate = field(initial.certificate)
     private val details = fields("Адрес API" to url, "Имя модели" to model, "Ключ API" to key,
         "Тайм-аут одной попытки, секунд" to timeout)
-    private val profile = JComboBox(LocalAiProfile.entries.toTypedArray()).apply {
-        selectedItem = LocalAiProfile.entries.firstOrNull { it.name == initial.model } ?: LocalAiProfile.CPU
-    }
-    private val local = fields("Профиль локальной модели" to profile)
+    private val profile = BundledModelSelector(initial.model, library)
+    private val local = fields("Профиль локальной модели" to profile.field)
     private val giga = fields("Тип доступа GigaChat" to scope, "Файл сертификата (при необходимости)" to certificate)
     val panel = card(label(title, 19f, true), Box.createVerticalStrut(12), fields("Провайдер" to provider), details,
         local, giga, row(action("Выбрать сертификат") {
@@ -56,8 +78,10 @@ internal class ModelEditor(
         panel.components.firstOrNull { it.name == "testButton" }?.isVisible = selected != Provider.OFF
     }
 
+    fun refreshLocalModels() = profile.refresh()
+
     fun value(): ModelSettings {
-        if (provider.selectedItem == Provider.BUNDLED) return (profile.selectedItem as LocalAiProfile).settings()
+        if (provider.selectedItem == Provider.BUNDLED) return ModelSettings(Provider.BUNDLED, model = profile.value())
         return ModelSettings(provider.selectedItem as Provider, url.text.trim().trimEnd('/'), model.text.trim(),
         String(key.password).trim(), scope.selectedItem.toString(), certificate.text.trim(),
         timeout.text.trim().let { if (it.isEmpty()) 0 else it.toIntOrNull() ?: -1 })

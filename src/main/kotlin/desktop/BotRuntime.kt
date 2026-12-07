@@ -76,40 +76,46 @@ class BotRuntime(private val directory: Path, private val apiAddress: String = "
         stop()
 
         val lock = localLock(directory.resolve("bot.lock")) ?: throw OperationMessage("Бот уже запущен в другом процессе.")
-        var localAi: BundledAi? = null
+        val runningModels = linkedMapOf<String, BundledAi>()
         try {
             users.reload()
             metrics.reload()
-            val configured = listOf(settings.fast, settings.smart, settings.image)
-            val client = configured.map(::clientModel)
-            if (client != configured) journal.warning("Персональные данные",
-                "Внешние модели не получают клиентские запросы. Для работы с ними используйте встроенную модель или локальный API.")
-            val bundled = client.filter { it.provider == Provider.BUNDLED }.distinctBy { it.model }
-            if (bundled.size > 1) throw OperationMessage("Выберите один профиль встроенной модели для быстрой и экспертной роли.")
-            localAi = bundled.singleOrNull()?.let { choice ->
+            val configured = listOf(settings.fast, settings.smart)
+            val remoteConfigured = configured.any { it.provider != Provider.OFF && clientModel(it) != it }
+            val fallback = ModelSettings(Provider.BUNDLED, model = settings.fallbackLocalProfile)
+                .takeIf { settings.fallbackToLocal && remoteConfigured }
+            val profiles = (configured.filter { it.provider == Provider.BUNDLED } + listOfNotNull(fallback))
+                .distinctBy { it.model }
+            val library = LocalModelLibrary(directory)
+            if (remoteConfigured) journal.info("Персональные данные",
+                if (settings.allowCloudText) "Внешним текстовым моделям доступны только распознанные параметры печати. Переписка и файлы не отправляются."
+                else "Облачный режим не включён в панели. Переписка и файлы не отправляются.")
+            if (clientModel(settings.image) != settings.image) journal.warning("Персональные данные",
+                "Изображения для клиентов требуют локального API. Кнопка проверки генерации использует только демонстрационное описание.")
+            for (choice in profiles) {
                 try {
-                    BundledAi.open(choice) { journal.warning("Локальная модель", it) }
+                    runningModels[choice.model] = BundledAi.open(choice, library) { journal.warning("Локальная модель", it) }
                 } catch (interrupted: InterruptedException) {
                     Thread.currentThread().interrupt()
                     throw interrupted
                 } catch (_: Exception) {
-                    journal.warning("Локальная модель", "Не удалось запустить встроенную модель. Бот продолжит работу без неё.")
-                    null
+                    journal.warning("Локальная модель", "Один из выбранных локальных профилей не запустился. Проверьте файл модели и память.")
                 }
             }
-            val effective = client.map { if (it.provider == Provider.BUNDLED) localAi?.settings ?: ModelSettings() else it }
-            val models = ModelRouter(effective[0], effective[1], effective[2], journal::modelAttempt)
-            startLocked(settings, catalog, prices, models, messages, account, localAi)
+            val effective = configured.map { if (it.provider == Provider.BUNDLED) runningModels[it.model]?.settings ?: ModelSettings() else it }
+            val models = ModelRouter(effective[0], effective[1], settings.image, allowCloudText = settings.allowCloudText,
+                localFallback = fallback?.let { runningModels[it.model]?.settings }, onAttempt = journal::modelAttempt)
+            startLocked(settings, catalog, prices, models, messages, account, runningModels.values.toList())
             runningLock = lock
         } catch (error: Exception) {
-            localAi?.close()
+            runningModels.values.forEach { runCatching { it.close() } }
             lock.close()
             throw error
         }
     }
 
     private fun startLocked(settings: AppSettings, catalog: PriceCatalog, prices: PriceListProvider, models: ModelRouter,
-                            messages: TextProvider, account: String, localAi: BundledAi?) {
+                            messages: TextProvider, account: String, localAi: List<BundledAi>) {
         val id = requireNotNull(telegramToken(settings.token)).substringBefore(':')
         val privacy = PrivacyConsent(database, id, ConsentTerms.read(directory, id))
         if (runCatching { privacy.currentTerms() }.getOrNull() == null) journal.warning("Персональные данные",
@@ -246,7 +252,7 @@ class BotRuntime(private val directory: Path, private val apiAddress: String = "
         private val handler: ResponseHandler,
         private val queue: JobQueue,
         private val broadcast: BroadcastService,
-        private val localAi: BundledAi?
+        private val localAi: List<BundledAi>
     ) : AutoCloseable {
         fun clearContext(chat: Long) = handler.clearAiContext(chat)
 
@@ -260,7 +266,7 @@ class BotRuntime(private val directory: Path, private val apiAddress: String = "
                 queue.close()
                 handler.close()
                 broadcast.close()
-                localAi?.close()
+                localAi.forEach { runCatching { it.close() } }
             }
         }
     }

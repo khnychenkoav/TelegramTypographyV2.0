@@ -51,7 +51,7 @@ data class ModelSettings(
         if (provider == Provider.OFF) return
         require(timeoutSeconds == 0 || timeoutSeconds in 3..300) { "Тайм-аут модели задаётся от 3 до 300 секунд." }
         if (provider == Provider.BUNDLED) {
-            require(LocalAiProfile.entries.any { it.name == model }) { "Выберите профиль встроенной модели." }
+            require(LocalAiProfile.entries.any { it.name == model } || LocalModelLibrary.isRegisteredId(model)) { "Выберите профиль встроенной модели." }
             return
         }
         val address = runCatching { URI.create(url) }.getOrNull()
@@ -94,7 +94,10 @@ data class AppSettings(
     val originalFaqs: Boolean = false,
     val image: ModelSettings = ModelSettings(),
     val starterPackVersion: Int = STARTER_PACK_VERSION,
-    val telegramArtwork: Map<ArtworkSlot, String> = emptyMap()
+    val telegramArtwork: Map<ArtworkSlot, String> = emptyMap(),
+    val allowCloudText: Boolean = false,
+    val fallbackToLocal: Boolean = true,
+    val fallbackLocalProfile: String = "CPU"
 ) {
     fun validate() {
         require(shop.isNotBlank() && shop.length <= 100) { "Введите название типографии (до 100 символов)." }
@@ -109,6 +112,13 @@ data class AppSettings(
             }
         }
         require(telegramArtwork.values.all { it.isEmpty() || isArtworkFile(it) }) { "Неверная ссылка на картинку Telegram." }
+        require(LocalAiProfile.entries.any { it.name == fallbackLocalProfile } ||
+            LocalModelLibrary.isRegisteredId(fallbackLocalProfile)) { "Выберите локальный профиль для резерва." }
+        if (allowCloudText) for (choice in listOf(fast, smart)) {
+            if (choice.provider !in setOf(Provider.OFF, Provider.BUNDLED) && clientModel(choice) != choice) {
+                require(URI.create(choice.url).scheme == "https") { "Облачной модели нужен адрес HTTPS." }
+            }
+        }
         require(image.provider in imageProviders) { "Выберите провайдера изображений." }
         faqs.forEach {
             require(it.triggers.isNotEmpty() && it.triggers.all(String::isNotBlank) && it.answer.length in 1..3500) {
@@ -151,7 +161,10 @@ class AppFiles(val directory: Path) {
     }
 
     fun readSettings(): AppSettings {
-        if (!config.exists()) return AppSettings(fast = if (BundledAi.installed()) LocalAiProfile.CPU.settings() else ModelSettings())
+        if (!config.exists()) return if (BundledAi.installed()) {
+            val defaultCpu = LocalAiProfile.CPU.settings()
+            AppSettings(fast = defaultCpu, smart = defaultCpu)
+        } else AppSettings()
         val document = json.parseToJsonElement(config.readText()).jsonObject
         val stored = json.decodeFromString<AppSettings>(document.toString())
         secretReadIssue = null

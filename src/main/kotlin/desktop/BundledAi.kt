@@ -19,6 +19,7 @@ internal const val BUNDLED_CONTEXT_TOKENS = 12_288
 
 internal enum class LocalAiProfile(val title: String, val weights: String, val layers: Int, val cpuFallback: Boolean) {
     CPU("Ноутбук: Qwen3 1.7B · CPU", "Qwen3-1.7B-Q4_K_M.gguf", 0, true),
+    COMPACT("Быстрая локальная: Qwen3 0.6B · CPU", "Qwen3-0.6B-Q4_0.gguf", 0, true),
     CUDA("NVIDIA: Qwen3 1.7B · CUDA (при сбое — CPU)", "Qwen3-1.7B-Q4_K_M.gguf", 99, true),
     BALANCED("NVIDIA: Qwen3 4B · дополнительные веса", "Qwen3-4B-Q4_K_M.gguf", 32, false),
     MOE("Эксперимент: Qwen3 30B-A3B · дополнительные веса", "Qwen3-30B-A3B-Q4_K_M.gguf", 8, false);
@@ -65,9 +66,17 @@ internal class BundledAi private constructor(private val process: Process, val s
                 Files.isRegularFile(root.resolve("models/${LocalAiProfile.CPU.weights}"))
         } == true
 
-        fun open(config: ModelSettings, notice: (String) -> Unit = {}): BundledAi {
-            val profile = LocalAiProfile.valueOf(config.model)
+        fun open(config: ModelSettings, notice: (String) -> Unit = {}): BundledAi = open(config, null, notice)
+
+        fun open(config: ModelSettings, library: LocalModelLibrary?, notice: (String) -> Unit = {}): BundledAi {
+            val profile = LocalAiProfile.entries.firstOrNull { it.name == config.model }
             val root = home() ?: throw OperationMessage("В этой сборке нет встроенного llama.cpp.")
+            if (profile == null) {
+                val entry = library?.resolve(config.model)
+                    ?: throw OperationMessage("Выбранная модель не найдена в списке локальных моделей.")
+                LocalModelLibrary.verifyGguf(entry.path)
+                return launch(root, entry.path, null, config, if (entry.cuda) 99 else 0)
+            }
             val weights = root.resolve("models/${profile.weights}")
             if (!Files.isRegularFile(weights)) throw OperationMessage("В сборке нет файла модели ${profile.weights}.")
             try {
@@ -79,12 +88,12 @@ internal class BundledAi private constructor(private val process: Process, val s
             }
         }
 
-        private fun launch(root: Path, weights: Path, profile: LocalAiProfile, config: ModelSettings, layers: Int): BundledAi {
+        private fun launch(root: Path, weights: Path, profile: LocalAiProfile?, config: ModelSettings, layers: Int): BundledAi {
             val exe = root.resolve(if (layers == 0) "cpu/llama-server.exe" else "cuda/llama-server.exe")
             if (!Files.isRegularFile(exe)) throw OperationMessage("В сборке нет выбранного движка llama.cpp.")
             val port = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { it.localPort }
             val key = UUID.randomUUID().toString()
-            val alias = "azarin-${profile.name.lowercase()}"
+            val alias = "azarin-${profile?.name?.lowercase() ?: "custom"}"
             val process = ProcessBuilder(exe.toString(), "--model", weights.toString(), "--host", "127.0.0.1",
                 "--port", port.toString(), "--alias", alias, "--api-key", key, "--ctx-size", BUNDLED_CONTEXT_TOKENS.toString(),
                 "--threads", "4", "--parallel", "1", "--n-gpu-layers", layers.toString(), "--no-webui")
@@ -96,7 +105,7 @@ internal class BundledAi private constructor(private val process: Process, val s
                 val verifier = HttpClient.newBuilder().proxy(LocalAiNoProxy).connectTimeout(Duration.ofSeconds(2)).build()
                 val request = HttpRequest.newBuilder(URI.create("${local.settings.url}/models"))
                     .timeout(Duration.ofSeconds(2)).header("Authorization", "Bearer $key").GET().build()
-                val deadline = System.nanoTime() + Duration.ofSeconds(if (profile == LocalAiProfile.MOE) 180 else 45).toNanos()
+                val deadline = System.nanoTime() + Duration.ofSeconds(if (profile == null || profile == LocalAiProfile.MOE) 180 else 45).toNanos()
                 while (process.isAlive && System.nanoTime() < deadline) {
                     val response = try {
                         verifier.send(request, HttpResponse.BodyHandlers.ofString())
