@@ -426,7 +426,9 @@ internal fun ResponseHandler.tryCloudOrderConsultation(bot: Bot, chatId: Long, t
     if (history && number == null || number == null && !orderWording && !status && !followUp &&
         (!pickup && !completion)) return false
     val order = lookup.orderForCloud(chatId, number, selected.takeIf { followUp || status || pickup }, namedProduct) ?: return false
-    val question = CloudRequestFilter.forOrder(text, order, listOfNotNull(displayName(chatId), telegramUsername(chatId))) ?: return false
+    val privateTerms = listOfNotNull(displayName(chatId), telegramUsername(chatId), order.contact, order.owner?.name, order.pickupAddress)
+    val cleaned = models.cleanOrderQuestion(text, privateTerms) ?: return false
+    val question = CloudRequestFilter.forOrder(cleaned, order, privateTerms) ?: return false
     val trace = audit.request(orders.scope, chatId, "Вопрос о заказе", "Локальный поиск и проверка владельца выполнены.")
     val current = sessionManager.getSession(chatId)
     val requestId = current.lastClientMessageId
