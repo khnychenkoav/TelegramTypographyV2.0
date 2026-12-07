@@ -91,7 +91,7 @@ class JobQueue(
             job.trace("Вызов модели", "${if (role == ModelRole.SMART) "Экспертная" else "Быстрая"} модель. Доступно локальных обменов: ${history.size}.")
             val reportUsage: (com.azarin.typography.services.TokenUsage) -> Unit = { onUsage(job.chatId, it) }
             if (job.cloudOrder != null) {
-                val answer = (model as? ProtectedCloudText)?.answerOrder(job.cloudOrder, reportUsage)
+                val answer = (model as? ProtectedCloudText)?.answerOrder(job.cloudOrder, decision = { job.trace("Маршрут модели", it) }, onUsage = reportUsage)
                 metrics.add(if (role == ModelRole.FAST) Metric.FAST else Metric.SMART)
                 metrics.add(Metric.AI_TOTAL_MS, (System.nanoTime() - started) / 1_000_000)
                 answer
