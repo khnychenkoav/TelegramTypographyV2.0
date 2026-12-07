@@ -44,9 +44,11 @@ if (-not (Get-Command candle.exe -ErrorAction SilentlyContinue) -or
 
 Push-Location $root
 try {
+    Write-Host "[1/5] Running Kotlin tests and building application JARs"
     & .\gradlew.bat test installDist "-PreleaseVersion=$Version" --console=plain
     if ($LASTEXITCODE -ne 0) { throw 'Gradle build failed.' }
 
+    Write-Host "[2/5] Building the portable Windows application"
     & $jpackage --type app-image --dest $imageDir --name TypographyBot --app-version $Version `
         --input 'build/install/TypographyBot/lib' --main-jar "TypographyBot-$Version.jar" `
         --main-class com.azarin.typography.MainKt --vendor 'TypographyBot' --icon 'src/main/resources/img/slon.ico' --java-options '-Dfile.encoding=UTF-8' `
@@ -61,6 +63,7 @@ try {
 
     if ($IncludeCuda -and -not $WithLocalAi) { throw 'IncludeCuda requires WithLocalAi.' }
     if ($WithLocalAi) {
+        Write-Host "[3/5] Preparing the bundled CPU model and running a real print quote"
         $localAi = Join-Path $bundle 'app/local-ai'
         & (Join-Path $PSScriptRoot 'package-local-ai.ps1') -Destination $localAi -Cache (Join-Path $stage 'ai-cache') -IncludeCuda:$IncludeCuda
 
@@ -69,10 +72,12 @@ try {
         if ($binarySize -ge 2GB) { throw 'Bundle too large for this installer. Build CPU only or ship CUDA separately.' }
         $smoke = Start-Process -FilePath (Join-Path $bundle 'TypographyBot.exe') -ArgumentList '--local-ai-smoke' -Wait -PassThru
         if ($smoke.ExitCode -ne 0) { throw 'Bundled CPU model failed to answer the Windows smoke test.' }
+        Write-Host 'Windows CPU smoke passed.'
     }
 
     $generatedInstaller = Join-Path $installers "TypographyBot-$Version.exe"
     if (Test-Path -LiteralPath $generatedInstaller) { Remove-Item -LiteralPath $generatedInstaller -Force }
+    Write-Host "[4/5] Building the Windows installer (this can take several minutes)"
     & $jpackage --type exe --dest $installers --name TypographyBot --app-version $Version `
         --app-image $bundle --vendor 'TypographyBot' --win-per-user-install --win-menu --win-shortcut `
         --win-upgrade-uuid '7d496d92-511f-470b-a530-909b1b2ce31c'
@@ -81,6 +86,7 @@ try {
     $portable = Join-Path $output "TypographyBot-$Version-windows-x64.zip"
     $installer = Join-Path $output "TypographyBot-$Version-windows-x64-setup.exe"
     Copy-Item -LiteralPath $generatedInstaller -Destination $installer -Force
+    Write-Host "[5/5] Archiving and checksumming the installer and portable ZIP"
     & tar.exe -a -cf $portable -C $imageDir TypographyBot
     if ($LASTEXITCODE -ne 0) { throw 'Failed to archive the portable app.' }
 
