@@ -1,0 +1,118 @@
+package com.azarin.typography.desktop
+
+import kotlinx.serialization.json.*
+import java.net.InetAddress
+import java.net.Proxy
+import java.net.ProxySelector
+import java.net.ServerSocket
+import java.net.SocketAddress
+import java.net.URI
+import java.net.http.HttpClient
+import java.net.http.HttpRequest
+import java.net.http.HttpResponse
+import java.nio.file.Files
+import java.nio.file.Path
+import java.time.Duration
+import java.util.UUID
+
+internal enum class LocalAiProfile(val title: String, val weights: String, val layers: Int, val cpuFallback: Boolean) {
+    CPU("Ноутбук: Qwen3 1.7B · CPU", "Qwen3-1.7B-Q4_K_M.gguf", 0, true),
+    CUDA("NVIDIA: Qwen3 1.7B · CUDA (при сбое — CPU)", "Qwen3-1.7B-Q4_K_M.gguf", 99, true),
+    BALANCED("NVIDIA: Qwen3 4B · дополнительные веса", "Qwen3-4B-Q4_K_M.gguf", 32, false),
+    MOE("Эксперимент: Qwen3 30B-A3B · дополнительные веса", "Qwen3-30B-A3B-Q4_K_M.gguf", 8, false);
+
+    override fun toString() = title
+    fun settings() = ModelSettings(provider = Provider.BUNDLED, model = name)
+}
+
+internal fun isLocalModelAddress(value: String): Boolean = runCatching {
+    val parsed = URI.create(value)
+    parsed.scheme in setOf("http", "https") &&
+        parsed.host in setOf("127.0.0.1", "[::1]", "localhost") &&
+        parsed.userInfo == null && parsed.query == null && parsed.fragment == null
+}.getOrDefault(false)
+
+internal fun clientModel(settings: ModelSettings): ModelSettings = when {
+    settings.provider in setOf(Provider.OFF, Provider.BUNDLED) -> settings
+    settings.provider in setOf(Provider.OLLAMA, Provider.LLAMA_CPP, Provider.COMPATIBLE) &&
+        isLocalModelAddress(settings.url) -> settings
+    else -> ModelSettings()
+}
+
+internal object LocalAiNoProxy : ProxySelector() {
+    override fun select(uri: URI): List<Proxy> = listOf(Proxy.NO_PROXY)
+    override fun connectFailed(uri: URI, sa: SocketAddress, ioe: java.io.IOException) = Unit
+}
+
+internal class BundledAi private constructor(private val process: Process, val settings: ModelSettings) : AutoCloseable {
+    private val shutdown = Thread { process.destroyForcibly() }
+    init { Runtime.getRuntime().addShutdownHook(shutdown) }
+    override fun close() {
+        runCatching { Runtime.getRuntime().removeShutdownHook(shutdown) }
+        process.destroyForcibly()
+    }
+
+    companion object {
+        private fun home(): Path? = runCatching {
+            Path.of(BundledAi::class.java.protectionDomain.codeSource.location.toURI())
+                .takeIf(Files::isRegularFile)?.parent?.resolve("local-ai")
+        }.getOrNull()
+
+        fun installed(): Boolean = home()?.let { root ->
+            Files.isRegularFile(root.resolve("cpu/llama-server.exe")) &&
+                Files.isRegularFile(root.resolve("models/${LocalAiProfile.CPU.weights}"))
+        } == true
+
+        fun open(config: ModelSettings, notice: (String) -> Unit = {}): BundledAi {
+            val profile = LocalAiProfile.valueOf(config.model)
+            val root = home() ?: throw OperationMessage("В этой сборке нет встроенного llama.cpp.")
+            val weights = root.resolve("models/${profile.weights}")
+            if (!Files.isRegularFile(weights)) throw OperationMessage("В сборке нет файла модели ${profile.weights}.")
+            try {
+                return launch(root, weights, profile, config, profile.layers)
+            } catch (error: Exception) {
+                if (error is InterruptedException || !profile.cpuFallback || profile.layers == 0) throw error
+                notice("CUDA недоступна, пробую встроенную CPU-модель.")
+                return launch(root, weights, profile, config, 0)
+            }
+        }
+
+        private fun launch(root: Path, weights: Path, profile: LocalAiProfile, config: ModelSettings, layers: Int): BundledAi {
+            val exe = root.resolve(if (layers == 0) "cpu/llama-server.exe" else "cuda/llama-server.exe")
+            if (!Files.isRegularFile(exe)) throw OperationMessage("В сборке нет выбранного движка llama.cpp.")
+            val port = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { it.localPort }
+            val key = UUID.randomUUID().toString()
+            val alias = "azarin-${profile.name.lowercase()}"
+            val process = ProcessBuilder(exe.toString(), "--model", weights.toString(), "--host", "127.0.0.1",
+                "--port", port.toString(), "--alias", alias, "--api-key", key, "--ctx-size", "2048",
+                "--threads", "4", "--parallel", "1", "--n-gpu-layers", layers.toString(), "--no-webui")
+                .directory(exe.parent.toFile()).redirectInput(ProcessBuilder.Redirect.PIPE)
+                .redirectOutput(ProcessBuilder.Redirect.DISCARD).redirectError(ProcessBuilder.Redirect.DISCARD).start()
+            val local = BundledAi(process, ModelSettings(Provider.LLAMA_CPP, "http://127.0.0.1:$port/v1", alias,
+                key, timeoutSeconds = if (config.timeoutSeconds == 0) 120 else config.timeoutSeconds))
+            try {
+                val verifier = HttpClient.newBuilder().proxy(LocalAiNoProxy).connectTimeout(Duration.ofSeconds(2)).build()
+                val request = HttpRequest.newBuilder(URI.create("${local.settings.url}/models"))
+                    .timeout(Duration.ofSeconds(2)).header("Authorization", "Bearer $key").GET().build()
+                val deadline = System.nanoTime() + Duration.ofSeconds(if (profile == LocalAiProfile.MOE) 180 else 45).toNanos()
+                while (process.isAlive && System.nanoTime() < deadline) {
+                    val response = try {
+                        verifier.send(request, HttpResponse.BodyHandlers.ofString())
+                    } catch (_: java.io.IOException) {
+                        null
+                    }
+                    val found = if (response?.statusCode() == 200) runCatching {
+                        Json.parseToJsonElement(response.body()).jsonObject["data"]?.jsonArray
+                            ?.any { it.jsonObject["id"]?.jsonPrimitive?.contentOrNull == alias } == true
+                    }.getOrDefault(false) else false
+                    if (found && process.isAlive) return local
+                    Thread.sleep(250)
+                }
+                throw OperationMessage("Локальная модель не запустилась. Проверьте комплект, драйвер и свободную память.")
+            } catch (error: Exception) {
+                local.close()
+                throw error
+            }
+        }
+    }
+}

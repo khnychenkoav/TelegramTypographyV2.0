@@ -466,7 +466,16 @@ internal class DesktopWindow(private val files: AppFiles) {
         background("Проверяю подключение к модели…", "Модель ответила на тестовый запрос.") {
             settings.validate()
             require(settings.provider != Provider.OFF) { "Выберите провайдера." }
-            runBlocking { HttpModelService(settings) { runtime.journal.modelAttempt("Проверка модели", it) }.generateWithHistory("Ответь словом «Готово».", emptyList(), "Проверка связи.") }
+            val local = if (settings.provider == Provider.BUNDLED) BundledAi.open(settings) {
+                runtime.journal.warning("Локальная модель", it)
+            } else null
+            local.use {
+                val effective = local?.settings ?: settings
+                runBlocking {
+                    HttpModelService(effective) { runtime.journal.modelAttempt("Проверка модели", it) }
+                        .generateWithHistory("Ответь словом «Готово».", emptyList(), "Проверка связи.")
+                }
+            }
         }
     }
 

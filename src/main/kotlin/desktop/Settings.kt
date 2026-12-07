@@ -18,7 +18,7 @@ import kotlin.io.path.readText
 
 @Serializable
 enum class Provider(val label: String) {
-    OFF("Выключена"), OLLAMA("Ollama"), LLAMA_CPP("llama.cpp / LM Studio"),
+    OFF("Выключена"), BUNDLED("Встроенная llama.cpp"), OLLAMA("Ollama"), LLAMA_CPP("llama.cpp / LM Studio"),
     OPENAI("OpenAI"), DEEPSEEK("DeepSeek"), OPENROUTER("OpenRouter"),
     COMPATIBLE("Другой OpenAI-совместимый API"), GIGA("GigaChat");
 
@@ -48,6 +48,10 @@ data class ModelSettings(
     fun validate() {
         if (provider == Provider.OFF) return
         require(timeoutSeconds == 0 || timeoutSeconds in 3..300) { "Тайм-аут модели задаётся от 3 до 300 секунд." }
+        if (provider == Provider.BUNDLED) {
+            require(LocalAiProfile.entries.any { it.name == model }) { "Выберите профиль встроенной модели." }
+            return
+        }
         val address = runCatching { URI.create(url) }.getOrNull()
         require(address != null && address.scheme in setOf("http", "https") &&
             address.host != null && address.userInfo == null && address.query == null && address.fragment == null) {
@@ -145,7 +149,7 @@ class AppFiles(val directory: Path) {
     }
 
     fun readSettings(): AppSettings {
-        if (!config.exists()) return AppSettings()
+        if (!config.exists()) return AppSettings(fast = if (BundledAi.installed()) LocalAiProfile.CPU.settings() else ModelSettings())
         val document = json.parseToJsonElement(config.readText()).jsonObject
         val stored = json.decodeFromString<AppSettings>(document.toString())
         secretReadIssue = null

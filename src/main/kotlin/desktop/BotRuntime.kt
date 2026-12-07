@@ -1,6 +1,8 @@
 package com.azarin.typography.desktop
 
 import com.azarin.typography.analysis.ComplexityAnalyzer
+import com.azarin.typography.bot.ConsentTerms
+import com.azarin.typography.bot.PrivacyConsent
 import com.azarin.typography.bot.ResponseHandler
 import com.azarin.typography.bot.OrderBook
 import com.azarin.typography.bot.PanelStatusUpdate
@@ -70,25 +72,49 @@ class BotRuntime(private val directory: Path, private val apiAddress: String = "
         }
         val account = TypographyBot.checkToken(settings.token, apiAddress)
         val prices = PriceListProvider(catalog.documents)
-        val models = ModelRouter(settings.fast, settings.smart, settings.image, journal::modelAttempt)
         val messages = TextProvider("messages_ru.properties")
         stop()
 
         val lock = localLock(directory.resolve("bot.lock")) ?: throw OperationMessage("Бот уже запущен в другом процессе.")
+        var localAi: BundledAi? = null
         try {
             users.reload()
             metrics.reload()
-            startLocked(settings, catalog, prices, models, messages, account)
+            val configured = listOf(settings.fast, settings.smart, settings.image)
+            val client = configured.map(::clientModel)
+            if (client != configured) journal.warning("Персональные данные",
+                "Внешние модели не получают клиентские запросы. Для работы с ними используйте встроенную модель или локальный API.")
+            val bundled = client.filter { it.provider == Provider.BUNDLED }.distinctBy { it.model }
+            if (bundled.size > 1) throw OperationMessage("Выберите один профиль встроенной модели для быстрой и экспертной роли.")
+            localAi = bundled.singleOrNull()?.let { choice ->
+                try {
+                    BundledAi.open(choice) { journal.warning("Локальная модель", it) }
+                } catch (interrupted: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    throw interrupted
+                } catch (_: Exception) {
+                    journal.warning("Локальная модель", "Не удалось запустить встроенную модель. Бот продолжит работу без неё.")
+                    null
+                }
+            }
+            val effective = client.map { if (it.provider == Provider.BUNDLED) localAi?.settings ?: ModelSettings() else it }
+            val models = ModelRouter(effective[0], effective[1], effective[2], journal::modelAttempt)
+            startLocked(settings, catalog, prices, models, messages, account, localAi)
             runningLock = lock
         } catch (error: Exception) {
+            localAi?.close()
             lock.close()
             throw error
         }
     }
 
     private fun startLocked(settings: AppSettings, catalog: PriceCatalog, prices: PriceListProvider, models: ModelRouter,
-                            messages: TextProvider, account: String) {
+                            messages: TextProvider, account: String, localAi: BundledAi?) {
         val id = requireNotNull(telegramToken(settings.token)).substringBefore(':')
+        val terms = ConsentTerms.read(directory, id)
+        if (terms == null) journal.warning("Персональные данные",
+            "Настройте privacy-$id.json в папке данных. До этого клиентский приём закрыт.")
+        val privacy = PrivacyConsent(database, id, terms)
         val orderBook = OrderBook(directory.resolve("orders-$id.json"), database)
         val queue = JobQueue(models, metrics, onUsage = { chat, count -> usage.tokens(id, chat, count) })
         val broadcast = BroadcastService(users) { chatId, text ->
@@ -98,7 +124,7 @@ class BotRuntime(private val directory: Path, private val apiAddress: String = "
             prices, ComplexityAnalyzer(), users, broadcast, settings, models, metrics, catalog, chats,
             SupportInbox(directory.resolve("support-${telegramToken(settings.token)?.substringBefore(':')}-${settings.operatorChat}.json"), database), journal, orderBook, RequestLimiter(database, id), database, TelegramArtwork(directory), apiAddress, usage)
         val telegram = TypographyBot(handler, requireNotNull(telegramToken(settings.token)), settings.operatorChat,
-            account.removePrefix("@"), onIssue = {
+            account.removePrefix("@"), privacy, onIssue = {
                 if (issue != it) journal.warning("Telegram", it)
                 issue = it
             }, onHealthy = {
@@ -110,7 +136,7 @@ class BotRuntime(private val directory: Path, private val apiAddress: String = "
                 issue = ""
             },
             onUpdate = { lastUpdate = Instant.now() },
-            onChatDetected = { detectedChat = ChatDetection(it.id, it.type, it.title ?: it.firstName.orEmpty()) },
+            onChatDetected = { detectedChat = ChatDetection(it.id, it.type, if (it.type == "private") "" else it.title.orEmpty()) },
             apiAddress = apiAddress,
             onRequestFailure = { operation, status, failure ->
                 val detail = when (status) {
@@ -122,7 +148,7 @@ class BotRuntime(private val directory: Path, private val apiAddress: String = "
                 }
                 logTelegramRequestFailure(operation, detail)
             })
-        val active = ActiveBot(telegram, handler, queue, broadcast)
+        val active = ActiveBot(telegram, handler, queue, broadcast, localAi)
         try {
             telegram.start()
         } catch (error: Exception) {
@@ -221,7 +247,8 @@ class BotRuntime(private val directory: Path, private val apiAddress: String = "
         private val telegram: TypographyBot,
         private val handler: ResponseHandler,
         private val queue: JobQueue,
-        private val broadcast: BroadcastService
+        private val broadcast: BroadcastService,
+        private val localAi: BundledAi?
     ) : AutoCloseable {
         fun clearContext(chat: Long) = handler.clearAiContext(chat)
 
@@ -229,10 +256,14 @@ class BotRuntime(private val directory: Path, private val apiAddress: String = "
         fun changeOrderStatus(update: PanelStatusUpdate) = telegram.changeOrderStatus(update)
 
         override fun close() {
-            telegram.stop()
-            queue.close()
-            handler.close()
-            broadcast.close()
+            try {
+                telegram.stop()
+            } finally {
+                queue.close()
+                handler.close()
+                broadcast.close()
+                localAi?.close()
+            }
         }
     }
 }

@@ -15,8 +15,12 @@ internal class LocalDatabase(directory: Path) : AutoCloseable {
         read {
             exec("PRAGMA busy_timeout=5000")
             exec("PRAGMA journal_mode=WAL")
-            exec("PRAGMA synchronous=NORMAL")
+            exec("PRAGMA synchronous=FULL")
             exec("CREATE TABLE IF NOT EXISTS migrations (name TEXT PRIMARY KEY)")
+            exec("""CREATE TABLE IF NOT EXISTS consent_receipts (
+                scope TEXT NOT NULL, telegram_user INTEGER NOT NULL, fingerprint TEXT NOT NULL,
+                version TEXT NOT NULL, accepted_at TEXT NOT NULL, consent_text TEXT NOT NULL, policy_url TEXT NOT NULL,
+                PRIMARY KEY(scope,telegram_user,fingerprint))""")
             exec("""CREATE TABLE IF NOT EXISTS orders (
                 scope TEXT, number INTEGER, client INTEGER, status TEXT, actual INTEGER, updated INTEGER, payload TEXT,
                 submission TEXT, dialog TEXT,

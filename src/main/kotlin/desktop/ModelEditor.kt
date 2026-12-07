@@ -19,9 +19,13 @@ internal class ModelEditor(
     private val certificate = field(initial.certificate)
     private val details = fields("Адрес API" to url, "Имя модели" to model, "Ключ API" to key,
         "Тайм-аут одной попытки, секунд" to timeout)
+    private val profile = JComboBox(LocalAiProfile.entries.toTypedArray()).apply {
+        selectedItem = LocalAiProfile.entries.firstOrNull { it.name == initial.model } ?: LocalAiProfile.CPU
+    }
+    private val local = fields("Профиль локальной модели" to profile)
     private val giga = fields("Тип доступа GigaChat" to scope, "Файл сертификата (при необходимости)" to certificate)
     val panel = card(label(title, 19f, true), Box.createVerticalStrut(12), fields("Провайдер" to provider), details,
-        giga, row(action("Выбрать сертификат") {
+        local, giga, row(action("Выбрать сертификат") {
             val chooser = JFileChooser()
             if (chooser.showOpenDialog(provider) == JFileChooser.APPROVE_OPTION) certificate.text = chooser.selectedFile.path
         }).apply { name = "certificateButton" }, row(action(testLabel) { test(value()) }).apply {
@@ -45,13 +49,17 @@ internal class ModelEditor(
 
     private fun update() {
         val selected = provider.selectedItem as Provider
-        details.isVisible = selected != Provider.OFF
+        details.isVisible = selected != Provider.OFF && selected != Provider.BUNDLED
+        local.isVisible = selected == Provider.BUNDLED
         giga.isVisible = selected == Provider.GIGA
         panel.components.firstOrNull { it.name == "certificateButton" }?.isVisible = giga.isVisible
-        panel.components.firstOrNull { it.name == "testButton" }?.isVisible = details.isVisible
+        panel.components.firstOrNull { it.name == "testButton" }?.isVisible = selected != Provider.OFF
     }
 
-    fun value() = ModelSettings(provider.selectedItem as Provider, url.text.trim().trimEnd('/'), model.text.trim(),
+    fun value(): ModelSettings {
+        if (provider.selectedItem == Provider.BUNDLED) return (profile.selectedItem as LocalAiProfile).settings()
+        return ModelSettings(provider.selectedItem as Provider, url.text.trim().trimEnd('/'), model.text.trim(),
         String(key.password).trim(), scope.selectedItem.toString(), certificate.text.trim(),
         timeout.text.trim().let { if (it.isEmpty()) 0 else it.toIntOrNull() ?: -1 })
+    }
 }
