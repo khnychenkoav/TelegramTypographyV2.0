@@ -26,9 +26,32 @@ internal object CloudRequestFilter {
         FILES("подготовка макета", Regex("макет|формат файл|разрешен|вылет|обрез|dpi|cmyk|pdf")),
         MATERIAL("выбор материала", Regex("какую бумаг|плотност|материа|покрыти|плёнк|пленк|грунт|что лучше")),
         FINISH("обработка после печати", Regex("ламинац|тиснени|фальцов|фольг|отделк|резк")),
+        SERVICES("общий вопрос об услугах типографии", Regex("что (?:вы )?(?:печатаете|делаете|умеете)|какие (?:услуги|изделия|типы печати)|чем (?:вы )?(?:занимаетесь|можете помочь)|как (?:оформить|сделать|разместить) заказ|с чего начать")),
         GUIDE("выбор параметров печати", Regex("совету|порекомен|как выб|какие |подбери|чем отлич|хочу|можно ли|интересу"))
     }
 
+    // Only reusable public concepts, never a matched piece of customer text.
+    private enum class Subject(val label: String, val marker: Regex) {
+        BLEED("вылеты под обрез", Regex("вылет|припуск")),
+        COLOR("CMYK", Regex("cmyk|цмик")),
+        RGB("RGB", Regex("rgb")),
+        PDF("PDF", Regex("pdf")),
+        DPI("разрешение изображения", Regex("dpi|разрешени\\p{L}* (?:изображени|фотограф)|пиксел")),
+        FONTS("шрифты в макете", Regex("шрифт|в кривые")),
+        COATED("мелованная бумага", Regex("(?<!не)мелован")),
+        OFFSET("офсетная бумага или печать", Regex("офсет")),
+        DIGITAL("цифровая печать", Regex("цифров")),
+        KRAFT("крафт-бумага", Regex("крафт")),
+        MATTE("матовое покрытие", Regex("матов")),
+        GLOSS("глянцевое покрытие", Regex("глянц")),
+        LAMINATION("ламинация", Regex("ламинац")),
+        FOLD("фальцовка", Regex("фальцов|сгиб")),
+        FOIL("фольгирование", Regex("фольг")),
+        EMBOSS("тиснение", Regex("тиснен"))
+    }
+
+    private val comparison = Regex("чем отлич|в ч[её]м разниц|разниц[аыу] между|сравни|что лучше|или")
+    private val shopSpecific = Regex("режим работ|часы работ|вы работаете|до скольки|где (?:вы|находитесь|забрать)|самовывоз|срок готовност|когда (?:будет|готов)|успеете|как связаться|ваш (?:адрес|телефон)|со скольки|принимаете ли оплату")
     private enum class PaperSize(val w: Int, val h: Int) {
         A3(297, 420), A4(210, 297), A5(148, 210), A6(105, 148)
     }
@@ -57,13 +80,19 @@ internal object CloudRequestFilter {
         if (message.isBlank() || message.length > 2400) return null
         val normalized = Normalizer.normalize(message, Normalizer.Form.NFKC)
             .lowercase(Locale.ROOT).replace(Regex("""[\p{Cf}\p{Cc}&&[^\n]]"""), "")
-        if (privateIntent.containsMatchIn(normalized)) return null
+        if (privateIntent.containsMatchIn(normalized) || shopSpecific.containsMatchIn(normalized)) return null
         val clean = privateFields.fold(normalized) { s, rule -> rule.replace(s, " ") }
+        val subjects = Subject.entries.filter { it.marker.containsMatchIn(clean) }
         val topics = Topic.entries.filter { it.marker.containsMatchIn(clean) }
-        val topic = topics.firstOrNull() ?: return null
         val products = Product.entries.filter { it.match.containsMatchIn(clean) }
             .let { matches -> if (matches.size > 1) matches.filter { it != Product.PRINT } else matches }
-        val product = products.singleOrNull() ?: return null
+        val compared = comparison.containsMatchIn(clean)
+        val topic = topics.firstOrNull() ?: Topic.GUIDE.takeIf { subjects.isNotEmpty() } ?: return null
+        if (topic == Topic.QUOTE && products.size != 1) return null
+        if (topic == Topic.GUIDE && products.isEmpty() && subjects.isEmpty()) return null
+        if (products.size > 1 && (!compared || products.size > 3)) return null
+        if (subjects.size > 4) return null
+        val product = products.singleOrNull()
         val size = namedFormat.findAll(clean).map { PaperSize.valueOf("A" + it.groupValues[1]) }.distinct().toList().singleOrNull()
         val quantity = sequenceOf(quantityAfter, quantityBefore).flatMap { it.findAll(clean) }
             .mapNotNull { it.groupValues[1].toIntOrNull()?.takeIf { n -> n in 1..10_000 } }
@@ -77,7 +106,10 @@ internal object CloudRequestFilter {
         // No arbitrary money, identifiers, address fragments, history, file metadata, user/system text or catalog records.
         val synthetic = buildJsonObject {
             put("задача", topic.label)
-            put("изделие", product.label)
+            product?.let { put("изделие", it.label) }
+            if (products.size > 1) putJsonArray("изделия") { products.forEach { add(it.label) } }
+            if (subjects.isNotEmpty()) putJsonArray("темы") { subjects.forEach { add(it.label) } }
+            if (compared && products.size + subjects.size >= 2) put("действие", "сравнить и объяснить выбор")
             size?.let { put("формат", it.name) }
             quantity?.let { put("тираж", it) }
             sides?.let { put("сторон", it) }
@@ -115,7 +147,7 @@ internal class ProtectedCloudText(
             decision(if (fallback == null) "Облачный вызов не выполнен." else "Облачный вызов не выполнен; использован локальный резерв.")
             return fallback?.generateWithHistory(systemPrompt, history, newUserPrompt, onUsage) ?: throw CloudPrivacyBlocked()
         }
-        decision("Для облака подготовлены только параметры печати, без переписки и вложений.")
+        decision("Для облака подготовлены только общая тема и параметры печати, без переписки и вложений.")
         return try {
             val answer = withTimeoutOrNull(waitMs) {
                 cloud.generateWithHistory(CLOUD_SYSTEM, emptyList(), safe.publicText, onUsage)
@@ -142,7 +174,7 @@ internal class ProtectedCloudText(
     override suspend fun generateImage(prompt: String, onUsage: (TokenUsage) -> Unit): ByteArray? = null
 
     private companion object {
-        const val CLOUD_SYSTEM = "Ты консультант по печати. Получишь только условные параметры изделия. Ответь по-русски кратко, обычным текстом. Не называй цену или сроки, не проси и не приводи контакты, адреса, данные людей и ссылки. Не создавай заказ. Для задачи расчёта коротко подтверди, какие параметры даны: цену посчитает отдельный калькулятор."
+        const val CLOUD_SYSTEM = "Ты консультант по печати. Получишь только общую тему и распознанные параметры. Ответь по-русски кратко, обычным текстом: объясни, сравни варианты или подскажи следующий шаг. Если не хватает важного параметра, задай один вопрос без личных данных. Не утверждай, что конкретная типография оказывает услугу, и не выдумывай её правила или наличие материалов. Не называй цену или сроки, не проси и не приводи контакты, адреса, данные людей и ссылки. Не создавай заказ. Для задачи расчёта коротко подтверди, какие параметры даны: цену посчитает отдельный калькулятор."
         val UNSAFE_REPLY = Regex("""(?iuU)[{}<>`]|₽|\bруб(?:ль|ля|лей|\.)|https?://|(?:^|\s)@|(?:\d[ .()+-]*){9,}|(?:телефон|почта|email|паспорт|адрес)\s*[:=]""")
     }
 }
