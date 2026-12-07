@@ -7,6 +7,13 @@ import com.azarin.typography.desktop.BotRuntime
 import com.azarin.typography.desktop.BundledAi
 import com.azarin.typography.desktop.LocalAiProfile
 import com.azarin.typography.services.HttpModelService
+import com.azarin.typography.desktop.AppSettings
+import com.azarin.typography.desktop.PriceCatalog
+import com.azarin.typography.calculation.PriceListProvider
+import com.azarin.typography.calculation.CalculatorService
+import com.azarin.typography.bot.AiPricing
+import com.azarin.typography.bot.consultationSystemPrompt
+import com.azarin.typography.utils.TextProvider
 import kotlinx.coroutines.runBlocking
 import kotlin.system.exitProcess
 import java.nio.channels.FileChannel
@@ -19,9 +26,14 @@ fun main(args: Array<String>) {
     if ("--local-ai-smoke" in args) {
         val ok = runCatching {
             BundledAi.open(LocalAiProfile.CPU.settings()).use { ai ->
+                val app = AppSettings()
+                val catalog = PriceCatalog.defaults()
+                val prices = PriceListProvider(catalog.documents)
+                val calculator = CalculatorService(prices, TextProvider("messages_ru.properties"))
+                val guide = AiPricing(catalog, prices, calculator, app.flows).guide
                 runBlocking {
-                    HttpModelService(ai.settings).generateWithHistory(
-                        "Ответь одним словом.", emptyList(), "Ответь: проверка. /no_think").isNotBlank()
+                    HttpModelService(ai.settings).generateWithHistory(consultationSystemPrompt(app, guide),
+                        emptyList(), "Рассчитайте 250 двусторонних листовок A6 на мелованной бумаге 150 г/м².").isNotBlank()
                 }
             }
         }.getOrDefault(false)
