@@ -26,6 +26,22 @@ class AiOrderChangesTest {
     }
 
     @Test
+    fun printAndDesignValidationUsesTheSameRulesAcrossProducts() {
+        val artwork = AiOrderDraft("Подготовка печатного макета", "1 макет", "Минималистичный рисунок")
+        val poster = AiOrderDraft("Печать плакатов", "30 шт.", "А3, мелованная бумага, макет клиента")
+        assertContains(assertNotNull(draftQuestion(artwork, listOf("Нарисуй плакат", "Отличный прототип, оформляем"))), "ещё и печать")
+        assertContains(assertNotNull(draftQuestion(artwork, listOf("Создай дизайн и напечатай 30 постеров формата А3"))), "макет и печать")
+        assertNull(draftQuestion(artwork, listOf("Только макет плаката, без печати")))
+        assertContains(assertNotNull(draftQuestion(poster, listOf("Нужно напечатать 3 плаката формата А3 на бумаге"))), "3 шт.")
+        assertContains(assertNotNull(draftQuestion(poster, listOf("Нужно напечатать 30 плакатов"))), "формат")
+        assertNull(draftQuestion(poster, listOf("Печать 30 плакатов А3 на мелованной бумаге")))
+        assertContains(assertNotNull(draftQuestion(artwork, listOf("Нужно сделать эскиз и изготовить 50 коробок"))), "макет и изготовление")
+        assertContains(assertNotNull(draftQuestion(poster, listOf("Сделай макет и напечатай 30 плакатов А3 на бумаге"))), "обе услуги")
+        val flyers = AiOrderDraft("Листовки", "500 шт.", "А5, односторонняя печать, мелованная бумага")
+        assertNull(draftQuestion(flyers, listOf("Сравните 500 и 1000 штук листовок А5, печать с одной стороны на бумаге"), comparison = true))
+    }
+
+    @Test
     fun revisionChecksOwnerAndVersionAndSavesFilesWithoutReusingAnOldEstimate() {
         val temp = Files.createTempDirectory("typography-revision")
         val db = LocalDatabase(temp)

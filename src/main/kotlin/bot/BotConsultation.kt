@@ -136,9 +136,12 @@ internal fun ResponseHandler.requestAi(bot: Bot, chatId: Long, text: String, rol
         trace = trace,
         lookup = { answer ->
             val decoded = AiReply.read(answer)
+            val draftIssue = decoded.order?.let { draftQuestion(it, customerTurns(), editing?.brief) }
             val followUp = if (decoded.malformed) {
                 journal.warning("Консультация", "Модель вернула некорректный формат ответа. Запрашиваю исправление.")
                 """{"format_error":true}"""
+            } else if (draftIssue != null) {
+                """{"quote_repair":true,"hint":"Проверьте черновик по репликам клиента: $draftIssue. Если фактов не хватает, задайте один конкретный вопрос обычным текстом без order. Не придумывайте параметры. Если клиент просил дизайн и изготовление, включите обе услуги."}"""
             } else if (decoded.handoff != null && decoded.pricing == null && decoded.order == null &&
                 (!HUMAN_REQUIRED.containsMatchIn(text) && !HUMAN_REQUEST.containsMatchIn(text) || NO_HANDOFF.containsMatchIn(text))) {
                 """{"quote_repair":true,"hint":"Передача менеджеру здесь не нужна. Ответьте по существу с опорой на весь диалог. Для короткого ответа учтите вопрос в прошлой реплике. Если не хватает факта, уточните ровно его; не возвращайте handoff."}"""
@@ -174,7 +177,7 @@ internal fun ResponseHandler.requestAi(bot: Bot, chatId: Long, text: String, rol
                 ?: "Вариант ${index + 1}"
             val result = pricing.quote(option.lines)
             val optionDraft = option.order?.takeIf { editing == null && result.calculated &&
-                !mentionsDiscount(it.product + " " + it.quantity) && draftQuestion(it, customerTurns()) == null }?.let {
+                !mentionsDiscount(it.product + " " + it.quantity) && draftQuestion(it, customerTurns(), comparison = true) == null }?.let {
                 val details = it.details.lineSequence().filterNot { UNVERIFIED_MONEY.containsMatchIn(it) || mentionsDiscount(it) }.joinToString("\n")
                 it.copy(details = "$label\n$details".trim(), estimate = result.text.take(1700), estimateRub = result.completeAmount)
             }
