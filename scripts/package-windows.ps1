@@ -63,7 +63,7 @@ try {
 
     if ($IncludeCuda -and -not $WithLocalAi) { throw 'IncludeCuda requires WithLocalAi.' }
     if ($WithLocalAi) {
-        Write-Host "[3/5] Preparing the bundled CPU model and running a real print quote"
+        Write-Host "[3/5] Preparing both bundled CPU models and testing their Windows launch"
         $localAi = Join-Path $bundle 'app/local-ai'
         & (Join-Path $PSScriptRoot 'package-local-ai.ps1') -Destination $localAi -Cache (Join-Path $stage 'ai-cache') -IncludeCuda:$IncludeCuda
 
@@ -72,7 +72,10 @@ try {
         if ($binarySize -ge 2GB) { throw 'Bundle too large for this installer. Build CPU only or ship CUDA separately.' }
         $smoke = Start-Process -FilePath (Join-Path $bundle 'TypographyBot.exe') -ArgumentList '--local-ai-smoke' -Wait -PassThru
         if ($smoke.ExitCode -ne 0) { throw 'Bundled CPU model failed to answer the Windows smoke test.' }
-        Write-Host 'Windows CPU smoke passed.'
+        Write-Host 'Windows CPU 1.7B smoke passed (print quote).'
+        $compactSmoke = Start-Process -FilePath (Join-Path $bundle 'TypographyBot.exe') -ArgumentList '--local-ai-smoke-compact' -Wait -PassThru
+        if ($compactSmoke.ExitCode -ne 0) { throw 'Bundled CPU 0.6B model failed the Windows smoke test.' }
+        Write-Host 'Windows CPU 0.6B smoke passed.'
     }
 
     $generatedInstaller = Join-Path $installers "TypographyBot-$Version.exe"

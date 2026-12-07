@@ -7,6 +7,7 @@ param(
 $ErrorActionPreference = 'Stop'
 New-Item -ItemType Directory -Force -Path $Cache, $Destination | Out-Null
 $release = 'https://github.com/ggml-org/llama.cpp/releases/download/b13043'
+$compactWeights = 'https://huggingface.co/ggml-org/Qwen3-0.6B-GGUF/resolve/afe8ad3577aa22500b3cd1c880f153b3b0e1cae8'
 $weights = 'https://huggingface.co/ggml-org/Qwen3-1.7B-GGUF/resolve/daeb8e2d528a760970442092f6bf1e55c3b659eb'
 
 function Get-VerifiedAsset([string]$Url, [string]$Name, [string]$Hash) {
@@ -38,10 +39,16 @@ $models = Join-Path $Destination 'models'
 New-Item -ItemType Directory -Force -Path $models | Out-Null
 Copy-Item -LiteralPath $model -Destination (Join-Path $models $modelName) -Force
 
+$compactName = 'Qwen3-0.6B-Q4_0.gguf'
+$compact = Get-VerifiedAsset "$compactWeights/$compactName" $compactName 'da2572f16c06133561ce56accaa822216f2391ef4d37fba427801cd6736417d4'
+Copy-Item -LiteralPath $compact -Destination (Join-Path $models $compactName) -Force
+
 $licenses = Join-Path $Destination 'licenses'
 New-Item -ItemType Directory -Force -Path $licenses | Out-Null
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'licenses/llama.cpp.txt') -Destination $licenses -Force
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'licenses/Qwen3-1.7B.txt') -Destination $licenses -Force
+
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'licenses/Qwen3-0.6B.txt') -Destination $licenses -Force
 
 if ($IncludeCuda) {
     $cudaName = 'llama-b13043-bin-win-cuda-12.4-x64.zip'
