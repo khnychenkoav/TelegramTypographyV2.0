@@ -29,7 +29,7 @@ class TelegramJourneyTest {
                     polls.add(exchange.requestMethod to parameters(rawBody))
                     updates.poll(250, TimeUnit.MILLISECONDS)?.let { "[$it]" } ?: "[]"
                 }
-                "sendMessage", "editMessageText" -> {
+                "sendMessage", "editMessageText", "editMessageReplyMarkup" -> {
                     sent.add(parameters(rawBody.ifEmpty { exchange.requestURI.rawQuery.orEmpty() }))
                     message
                 }
@@ -61,14 +61,14 @@ class TelegramJourneyTest {
             updates.add(textUpdate(90, "/privacy", """[{"type":"bot_command","offset":0,"length":8}]"""))
             assertContains(nextText(), terms.policyUrl)
             updates.add(textUpdate(91, "private@example.test"))
-            assertEquals(terms.displayedText, nextText())
+            assertEquals(PrivacyConsent.DATA_NOTICE, nextText())
             assertTrue(runtime.chats.clients().isEmpty())
             assertTrue(runtime.users.getAllUserIds().isEmpty())
             val consentMessage = JsonObject(Json.parseToJsonElement(message).jsonObject +
-                ("text" to JsonPrimitive(terms.displayedText))).toString()
+                ("text" to JsonPrimitive(PrivacyConsent.DATA_NOTICE))).toString()
             updates.add(buttonUpdate(92, PrivacyConsent.DECLINE, consentMessage))
             updates.add(buttonUpdate(93, PrivacyConsent.ACCEPT + "obsolete", consentMessage))
-            assertEquals(terms.displayedText, nextText())
+            assertEquals(PrivacyConsent.DATA_NOTICE, nextText())
             assertFalse(PrivacyConsent(runtime.database, "12345", terms).accepted(99))
             updates.add(buttonUpdate(94, PrivacyConsent.ACCEPT + terms.fingerprint, consentMessage))
             assertContains(nextText(), "Азарин")
@@ -180,15 +180,26 @@ class TelegramJourneyTest {
             assertTrue(adGate.activeRecipients().isEmpty())
             // A second customer accepted the privacy terms, but not advertising.
             assertTrue(gate.accept(98, PrivacyConsent.ACCEPT + terms.fingerprint, terms.displayedText))
-            updates.add(buttonUpdate(++update, PrivacyConsent.AD_VIEW))
+            // The first screen presents separate actions and one unambiguous link for each consent.
+            assertTrue(gate.withdraw(99, null))
+            updates.add(textUpdate(++update, "/start"))
             val adPrompt = nextMarkup()
+            assertEquals(PrivacyConsent.DATA_NOTICE, adPrompt.getValue("text"))
+            assertContains(adPrompt.getValue("reply_markup"), "Читать согласие")
+            assertContains(adPrompt.getValue("reply_markup"), "Условия рассылки")
+            assertContains(adPrompt.getValue("reply_markup"), "☐ Получать рекламу")
             assertContains(adPrompt.getValue("reply_markup"), "https://example.test/advertising")
+            assertFalse(adPrompt.getValue("reply_markup").contains(terms.policyUrl))
             val optIn = buttonOf(adPrompt, PrivacyConsent.AD_ACCEPT)
-            val adMessage = JsonObject(Json.parseToJsonElement(message).jsonObject +
-                ("text" to JsonPrimitive(adPrompt.getValue("text")))).toString()
             // This third synthetic client only opted into ads; the broadcast still excludes them.
-            assertTrue(adGate.accept(97, optIn, adPrompt.getValue("text")))
-            updates.add(buttonUpdate(++update, optIn, adMessage))
+            assertTrue(adGate.accept(97, optIn, PrivacyConsent.DATA_NOTICE))
+            updates.add(buttonUpdate(++update, optIn, consentMessage))
+            val checked = nextMarkup()
+            assertContains(checked.getValue("reply_markup"), "☑ Получать рекламу")
+            assertFalse(gate.accepted(99)) // Checking ads cannot accept data processing.
+            updates.add(buttonUpdate(++update, buttonOf(checked, PrivacyConsent.ACCEPT), consentMessage))
+            assertContains(nextText(), "Азарин")
+            assertEquals(PrivacyConsent.DATA_NOTICE, adGate.receipts().first().second.prompt)
             val manager = """{"id":123,"type":"private","first_name":"Администратор"}"""
             val author = """{"id":123,"is_bot":false,"first_name":"Администратор"}"""
             updates.add(textUpdate(++update, "/news_message Синтетический тест", """[{"type":"bot_command","offset":0,"length":13}]""")
@@ -210,7 +221,7 @@ class TelegramJourneyTest {
             val allReset = buttonOf(nextMarkup(), PrivacyConsent.ACCEPT)
             assertNotEquals(renewed, allReset)
             assertFalse(gate.accepted(99))
-            assertEquals(3, gate.receipts().size)
+            assertEquals(4, gate.receipts().size)
 
             val book = assertNotNull(runtime.panelBook(settings.token))
             val noQuote = book.allOrders().single { it.communicatedEstimate == null }
