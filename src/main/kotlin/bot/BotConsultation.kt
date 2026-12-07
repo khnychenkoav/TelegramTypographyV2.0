@@ -147,6 +147,8 @@ internal fun ResponseHandler.requestAi(bot: Bot, chatId: Long, text: String, rol
         historyFrom = { synchronized(history) { history.toList() } },
         isCurrent = isCurrent,
         trace = trace,
+        cloudConsultation = editing == null && activeDraft == null && !acceptOffer && !wasAskedForName &&
+            files.isEmpty() && budget == null && knownFacts.isEmpty() && selected.isEmpty(),
         lookup = { answer ->
             val decoded = AiReply.read(answer)
             val draftIssue = decoded.order?.let { draftQuestion(it, customerTurns(), editing?.brief) }
