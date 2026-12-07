@@ -44,7 +44,7 @@ jobs:
         shell: pwsh
         run: |
           $version = $env:GITHUB_REF_NAME.Substring(1)
-          .\scripts\package-windows.ps1 -Version $version
+          .\scripts\package-windows.ps1 -Version $version -WithLocalAi
       - name: Publish binaries
         shell: pwsh
         env:
