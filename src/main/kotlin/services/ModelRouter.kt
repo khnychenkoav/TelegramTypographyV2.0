@@ -2,15 +2,32 @@ package com.azarin.typography.services
 
 import com.azarin.typography.desktop.ModelSettings
 import com.azarin.typography.desktop.Provider
+import com.azarin.typography.desktop.clientModel
+import java.net.URI
 
 enum class ModelRole { FAST, SMART }
 
-class ModelRouter(fast: ModelSettings, smart: ModelSettings, image: ModelSettings = ModelSettings(),
-                  onAttempt: (String, ModelAttempt) -> Unit = { _, _ -> }) {
-    private val fastService = fast.takeUnless { it.provider == Provider.OFF }?.let { HttpModelService(it) { event -> onAttempt("Быстрая модель", event) } }
-    private val smartService = smart.takeUnless { it.provider == Provider.OFF }
-        ?.let { HttpModelService(it) { event -> onAttempt("Экспертная модель", event) } }
-    val imageService = image.takeUnless { it.provider == Provider.OFF }
+class ModelRouter(
+    fast: ModelSettings, smart: ModelSettings, image: ModelSettings = ModelSettings(),
+    allowCloudText: Boolean = false, localFallback: ModelSettings? = null,
+    onAttempt: (String, ModelAttempt) -> Unit = { _, _ -> }
+) {
+    private val fallback = localFallback?.takeIf {
+        it.builtIn && it.provider == Provider.LLAMA_CPP && clientModel(it) == it
+    }?.let { HttpModelService(it) { event -> onAttempt("Локальная резервная модель", event) } }
+
+    private fun text(settings: ModelSettings, label: String): LlmService? {
+        if (settings.provider in setOf(Provider.OFF, Provider.BUNDLED)) return null
+        if (clientModel(settings) == settings) return HttpModelService(settings) { event -> onAttempt(label, event) }
+        if (!allowCloudText || runCatching { URI.create(settings.url).scheme != "https" }.getOrDefault(true)) return fallback
+        return ProtectedCloudText(HttpModelService(settings) { event -> onAttempt(label, event) }, fallback, true,
+            waitMs = settings.timeoutSeconds.takeIf { it > 0 }?.times(1_000L) ?: 30_000L)
+    }
+
+    private val fastService = text(fast, "Быстрая модель")
+    private val smartService = text(smart, "Экспертная модель")
+    // Image generation has no verified structured input format: never pass arbitrary designs to remote APIs.
+    val imageService = clientModel(image).takeUnless { it.provider in setOf(Provider.OFF, Provider.BUNDLED) }
         ?.let { HttpModelService(it) { event -> onAttempt("Изображения", event) } }
 
     fun select(role: ModelRole): Pair<ModelRole, LlmService>? = when (role) {
