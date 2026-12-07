@@ -64,6 +64,19 @@ internal fun ResponseHandler.requestAi(bot: Bot, chatId: Long, text: String, rol
     val files = referenceFiles(chatId, session.contextClearedAt)
     val replyTo = replyFile[chatId]
     val recentInputs = recentClientText(chatId).filterNot { it.startsWith("/") }.takeLast(6)
+    val budget = (recentInputs + text).mapNotNull(::customerBudget).lastOrNull()
+    val delegated = delegatesChoices(text)
+    val keyringQuote = acrylicKeyringRequest(text, recentInputs)?.let(pricing::acrylicKeyringOptions)
+    if (keyringQuote != null) {
+        aiOffers.forget(chatId)
+        aiDrafts.forget(chatId)
+        metrics.add(Metric.QUOTES)
+        rememberTurn(chatId, history, text, keyringQuote)
+        trace("Сравнение по прайсу", "Запрос: бюджетные акриловые брелоки. Сравнил резку с резкой и печатью. Для комплектующих суммы не подтверждены.")
+        val sent = sendOrEditMessage(bot, chatId, keyringQuote, keyboardFactory.aiChat(), editPrevious = false)
+        trace(if (sent) "Отправлено клиенту" else "Ошибка доставки", keyringQuote)
+        return
+    }
     val poster = posterRequest(text, recentInputs)
     if (poster != null) {
         val (product, amount) = poster
@@ -99,7 +112,10 @@ internal fun ResponseHandler.requestAi(bot: Bot, chatId: Long, text: String, rol
             if (accepted != null) "\nКлиент принимает эту оценку и просит оформить. Подготовьте черновик с прежними параметрами, если они полны."
             else "\nЕсли клиент хочет дороже, дешевле или поменять что-либо, сначала выясните приоритет и обновите расчёт. При новом проекте оставьте эту оценку в истории."
     }.orEmpty()
-    val prompt = "$aiPrompt$knownFacts$selected$orderContext$attachmentContext$recentContext$quoteContext" +
+    val budgetContext = budget?.let {
+        "\n\nКлиент назвал предел $it ₽. Не спрашивайте, важнее ли ему бюджет, и не выдавайте этот предел за стоимость. Покажите выполнимый вариант по прайсу или объясните конкретную причину, почему он не укладывается. Укажите, что входит в сумму."
+    }.orEmpty() + if (delegated) "\nКлиент поручил выбрать вам. Предложите конкретный разумный вариант, назовите допущения по габаритам, материалу и технологии. Спрашивайте только то, без чего нельзя сравнить или выполнить заказ." else ""
+    val prompt = "$aiPrompt$knownFacts$selected$orderContext$attachmentContext$recentContext$quoteContext$budgetContext" +
         replyTo?.let { "\nТекущая реплика является ответом на вложение $it." }.orEmpty() +
         "\n\nИмя для обращения: ${clientName ?: "неизвестно"}. Telegram: ${telegramUsername(chatId) ?: "без публичного адреса"}." +
         if (wasAskedForName) "\nКлиента уже спросили, как к нему обращаться. Если ответ содержит только имя, верните preferred_name." else ""
@@ -130,7 +146,7 @@ internal fun ResponseHandler.requestAi(bot: Bot, chatId: Long, text: String, rol
                 lookup.retrieve(chatId, decoded.lookup, text, session.contextClearedAt).also { result -> if (isCurrent()) retrievedFacts[chatId] = result }
             } else if (decoded.pricing == null && decoded.options.isEmpty() && decoded.order == null &&
                 decoded.handoff == null && (GENERIC_QUOTE.containsMatchIn(decoded.text) ||
-                    UNVERIFIED_MONEY.containsMatchIn(decoded.text) && PRICE_INTENT.containsMatchIn(text))) {
+                    UNVERIFIED_MONEY.containsMatchIn(decoded.text) && (PRICE_INTENT.containsMatchIn(text) || budget != null || delegated))) {
                 """{"quote_repair":true,"hint":"Разберите исходный вопрос вместе с предыдущими сообщениями клиента. Если данные есть — передайте pricing. Если не хватает одного поля, спросите только его и назовите уже известную часть заказа. Если ставки нет, предложите допустимый аналог или объясните конкретное ограничение."}"""
             } else null
             if (followUp != null) trace("Первый ответ модели", redactLookupData(decoded.auditDetails()))
@@ -236,8 +252,10 @@ internal fun ResponseHandler.requestAi(bot: Bot, chatId: Long, text: String, rol
                     "Можете прислать пример изделия или описать результат, который нужен? Я подберу ближайшие варианты по прайсу."
                 mentionsDiscount(reply?.text.orEmpty()) ->
                     "Могу предложить варианты по прайсу. Если нужно уложиться в бюджет, сравним тираж, материал или отделку."
+                UNVERIFIED_MONEY.containsMatchIn(reply?.text.orEmpty()) && budget != null ->
+                    "Бюджет до $budget ₽ учёл. Могу ориентироваться на простой материал и отказаться от необязательной отделки. Точную комплектацию и сумму сверю по прайсу; если нужен конкретный материал или эффект, напишите."
                 UNVERIFIED_MONEY.containsMatchIn(reply?.text.orEmpty()) ->
-                    "У меня пока нет подтверждённой суммы. Можно сравнить варианты материала или отделки по прайсу. Что для вас важнее — уложиться в бюджет или сохранить параметры?"
+                    "Пока не могу подтвердить полную сумму. Могу сравнить базовый вариант и вариант с отделкой по прайсу. Если есть предел по цене или обязательное требование, учту его."
                 reply?.malformed == true || reply != null ->
                     "Не удалось разобрать ответ консультанта. Можно переформулировать вопрос или написать менеджеру."
                 else -> "Ответ задержался или сервис временно недоступен. Попробуйте отправить вопрос ещё раз."

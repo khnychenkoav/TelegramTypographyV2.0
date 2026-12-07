@@ -68,6 +68,38 @@ internal class AiPricing(
 
     private data class Line(val description: String, val amount: BigDecimal? = null, val estimated: Boolean = false)
 
+    fun acrylicKeyringOptions(request: AcrylicKeyringRequest): String? {
+        val material = lists.allMaterials.entries.filter { it.key.startsWith("acrylic_transparent_") && it.key.endsWith("mm") }
+            .minByOrNull { it.value }?.key ?: return null
+        val dimensions = request.dimensions
+        val diameter = if (dimensions == null) 35.0 else dimensions.diameterMm
+        val layout = if (diameter != null) "круг диаметром ${diameter.toInt()} мм"
+            else "размер ${dimensions?.widthMm?.toInt()}×${dimensions?.heightMm?.toInt()} мм"
+        val basic = PricingLine("cutting", material, request.quantity.toString(),
+            width_mm = dimensions?.widthMm, height_mm = dimensions?.heightMm, diameter_mm = diameter)
+        val cut = quote(listOf(basic)).completeAmount
+        val print = quote(listOf(basic.copy(type = "cutting_and_printing", layers = 1))).completeAmount
+        if (cut == null && print == null) return null
+        val sturdier = "acrylic_transparent_3mm"
+        val samePrice = material != sturdier && sturdier in lists.allMaterials && cut != null && print != null &&
+            quote(listOf(basic.copy(code = sturdier))).completeAmount == cut &&
+            quote(listOf(basic.copy(code = sturdier, type = "cutting_and_printing", layers = 1))).completeAmount == print
+        val thickness = (if (samePrice) sturdier else material).substringAfterLast('_').removeSuffix("mm").replace('.', ',')
+        val strength = if (samePrice) " Трёхмиллиметровый акрил жёстче, а оценка при этом тираже такая же." else ""
+        val budget = request.budget?.let { " Бюджет — до $it ₽." }.orEmpty()
+        val costs = buildList {
+            cut?.let { add("• Акрил и резка без печати — ориентир $it ₽ за весь тираж.") }
+            print?.let { add("• Акрил, резка и печать в один слой — ориентир $it ₽ за весь тираж.") }
+        }.joinToString("\n")
+        val cheapestWithPrint = print?.replace(',', '.')?.toBigDecimalOrNull()
+        val beyond = request.budget?.let { cap -> cheapestWithPrint != null && cheapestWithPrint > BigDecimal.valueOf(cap.toLong()) } == true
+        val comparison = if (beyond) "\nС печатью в указанный бюджет по прайсу не укладываемся. Если на макете только контур, можно оставить вариант без печати."
+            else ""
+        return "На ${request.quantity} акриловых брелоков предложу прозрачный акрил $thickness мм и $layout.$budget$strength\n\n$costs" +
+            "\nВ этих суммах нет колец и сборки. Готовый комплект по ним пока не посчитан.$comparison" +
+            "\n\nПришлите готовый макет. По нему уточним, нужна ли цветная печать или достаточно вырезать контур, и проверим сумму за комплект."
+    }
+
     fun quotePaperPoster(details: OrderParametersInChat): PricingResult {
         val count = details.count ?: return PricingResult("Сколько экземпляров нужно?", false)
         val width = details.width ?: return PricingResult("Какого размера должны быть готовые постеры?", false)

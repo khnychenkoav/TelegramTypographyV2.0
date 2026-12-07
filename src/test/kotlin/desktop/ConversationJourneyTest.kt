@@ -494,6 +494,21 @@ class ConversationJourneyTest {
             assertTrue(decisions.any { it.stage == "Расчёт по прайсу" && it.details.contains("3100 ₽") })
             assertTrue(decisions.any { it.stage == "Заявка отправлена" && it.details.contains("3100 ₽") })
             assertTrue(runtime.aiAudit.recent("another-bot", 102).isEmpty())
+            val keyringClient = person(103, "Ирина")
+            input(103, keyringClient, "срочно заказ на 30 брелоков самых дешевых из акрила, макет готовый у меня есть")
+            val initialKeyring = next(103).text
+            assertContains(initialKeyring, "30 акриловых брелоков")
+            assertContains(initialKeyring, "акрил 3 мм")
+            input(103, keyringClient, "самый дешевый но чтоб адекватно выглядело подбери")
+            val keyring = next(103).text
+            assertContains(keyring, "30 акриловых брелоков")
+            assertContains(keyring, "2000 ₽")
+            assertContains(keyring, "3000 ₽")
+            input(103, keyringClient, "до двух тысяч надо")
+            val limited = next(103).text
+            assertContains(limited, "Бюджет — до 2000 ₽")
+            assertContains(limited, "С печатью в указанный бюджет по прайсу не укладываемся")
+            assertContains(limited, "нет колец и сборки")
             runtime.start(settings.copy(image = ModelSettings()), PriceCatalog.defaults())
             val newPolls = polls.get() + 3
             val pollingDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(4)
