@@ -61,6 +61,7 @@ try {
         throw 'The packaged runtime is missing jdk.unsupported (required by the Telegram SDK).'
     }
 
+    $releaseExtras = @()
     if ($IncludeCuda -and -not $WithLocalAi) { throw 'IncludeCuda requires WithLocalAi.' }
     if ($WithLocalAi) {
         Write-Host "[3/5] Testing the bundled CPU models and local privacy decisions"
@@ -76,6 +77,14 @@ try {
         $compactSmoke = Start-Process -FilePath (Join-Path $bundle 'TypographyBot.exe') -ArgumentList '--local-ai-smoke-compact' -Wait -PassThru
         if ($compactSmoke.ExitCode -ne 0) { throw 'Bundled CPU 0.6B privacy verifier failed clean/sensitive Windows smoke tests.' }
         Write-Host 'Windows CPU 0.6B smoke passed.'
+        $privacyStaging = Join-Path $stage 'privacy-cache'
+        $privacyZip = Join-Path $output "TypographyBot-$Version-privacy-models.zip"
+        & (Join-Path $PSScriptRoot 'package-privacy-models.ps1') -Staging $privacyStaging -Zip $privacyZip
+        $privacySmoke = Start-Process -FilePath (Join-Path $bundle 'TypographyBot.exe') `
+            -ArgumentList @('--privacy-pack-smoke', ('"' + $privacyStaging + '"')) -Wait -PassThru
+        if ($privacySmoke.ExitCode -ne 0) { throw 'Horizon/T-Decision privacy pack failed the Windows smoke test.' }
+        Write-Host 'Windows Horizon and T-Decision smoke passed.'
+        $releaseExtras += $privacyZip
     }
 
     $generatedInstaller = Join-Path $installers "TypographyBot-$Version.exe"
@@ -93,17 +102,17 @@ try {
     & tar.exe -a -cf $portable -C $imageDir TypographyBot
     if ($LASTEXITCODE -ne 0) { throw 'Failed to archive the portable app.' }
 
-    foreach ($asset in @($installer, $portable)) {
+    foreach ($asset in (@($installer, $portable) + $releaseExtras)) {
         if ((Get-Item -LiteralPath $asset).Length -ge 2GB) {
             throw 'Release asset is 2 GiB or larger and cannot be uploaded to GitHub.'
         }
     }
 
-    $checksums = foreach ($asset in @($installer, $portable)) {
+    $checksums = foreach ($asset in (@($installer, $portable) + $releaseExtras)) {
         "$((Get-FileHash -LiteralPath $asset -Algorithm SHA256).Hash.ToLowerInvariant())  $(Split-Path -Leaf $asset)"
     }
     $checksums | Set-Content -LiteralPath (Join-Path $output "SHA256SUMS-$Version.txt") -Encoding ASCII
-    Get-Item -LiteralPath $installer, $portable, (Join-Path $output "SHA256SUMS-$Version.txt")
+    Get-Item -LiteralPath (@($installer, $portable, (Join-Path $output "SHA256SUMS-$Version.txt")) + $releaseExtras)
 } finally {
     Pop-Location
 }
