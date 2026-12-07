@@ -23,9 +23,15 @@ import javax.swing.JOptionPane
 import javax.swing.SwingUtilities
 
 fun main(args: Array<String>) {
-    if ("--local-ai-smoke" in args) {
+    if ("--local-ai-smoke" in args || "--local-ai-smoke-compact" in args) {
+        val compact = "--local-ai-smoke-compact" in args
+        val profile = if (compact) LocalAiProfile.COMPACT else LocalAiProfile.CPU
         val ok = runCatching {
-            BundledAi.open(LocalAiProfile.CPU.settings()).use { ai ->
+            BundledAi.open(profile.settings()).use { ai ->
+                if (compact) return@use runBlocking {
+                    HttpModelService(ai.settings).generateWithHistory(
+                        "Ответь на русском одной короткой фразой.", emptyList(), "Подтверди, что готов к работе.").isNotBlank()
+                }
                 val app = AppSettings()
                 val catalog = PriceCatalog.defaults()
                 val prices = PriceListProvider(catalog.documents)
