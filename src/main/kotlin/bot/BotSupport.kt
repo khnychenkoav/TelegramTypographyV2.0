@@ -351,7 +351,8 @@ internal fun ResponseHandler.deliver(bot: Bot, chatId: Long, text: String, pendi
             val record = if (pending == null) {
                 orders.attached(chatId, proposed)
                     ?: orders.reserve(chatId, proposed, "inquiry:$proposed", false, text.lineSequence().first().substringBefore(" · "), text)
-            } else orders.reserve(chatId, proposed, pending.submission, true, pending.title, pending.text, contact, pending.imageId, pending.files)
+            } else orders.reserve(chatId, proposed, pending.submission, true, pending.title, pending.text, contact,
+                pending.imageId, pending.files, pending.pickupBranch)
             if (pending != null && record.status != OrderStatus.PENDING) return@runCatching true
             val token = record.dialog
             val assignment = record.owner?.name ?: "не назначен"

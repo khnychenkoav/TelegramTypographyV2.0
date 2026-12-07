@@ -81,6 +81,12 @@ internal class LocalDatabase(directory: Path) : AutoCloseable {
             exec("""CREATE TABLE IF NOT EXISTS model_usage (
                 scope TEXT, at INTEGER, chat INTEGER, tokens INTEGER DEFAULT 0, estimated INTEGER DEFAULT 0, photos INTEGER DEFAULT 0)""")
             exec("CREATE INDEX IF NOT EXISTS model_usage_period ON model_usage(scope,at)")
+            exec("""CREATE TABLE IF NOT EXISTS order_reviews (
+                scope TEXT NOT NULL, number INTEGER NOT NULL, client INTEGER NOT NULL,
+                due INTEGER NOT NULL, sent INTEGER NOT NULL DEFAULT 0, sent_at INTEGER,
+                rating INTEGER, rated_at INTEGER,
+                PRIMARY KEY(scope, number))""")
+            exec("CREATE INDEX IF NOT EXISTS order_reviews_due ON order_reviews(scope,sent,due)")
             exec("""CREATE TABLE IF NOT EXISTS ai_audit (
                 id INTEGER PRIMARY KEY AUTOINCREMENT, scope TEXT NOT NULL, request TEXT NOT NULL, chat INTEGER NOT NULL,
                 at INTEGER NOT NULL, stage TEXT NOT NULL, details TEXT NOT NULL

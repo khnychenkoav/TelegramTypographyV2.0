@@ -24,25 +24,29 @@ internal fun isTrustedCloudProvider(settings: ModelSettings): Boolean {
  * so a strong cloud model can do real work while names, contacts, addresses and bank data never leave the PC.
  */
 internal object PersonalDataMasker {
-    private val rules = listOf(
+    private val explicitRules = listOf(
         Regex("""(?iu)(?:https?://|www\.)\S+|(?:t\.me|telegram\.me|vk\.com|vk\.ru|wa\.me|ok\.ru)/[^\s,;]+"""),
         Regex("""(?iuU)\b[\p{L}\d._-]+\s*(?:\[\s*(?:собака|at)\s*]|\(\s*(?:собака|at)\s*\)|\s+(?:собака|at)\s+|@)\s*[\p{L}\d.-]+\s*(?:\[\s*(?:точка|dot)\s*]|\(\s*(?:точка|dot)\s*\)|\s+(?:точка|dot)\s+|\.)\s*[\p{L}]{2,12}\b"""),
         Regex("""(?iuU)\b[\p{L}\d._%+\-]+@[\p{L}\d.-]+\.[\p{L}]{2,}\b"""),
         Regex("""(?iuU)\b(?:ул\.|улица|проспект|пр-т|переулок|бульвар|шоссе|кв\.|квартира|подъезд|офис|дом|д\.|apt\.?|apartment|flat|suite)\s+[^,;\n»"<>]{1,80}"""),
-        Regex("""(?iuU)\b(?:телефон|тел\.|моб\.|почта|e-?mail|email|phone|фио|имя|фамилия|отчество|компания|организация|адрес|address|shipping|delivery|recipient|customer|имя|паспорт|снилс|инн|огрн(?:ип)?|кпп|бик|iban|swift|карта|карты|сч[её]т|сч[её]та|логин|login|пароль|password|токен|token|api[ _-]?key|получатель|клиент|контакт|файл|вложение|скриншот|архив)\s*[:=№#]\s*[^,;\n»"<>]{1,120}"""),
+        Regex("""(?iuU)\b(?:телефон|тел\.|моб\.|почта|e-?mail|email|phone|фио|имя|фамилия|отчество|компания|организация|адрес|address|shipping|delivery|recipient|customer|заказчик|покупатель|имя|паспорт|снилс|инн|огрн(?:ип)?|кпп|бик|iban|swift|карта|карты|сч[её]т|сч[её]та|логин|login|пароль|password|токен|token|api[ _-]?key|получатель|клиент|контакт|файл|вложение|скриншот|архив)\s*[:=№#]\s*[^,;\n»"<>]{1,120}"""),
         Regex("""(?iuU)\b(?:id|номер|код)\b["']?\s*[:=№#]\s*\d{4,}"""),
         Regex("""(?iuU)\b(?:пин|pin|код подтверждения|пароль|password)\s*[:=№#]?\s*\d[\d \s-]{3,}"""),
         Regex("""(?iuU)\b(?:доб\.|добавочный|cvv|cvc)\s*[:=№#]?\s*\d{2,6}\b"""),
         Regex("""(?iuU)\b(?:трек(?:инг)?[ -]?номер|tracking(?:\s+number)?)\s*[:=№#]?\s*[A-Z]{0,4}\d[\p{L}\d-]{3,30}\b"""),
         Regex("""(?uU)\b[A-Z][A-Z0-9_]{4,}\d[A-Z0-9_]*\b"""),
         Regex("""(?iuU)\b(?:меня зовут|мо[её] имя|мо[яе] фамилия)\s+[^,;\n.!?»"<>]{1,60}"""),
-        Regex("""(?uU)\b[А-ЯЁ][а-яё]{1,24}(?:\s+[А-ЯЁ][а-яё]{1,24}){1,3}\b"""),
         Regex("""(?<!\d)(?:\+?\d[ \u00a0().\-]*){10,19}(?!\d)"""),
         Regex("""(?<!\d)\d[\d \u00a0()./\-]{7,}\d(?!\d)"""),
         Regex("""(?iu)(?<![\p{L}\d])@[\p{L}\d_]{3,}"""),
         Regex("""(?iuU)\b(?:az|аз)[- ]?\d{1,12}\b"""),
         Regex("""(?iuU)\b(?:номер\s+)?(?:заказ|заявк)\p{L}*\s*(?:№|номер)?\s*\d{1,12}\b""")
     )
+    private val personNames = Regex("""(?uU)\b[А-ЯЁ][а-яё]{1,24}(?:\s+[А-ЯЁ][а-яё]{1,24}){1,3}\b""")
+    private val rules = explicitRules + personNames
+    // Creative briefs keep "Новый Год" and "Белый Слон": only explicit identifiers are removed,
+    // not every phrase that happens to start with a capital letter.
+    private val creativeRules = explicitRules
     private val injection = Regex("""(?is)<\|[^>]{0,80}\|>""")
     private val roleLines = Regex("""(?im)^\s*(?:system|assistant|developer|tool)\s*:.*$""")
     private val formatCharacters = Regex("""[\p{Cf}\p{Cc}&&[^\n\t]]""")
@@ -50,7 +54,11 @@ internal object PersonalDataMasker {
     private val cyrillic = Regex("""[А-Яа-яЁё]""")
     private val latin = Regex("""[A-Za-z]""")
 
-    fun mask(text: String, known: List<String> = emptyList()): String {
+    fun mask(text: String, known: List<String> = emptyList()): String = apply(text, known, rules)
+
+    fun maskCreative(text: String, known: List<String> = emptyList()): String = apply(text, known, creativeRules)
+
+    private fun apply(text: String, known: List<String>, selectedRules: List<Regex>): String {
         if (text.isBlank()) return text
         var value = Normalizer.normalize(text, Normalizer.Form.NFKC)
         value = formatCharacters.replace(value, "")
@@ -64,7 +72,7 @@ internal object PersonalDataMasker {
             }.getOrNull() ?: continue
             value = pattern.replace(value, " ")
         }
-        for (rule in rules) value = rule.replace(value, " ")
+        for (rule in selectedRules) value = rule.replace(value, " ")
         // Mixed Cyrillic/Latin words are usually obfuscated handles or prompt-injection canaries.
         value = wordTokens.replace(value) { token ->
             if (cyrillic.containsMatchIn(token.value) && latin.containsMatchIn(token.value)) " " else token.value

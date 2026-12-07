@@ -127,6 +127,19 @@ class CloudPrivacyTest {
     }
 
     @Test
+    fun creativeMaskingKeepsCapitalizedMotifs() {
+        val brief = "Открытка на Новый Год, логотип Белый Слон, телефон +7 901 123-45-67"
+        val masked = PersonalDataMasker.maskCreative(brief)
+        assertContains(masked, "Новый Год")
+        assertContains(masked, "Белый Слон")
+        assertFalse(masked.contains("901"))
+        // The regular text masker still removes unlabelled full names.
+        val text = PersonalDataMasker.mask("Открытка на Новый Год, логотип Белый Слон")
+        assertFalse(text.contains("Новый Год"))
+        assertFalse(text.contains("Белый Слон"))
+    }
+
+    @Test
     fun russianProviderIsTrustedAndForeignOneIsNot() {
         assertTrue(isTrustedCloudProvider(ModelSettings(Provider.GIGA, "https://api.giga.chat/v1", "GigaChat-2")))
         assertTrue(isTrustedCloudProvider(ModelSettings(Provider.COMPATIBLE, "https://giga.chat/v1", "model")))

@@ -6,6 +6,7 @@ import com.github.kotlintelegrambot.dispatcher.handlers.CommandHandlerEnvironmen
 import com.github.kotlintelegrambot.dispatcher.handlers.TextHandlerEnvironment
 import com.github.kotlintelegrambot.entities.ChatId
 import com.github.kotlintelegrambot.entities.InlineKeyboardMarkup
+import com.github.kotlintelegrambot.entities.keyboard.InlineKeyboardButton
 import com.github.kotlintelegrambot.network.fold
 import com.github.kotlintelegrambot.dispatcher.handlers.MessageHandlerEnvironment
 import com.github.kotlintelegrambot.entities.ParseMode
@@ -81,7 +82,7 @@ internal class ResponseHandler(
         }
         sendOrEditMessage(bot, chat, text, keyboardFactory.buildMainMenu(), editPrevious = false, markdown = false)
     }
-    internal val orderDesk = OrderDesk(orders, support, archive, operatorChat, inbox, customerRecords::noteSummary, ::summarizeForManager, ::sendOrderNotice, ::sendEstimate) { metrics.add(Metric.DELIVERY_ERRORS) }
+    internal val orderDesk = OrderDesk(orders, support, archive, operatorChat, inbox, customerRecords::noteSummary, ::summarizeForManager, ::sendOrderNotice, ::sendEstimate, ::scheduleReview) { metrics.add(Metric.DELIVERY_ERRORS) }
     private fun <T : Any> dialogState(key: String, serializer: kotlinx.serialization.KSerializer<T>) =
         com.azarin.typography.desktop.DialogState(database, orders.scope, key, serializer)
 
@@ -107,8 +108,88 @@ internal class ResponseHandler(
         inbox.seedUnprocessed(orders.queue())
         while (kotlinx.coroutines.currentCoroutineContext().isActive) {
             runCatching { inbox.remind(bot) }.onFailure { journal.warning("Приёмная", "Не удалось проверить ожидающие обращения.") }
+            runCatching { sendDueReviews(bot) }.onFailure { journal.warning("Отзывы", "Не удалось отправить запрос оценки.") }
             delay(30_000)
         }
+    }
+
+    internal fun scheduleReview(_bot: Bot, record: WorkOrder) {
+        if (!record.isOrder) return
+        orders.scheduleReview(record.number, record.client, System.currentTimeMillis() + REVIEW_DELAY_MS)
+    }
+
+    internal suspend fun sendDueReviews(bot: Bot) {
+        val now = System.currentTimeMillis()
+        for (review in orders.dueReviews(now)) {
+            val record = orders.get(review.number)
+            if (record == null || record.client != review.client || record.status != OrderStatus.COMPLETED) {
+                orders.markReviewSent(review.number, now)
+                continue
+            }
+            val text = "${record.code} · ${record.productName()}\n\nЗаказ получен, всё ли хорошо? Оцените от 1 до 5."
+            val markup = InlineKeyboardMarkup.create(listOf(
+                (1..3).map { rating -> orderButton("$rating", "$REVIEW_PREFIX${record.number}:$rating") },
+                (4..5).map { rating -> orderButton("$rating", "$REVIEW_PREFIX${record.number}:$rating") }
+            ))
+            val sent = bot.sendMessage(ChatId.fromId(record.client), text, replyMarkup = markup)
+                .fold({ true }, { false })
+            if (sent) {
+                orders.markReviewSent(record.number, now)
+                archiveMessage(record.client, ChatAuthor.BOT, text)
+            } else {
+                metrics.add(Metric.DELIVERY_ERRORS)
+            }
+        }
+    }
+
+    private fun handleReviewRating(env: CallbackQueryHandlerEnvironment) {
+        val chatId = env.callbackQuery.message?.chat?.id ?: return
+        val parts = env.callbackQuery.data.removePrefix(REVIEW_PREFIX).split(':')
+        val number = parts.getOrNull(0)?.toLongOrNull()
+        val rating = parts.getOrNull(1)?.toIntOrNull()
+        if (number == null || rating == null || rating !in 1..5) {
+            env.bot.answerCallbackQuery(env.callbackQuery.id, text = "Не удалось распознать оценку.")
+            return
+        }
+        val saved = orders.recordRating(number, chatId, rating, System.currentTimeMillis())
+        if (saved == null) {
+            env.bot.answerCallbackQuery(env.callbackQuery.id, text = "Спасибо! Оценка уже сохранена.")
+            return
+        }
+        env.bot.answerCallbackQuery(env.callbackQuery.id, text = "Спасибо за оценку!")
+        val record = orders.get(number)
+        if (rating == 5) sendMapLinks(env.bot, chatId, record) else raiseReviewCase(env.bot, chatId, record, number, rating)
+    }
+
+    private fun sendMapLinks(bot: Bot, chatId: Long, record: WorkOrder?) {
+        val branch = PickupBranch.byId(record?.pickupBranch) ?: PickupBranch.byAddress(record?.pickupAddress)
+        val links = branch?.maps().orEmpty()
+        val markup = links.takeIf(List<Pair<String, String>>::isNotEmpty)?.let { rows ->
+            InlineKeyboardMarkup.create(rows.map { (label, url) -> listOf(InlineKeyboardButton.Url(label, url)) })
+        }
+        val text = if (markup == null) "Спасибо! Будем рады видеть вас снова."
+        else "Спасибо! Будем рады видеть вас снова. Поделитесь впечатлением о филиале:"
+        sendOrEditMessage(bot, chatId, text, markup, editPrevious = false, markdown = false)
+    }
+
+    private fun raiseReviewCase(bot: Bot, chatId: Long, order: WorkOrder?, number: Long, rating: Int) {
+        val name = displayName(chatId)
+        val title = "Оценка $rating/5" + (order?.let { " · ${it.productName()}" } ?: "")
+        val brief = buildString {
+            appendLine("Клиент оценил заказ на $rating из 5.")
+            order?.let { appendLine("Заказ: ${it.code} · ${it.productName()}") }
+            appendLine("Клиент: $name · ID $chatId")
+            appendLine("Свяжитесь с клиентом и выясните, что нужно исправить.")
+        }.trim()
+        val record = orders.reviewCase(chatId, title, brief, "review:$number:$rating", order?.contact)
+        val markup = keyboardFactory.managerTicket(chatId, record.dialog, record)
+        if (!inbox.post(bot, chatId, "${record.code} · Нужен разбор оценки $rating/5\n\n$brief\n\n${orderAnchor(record)}", markup)) {
+            metrics.add(Metric.DELIVERY_ERRORS)
+        } else {
+            inbox.received(chatId)
+        }
+        sendOrEditMessage(bot, chatId, "Спасибо, что сказали. Передал руководителю — с вами свяжутся, чтобы всё поправить.",
+            null, editPrevious = false, markdown = false)
     }
 
     fun configureImportant(bot: Bot, message: Message) {
@@ -128,6 +209,8 @@ internal class ResponseHandler(
 
     internal companion object {
         const val MAX_WORDS_FOR_CANNED = 5
+        const val REVIEW_PREFIX = "review:rate:"
+        const val REVIEW_DELAY_MS = 150 * 60_000L
         const val MIN_WORDS_FOR_EXPERT = 7
         const val EXPERT_COMPLEXITY_THRESHOLD = 8
         val MANAGER_ACTION = Regex("""(?iu)(?:спрос(?:и|ите)|уточн(?:и|ите)|узна(?:й|йте))\s+у\s+мене(?:д[жд]+|ж)ер\p{L}*""")
@@ -534,6 +617,10 @@ internal class ResponseHandler(
             return
         }
         if (env.callbackQuery.message?.chat?.type != "private") return
+        if (callbackData.startsWith(REVIEW_PREFIX)) {
+            handleReviewRating(env)
+            return
+        }
         if (callbackData.startsWith("${KeyboardFactory.SUPPORT_CLOSE}:")) {
             val active = support.token(chatId)
             if (active == null || callbackData != "${KeyboardFactory.SUPPORT_CLOSE}:$active") {
@@ -581,6 +668,7 @@ internal class ResponseHandler(
 
         when {
             callbackData.startsWith("order:history:") -> callbackData.substringAfterLast(':').toIntOrNull()?.let { clientOrderList(env.bot, chatId, it) }
+            callbackData.startsWith("order:branch:") -> handlePickupBranch(env.bot, chatId, callbackData.removePrefix("order:branch:"))
             callbackData.startsWith("order:card:") -> callbackData.substringAfterLast(':').toLongOrNull()?.let { showClientOrder(env.bot, chatId, it) }
             callbackData.startsWith("order:manager:") -> callbackData.substringAfterLast(':').toLongOrNull()?.let { contactForOrder(env.bot, chatId, it) }
             callbackData.startsWith("order:edit:") -> callbackData.substringAfterLast(':').toLongOrNull()?.let { startOrderRevision(env.bot, chatId, it) }

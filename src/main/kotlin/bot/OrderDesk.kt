@@ -27,6 +27,7 @@ internal class OrderDesk(
     private val onSummary: (Bot, WorkOrder, String) -> Unit,
     private val onStatus: (Bot, WorkOrder, String) -> Boolean,
     private val onEstimate: (Bot, WorkOrder, String, String) -> Boolean,
+    private val onCompleted: (Bot, WorkOrder) -> Unit,
     private val onDeliveryError: () -> Unit
 ) {
     fun queue(bot: Bot, page: Int = 0) {
@@ -236,6 +237,7 @@ internal class OrderDesk(
         if (sent) runCatching {
             archive.append(record.client, com.azarin.typography.desktop.ChatAuthor.BOT, notification,
                 orderNumber = record.number, orderScope = book.scope)
+            if (record.status == OrderStatus.COMPLETED) onCompleted(bot, record)
         }.onFailure { onDeliveryError() }
         else onDeliveryError()
         return sent

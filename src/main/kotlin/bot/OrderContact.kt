@@ -11,7 +11,9 @@ internal data class PendingOrder(
     val submission: String = java.util.UUID.randomUUID().toString(),
     val estimateRub: String? = null,
     val files: List<TelegramAttachment> = emptyList(),
-    val estimateDeliveredAt: Long? = null
+    val estimateDeliveredAt: Long? = null,
+    val contact: String? = null,
+    val pickupBranch: String? = null
 )
 
 internal fun rubleEstimate(raw: String?): String? = raw?.trim()?.replace(" ", "")?.replace(',', '.')?.toBigDecimalOrNull()

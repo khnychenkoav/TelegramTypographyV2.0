@@ -5,11 +5,16 @@ import com.azarin.typography.bot.OrderOwner
 import com.azarin.typography.bot.OrderStatus
 import com.azarin.typography.bot.WorkOrder
 import com.azarin.typography.bot.productName
+import com.azarin.typography.bot.rubleEstimate
 import java.awt.BorderLayout
+import java.math.BigDecimal
+import java.nio.file.Files
 import java.time.Instant
+import java.time.YearMonth
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import javax.swing.*
+import javax.swing.filechooser.FileNameExtensionFilter
 import javax.swing.table.DefaultTableModel
 
 internal class ManagersPanel(
@@ -19,11 +24,25 @@ internal class ManagersPanel(
     private val openChat: (Long) -> Unit
 ) : JPanel(BorderLayout(0, 10)) {
     private data class ManagerRow(val owner: OrderOwner, val orders: List<WorkOrder>) {
-        fun count(status: OrderStatus) = orders.count { it.status == status && closer(it)?.id == owner.id }
-        fun open() = orders.count { !it.status.closed && it.owner?.id == owner.id }
+        fun count(status: OrderStatus, from: Long = 0, to: Long = Long.MAX_VALUE) =
+            orders.count { it.status == status && closer(it)?.id == owner.id && it.updatedAt in from until to }
+        fun open(from: Long = 0, to: Long = Long.MAX_VALUE) =
+            orders.count { !it.status.closed && it.owner?.id == owner.id && it.updatedAt in from until to }
+        fun revenue(from: Long = 0, to: Long = Long.MAX_VALUE): BigDecimal =
+            orders.filter { it.status == OrderStatus.COMPLETED && closer(it)?.id == owner.id && it.updatedAt in from until to }
+                .mapNotNull { rubleEstimate(it.price)?.replace(',', '.')?.toBigDecimalOrNull() }
+                .fold(BigDecimal.ZERO, BigDecimal::add)
+        fun averageResponse(from: Long = 0, to: Long = Long.MAX_VALUE): Long? {
+            val values = orders.filter { it.owner?.id == owner.id && it.updatedAt in from until to }.mapNotNull { order ->
+                val start = order.createdAt.takeIf { it > 0 } ?: order.updatedAt
+                order.firstResponseAt?.minus(start)?.takeIf { it in 0..MAX_RESPONSE_MS }
+            }
+            return values.takeIf { it.isNotEmpty() }?.average()?.toLong()
+        }
     }
 
-    private val tableModel = object : DefaultTableModel(arrayOf("Менеджер", "Завершено", "Отменено", "В работе"), 0) {
+    private val tableModel = object : DefaultTableModel(arrayOf("Менеджер", "Завершено", "Отменено", "В работе",
+        "Сумма, ₽", "Первый ответ"), 0) {
         override fun isCellEditable(row: Int, column: Int) = false
     }
     private val table = JTable(tableModel).apply { styleTable("Статистика менеджеров") }
@@ -40,6 +59,7 @@ internal class ManagersPanel(
     private val open = action("Открыть чат клиента") { orderList.selectedValue?.let { openChat(it.client) } }
     private val remarks = action("Замечания") { showRemarks() }
     private val newRemark = action("Выдать замечание") { issueRemark() }
+    private val export = action("CSV за месяц") { exportMonth() }
     private val date = DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm").withZone(ZoneId.systemDefault())
     private var data = emptyList<ManagerRow>()
     private var scope = ""
@@ -49,7 +69,7 @@ internal class ManagersPanel(
 
     init {
         isOpaque = false
-        add(row(status, remarks, newRemark), BorderLayout.NORTH)
+        add(row(status, remarks, newRemark, export), BorderLayout.NORTH)
         val orders = JPanel(BorderLayout(0, 6)).apply {
             isOpaque = false
             add(label("Карточки выбранного менеджера", 14f, true), BorderLayout.NORTH)
@@ -107,9 +127,10 @@ internal class ManagersPanel(
                 data = rows
                 tableModel.rowCount = 0
                 rows.forEach { tableModel.addRow(arrayOf(it.owner.name, it.count(OrderStatus.COMPLETED),
-                    it.count(OrderStatus.CANCELLED), it.open())) }
+                    it.count(OrderStatus.CANCELLED), it.open(), it.revenue().stripTrailingZeros().toPlainString(),
+                    formatResponse(it.averageResponse()))) }
                 status.text = if (rows.isEmpty()) "Пока нет менеджеров с активностью." else
-                    "Менеджеров: ${rows.size} · учтены заказы за всё время"
+                    "Менеджеров: ${rows.size} · учтены заказы за всё время. CSV выгружает текущий месяц."
                 val index = rows.indexOfFirst { it.owner.id == manager }.takeIf { it >= 0 } ?: 0
                 if (rows.isNotEmpty()) table.setRowSelectionInterval(index, index) else renderOrders()
                 (0 until orderModel.size()).firstOrNull { orderModel[it].number == order }?.let { orderList.selectedIndex = it }
@@ -183,6 +204,75 @@ internal class ManagersPanel(
         }.execute()
     }
 
+    private fun formatResponse(ms: Long?): String = when {
+        ms == null -> "—"
+        ms < 60_000 -> "${ms / 1000} с"
+        ms < 3_600_000 -> "${ms / 60_000} мин"
+        else -> "${ms / 3_600_000} ч ${(ms % 3_600_000) / 60_000} мин"
+    }
+
+    private fun cell(value: Any?) = value.toString().replace(';', ',').replace('\n', ' ').replace('\r', ' ')
+
+    private fun exportMonth() {
+        val rows = data
+        if (rows.isEmpty()) {
+            status.text = "Нет данных для выгрузки."
+            return
+        }
+        val zone = ZoneId.systemDefault()
+        val month = YearMonth.now(zone)
+        val start = month.atDay(1).atStartOfDay(zone).toInstant().toEpochMilli()
+        val end = month.plusMonths(1).atDay(1).atStartOfDay(zone).toInstant().toEpochMilli()
+        val orders = rows.flatMap { it.orders }.distinctBy(WorkOrder::number).filter { it.updatedAt in start until end }
+        if (orders.isEmpty()) {
+            status.text = "За $month нет заказов для выгрузки."
+            return
+        }
+        val chooser = JFileChooser().apply {
+            dialogTitle = "Выгрузка KPI и заказов"
+            selectedFile = java.io.File("typography-kpi-$month.csv")
+            fileFilter = FileNameExtensionFilter("CSV", "csv")
+        }
+        if (chooser.showSaveDialog(this) != JFileChooser.APPROVE_OPTION) return
+        val selected = chooser.selectedFile.toPath()
+        val path = if (selected.fileName.toString().endsWith(".csv", true)) selected
+        else selected.resolveSibling(selected.fileName.toString() + ".csv")
+        val csv = buildString {
+            append('\uFEFF')
+            appendLine("KPI за $month")
+            appendLine("Менеджер;Завершено;Отменено;В работе;Сумма закрытых, ₽;Средний первый ответ")
+            rows.forEach { row ->
+                appendLine(listOf(
+                    cell(row.owner.name),
+                    row.count(OrderStatus.COMPLETED, start, end),
+                    row.count(OrderStatus.CANCELLED, start, end),
+                    row.open(start, end),
+                    row.revenue(start, end).stripTrailingZeros().toPlainString(),
+                    formatResponse(row.averageResponse(start, end))
+                ).joinToString(";"))
+            }
+            appendLine()
+            appendLine("Заказы")
+            appendLine("Номер;Создан;Обновлён;Статус;Менеджер;Клиент;Изделие;Цена;Первый ответ")
+            orders.sortedBy(WorkOrder::number).forEach { order ->
+                appendLine(listOf(
+                    cell(order.code),
+                    cell(order.createdAt.takeIf { it > 0 }?.let { date.format(Instant.ofEpochMilli(it)) } ?: "—"),
+                    cell(date.format(Instant.ofEpochMilli(order.updatedAt))),
+                    cell(order.status.label),
+                    cell(order.owner?.name.orEmpty()),
+                    cell(order.client),
+                    cell(order.productName()),
+                    cell(order.price.orEmpty()),
+                    cell(order.firstResponseAt?.let { date.format(Instant.ofEpochMilli(it)) }.orEmpty())
+                ).joinToString(";"))
+            }
+        }
+        runCatching { Files.writeString(path, csv, Charsets.UTF_8) }
+            .onSuccess { status.text = "Выгружено: ${path.fileName}" }
+            .onFailure { warn(this, "Не удалось сохранить CSV: ${it.message}") }
+    }
+
     private fun issueRemark() {
         val manager = selectedManager()?.owner ?: return
         val order = orderList.selectedValue
@@ -214,6 +304,7 @@ internal class ManagersPanel(
     }
 
     private companion object {
+        const val MAX_RESPONSE_MS = 30L * 24 * 60 * 60 * 1000
         fun closer(order: WorkOrder) = if (order.status.closed) order.closedBy ?: order.owner else null
     }
 }

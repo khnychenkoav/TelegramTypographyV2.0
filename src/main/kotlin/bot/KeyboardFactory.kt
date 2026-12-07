@@ -136,6 +136,13 @@ class KeyboardFactory(
         add(listOf(InlineKeyboardButton.CallbackData("Отменить заявку", BACK_TO_MAIN_MENU_CALLBACK)))
     })
 
+    fun pickupBranches(): InlineKeyboardMarkup = InlineKeyboardMarkup.create(buttons = buildList {
+        PickupBranch.entries.chunked(2).forEach { row ->
+            add(row.map { InlineKeyboardButton.CallbackData(it.label, "order:branch:${it.id}") })
+        }
+        add(listOf(InlineKeyboardButton.CallbackData("‹ Главное меню", BACK_TO_MAIN_MENU_CALLBACK)))
+    })
+
     fun buildCalcProductTypeMenu(): InlineKeyboardMarkup = InlineKeyboardMarkup.create(buttons = buildList {
         add(listOf(orderButton("Значки", CALC_PT_BADGE_CALLBACK), orderButton("Цифровая печать", CALC_PT_DIGITAL_PRINTING_CALLBACK)))
         add(listOf(orderButton("Резка", CALC_PT_CUTTING_CALLBACK), orderButton("Резка и печать", CALC_PT_CUTTING_AND_PRINTING_CALLBACK)))

@@ -14,9 +14,9 @@ internal class RedactingCloudImage(
         throw CloudPrivacyBlocked()
 
     override suspend fun generateImage(prompt: String, onUsage: (TokenUsage) -> Unit): ByteArray? {
-        val builtin = PersonalDataMasker.mask(prompt)
+        val builtin = PersonalDataMasker.maskCreative(prompt)
         val reviewed = runCatching { redact(builtin) }.getOrNull() ?: builtin
-        val safe = PersonalDataMasker.mask(reviewed).takeIf { it.any(Char::isLetter) } ?: fallbackPrompt
+        val safe = PersonalDataMasker.maskCreative(reviewed).takeIf { it.any(Char::isLetter) } ?: fallbackPrompt
         return cloud.generateImage(safe, onUsage)
     }
 }

@@ -28,6 +28,8 @@ internal data class OrderOwner(val id: Long, val name: String)
 @Serializable
 internal data class PanelStatusUpdate(val scope: String, val number: Long, val revision: Long, val from: OrderStatus, val to: OrderStatus)
 
+internal data class OrderReview(val number: Long, val client: Long, val due: Long, val rating: Int?)
+
 @Serializable
 internal data class WorkOrder(
     val number: Long,
@@ -53,7 +55,10 @@ internal data class WorkOrder(
     val estimateAt: Long? = null,
     val estimateSource: String? = null,
     val files: List<TelegramAttachment> = emptyList(),
-    val customerRevision: String? = null
+    val customerRevision: String? = null,
+    val pickupBranch: String? = null,
+    val createdAt: Long = 0,
+    val firstResponseAt: Long? = null
 ) {
     val code get() = "AZ-" + number.toString().padStart(6, '0')
     val awaitingEstimate get() = isOrder && status == OrderStatus.NEW && estimateAt == null
@@ -98,11 +103,15 @@ internal class OrderBook(file: Path, private val db: LocalDatabase = LocalDataba
     }
 
     fun reserve(client: Long, dialog: String, key: String, actual: Boolean, title: String, brief: String,
-                contact: String? = null, imageId: String? = null, files: List<TelegramAttachment> = emptyList()): WorkOrder {
+                contact: String? = null, imageId: String? = null, files: List<TelegramAttachment> = emptyList(),
+                pickupBranch: String? = null): WorkOrder {
         return db.transaction {
             findOrders("client=? AND submission=?", client, key).firstOrNull()?.let { return@transaction it }
             val number = select("SELECT COALESCE(MAX(number),0)+1 FROM orders WHERE scope=?", scope) { getLong(1) }.single()
-            write(WorkOrder(number, client, dialog, key, actual, title.take(100), brief.take(3200), contact, imageId, files = files))
+            val branch = PickupBranch.byId(pickupBranch)
+            write(WorkOrder(number, client, dialog, key, actual, title.take(100), brief.take(3200), contact, imageId,
+                files = files, pickupAddress = branch?.takeIf { it != PickupBranch.DELIVERY }?.address,
+                pickupBranch = pickupBranch, createdAt = Instant.now().toEpochMilli()))
         }
     }
 
@@ -152,7 +161,8 @@ internal class OrderBook(file: Path, private val db: LocalDatabase = LocalDataba
         if (it.status == OrderStatus.PENDING || it.status.closed || it.owner?.id?.let { id -> id != manager.id } == true) return@change null
         if (startWork && it.awaitingEstimate) return@change null
         val next = if (it.status == OrderStatus.NEW && !it.awaitingEstimate) OrderStatus.IN_WORK else it.status
-        it.copy(owner = manager, status = next)
+        val responded = if (!startWork && it.firstResponseAt == null) Instant.now().toEpochMilli() else it.firstResponseAt
+        it.copy(owner = manager, status = next, firstResponseAt = responded)
     }
 
     @Synchronized
@@ -226,6 +236,44 @@ internal class OrderBook(file: Path, private val db: LocalDatabase = LocalDataba
 
     fun clientOrders(client: Long): List<WorkOrder> = db.read {
         findOrders("client=? AND actual=1 AND status <> 'PENDING' ORDER BY updated DESC", client)
+    }
+
+    @Synchronized
+    fun scheduleReview(orderNumber: Long, client: Long, dueAt: Long) = db.transaction {
+        exec("INSERT OR IGNORE INTO order_reviews(scope,number,client,due,sent) VALUES (?,?,?,?,0)",
+            scope, orderNumber, client, dueAt)
+    }
+
+    fun dueReviews(now: Long, limit: Int = 10): List<OrderReview> = db.read {
+        select("""SELECT number,client,due,rating FROM order_reviews
+            WHERE scope=? AND sent=0 AND due<=? ORDER BY due LIMIT ?""", scope, now, limit.coerceIn(1, 50)) {
+            val rating = getInt(4).takeUnless { wasNull() }
+            OrderReview(getLong(1), getLong(2), getLong(3), rating)
+        }
+    }
+
+    @Synchronized
+    fun markReviewSent(number: Long, at: Long) = db.transaction {
+        exec("UPDATE order_reviews SET sent=1,sent_at=? WHERE scope=? AND number=?", at, scope, number)
+    }
+
+    @Synchronized
+    fun recordRating(number: Long, client: Long, rating: Int, at: Long): OrderReview? = db.transaction {
+        val row = select("""SELECT number,client,due,rating FROM order_reviews
+            WHERE scope=? AND number=? AND client=? AND rating IS NULL""", scope, number, client) {
+            val current = getInt(4).takeUnless { wasNull() }
+            OrderReview(getLong(1), getLong(2), getLong(3), current)
+        }.singleOrNull() ?: return@transaction null
+        exec("UPDATE order_reviews SET rating=?,rated_at=? WHERE scope=? AND number=?", rating, at, scope, number)
+        row.copy(rating = rating)
+    }
+
+    /** Creates a visible manager card for a low review. */
+    @Synchronized
+    fun reviewCase(client: Long, title: String, brief: String, key: String, contact: String? = null): WorkOrder {
+        db.read { findOrders("client=? AND submission=?", client, key).firstOrNull() }?.let { return it }
+        val created = reserve(client, "review-$key", key, false, title, brief, contact)
+        return markDelivered(created.number) ?: created
     }
 
     private fun change(number: Long, transform: (WorkOrder) -> WorkOrder?): WorkOrder? = db.transaction {

@@ -55,6 +55,13 @@ class TelegramJourneyTest {
         fun buttonUpdate(id: Int, data: String, origin: String = message) =
             """{"update_id":$id,"callback_query":{"id":"$id","from":$customer,"message":$origin,"chat_instance":"test","data":"$data"}}"""
         fun nextText() = assertNotNull(sent.poll(5, TimeUnit.SECONDS)).getValue("text")
+        fun nextTextContaining(fragment: String): String {
+            repeat(6) {
+                val value = assertNotNull(sent.poll(5, TimeUnit.SECONDS)).getValue("text")
+                if (fragment in value) return value
+            }
+            fail("Не дождались сообщения с «$fragment»")
+        }
         fun nextMarkup(): Map<String, String> = assertNotNull(sent.poll(5, TimeUnit.SECONDS))
         fun buttonOf(markup: Map<String, String>, prefix: String): String {
             val json = markup.getValue("reply_markup")
@@ -101,12 +108,15 @@ class TelegramJourneyTest {
             updates.add(buttonUpdate(208, "flow:send"))
             assertContains(nextText(), "Оставьте контакт")
             updates.add(textUpdate(209, "client@example.com"))
+            assertContains(nextText(), "Выберите точку выдачи")
+            updates.add(buttonUpdate(260, "order:branch:krylova"))
             val order = assertNotNull(sent.poll(5, TimeUnit.SECONDS))
             assertEquals("123", order["chat_id"])
             assertContains(order.getValue("text"), "Наклейки")
             assertContains(order.getValue("text"), "100")
             assertContains(order.getValue("text"), "client@example.com")
-            assertContains(nextText(), "Заявка у менеджера")
+            assertContains(order.getValue("text"), "Точка выдачи: Крылова, 38")
+            assertContains(nextTextContaining("Заявка у менеджера"), "Заявка у менеджера")
             assertEquals(1L, runtime.metrics[Metric.ORDERS])
             runtime.sendPanelReply(99, "Ответ через панель")
             assertContains(nextText(), "Ответ через панель")
@@ -124,7 +134,9 @@ class TelegramJourneyTest {
             updates.add(buttonUpdate(214, "price:order:${price.id}"))
             assertContains(nextText(), "Оставьте контакт")
             updates.add(textUpdate(215, "@client_test"))
-            assertContains(nextText(), "Новая заявка по прайсу")
+            assertContains(nextText(), "Выберите точку выдачи")
+            updates.add(buttonUpdate(261, "order:branch:delivery"))
+            assertContains(nextTextContaining("Новая заявка по прайсу"), "Новая заявка по прайсу")
             assertContains(nextText(), "Ориентировочная стоимость заказа: 1800 ₽")
             assertContains(nextText(), "Заявка у менеджера")
 

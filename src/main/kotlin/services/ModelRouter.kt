@@ -38,7 +38,7 @@ class ModelRouter(
         image.provider in setOf(Provider.OFF, Provider.BUNDLED) -> null
         clientModel(image) == image -> HttpModelService(image) { event -> onAttempt("Изображения", event) }
         isTrustedCloudProvider(image) && https(image) ->
-            RedactingCloudImage(HttpModelService(image) { event -> onAttempt("Изображения", event) }, redactPrivate)
+            RedactingCloudImage(HttpModelService(image) { event -> onAttempt("Изображения", event) }, redact = { null })
         allowCloudText && https(image) ->
             RedactingCloudImage(HttpModelService(image) { event -> onAttempt("Изображения", event) }, redactPrivate)
         else -> null

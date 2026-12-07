@@ -47,6 +47,53 @@ class OrderDeskTest {
     }
 
     @Test
+    fun reviewsAreScheduledRatedOnceAndLowScoresCreateACard() {
+        val folder = Files.createTempDirectory("typography-reviews")
+        val book = OrderBook(folder.resolve("orders.json"))
+        val owner = OrderOwner(11, "Анна")
+        val draft = book.reserve(500, "dialog", "review-submission", true, "Листовки",
+            "250 шт. A6", "client@example.com", pickupBranch = "krylova")
+        assertEquals("Крылова, 38 · метро «Маршала Покрышкина»", draft.pickupAddress)
+        assertEquals("krylova", draft.pickupBranch)
+        assertTrue(draft.createdAt > 0)
+        book.markDelivered(draft.number)
+        assertNotNull(book.assignForReply(draft.number, owner))
+        assertNotNull(book.recordEstimate(draft.number, "1200", "Менеджер"))
+        book.claim(draft.number, owner)
+        listOf(OrderStatus.CONFIRMED, OrderStatus.PRODUCTION, OrderStatus.READY, OrderStatus.COMPLETED)
+            .forEach { assertEquals(it, book.setStatus(draft.number, owner.id, it)?.status) }
+        val completed = assertNotNull(book.get(draft.number))
+        val firstResponse = assertNotNull(completed.firstResponseAt)
+        assertTrue(firstResponse >= completed.createdAt)
+
+        val now = System.currentTimeMillis()
+        book.scheduleReview(draft.number, 500, now - 1)
+        book.scheduleReview(draft.number, 500, now - 1)
+        assertEquals(1, book.dueReviews(now).size)
+        book.markReviewSent(draft.number, now)
+        assertTrue(book.dueReviews(now).isEmpty())
+
+        assertEquals(2, assertNotNull(book.recordRating(draft.number, 500, 2, now)).rating)
+        assertNull(book.recordRating(draft.number, 500, 5, now))
+        val complaint = book.reviewCase(500, "Оценка 2/5", "Связаться с клиентом", "review:${draft.number}:2", "client@example.com")
+        assertEquals(OrderStatus.NEW, complaint.status)
+        assertEquals(complaint.number,
+            book.reviewCase(500, "Оценка 2/5", "Повтор", "review:${draft.number}:2", "client@example.com").number)
+        assertTrue(complaint.isOrder.not())
+    }
+
+    @Test
+    fun pickupBranchesHaveMapLinksAndInferFromText() {
+        assertTrue(PickupBranch.KRYLOVA.maps().size == 2)
+        assertContains(PickupBranch.KRYLOVA.maps().first().second, "2gis.ru")
+        assertContains(PickupBranch.KRYLOVA.maps().last().second, "yandex.ru/maps")
+        assertTrue(PickupBranch.DELIVERY.maps().isEmpty())
+        assertEquals(PickupBranch.KRASNY, PickupBranch.byAddress("Красный проспект, 31"))
+        assertEquals(PickupBranch.KOROLEVA, PickupBranch.byAddress("Королёва, 40 к. 9"))
+        assertEquals(PickupBranch.DELIVERY, PickupBranch.byAddress("Доставка по городу"))
+    }
+
+    @Test
     fun aiLookupRetrievesOnlyItsClientsRecordsAndHidesPrivateFields() {
         val folder = Files.createTempDirectory("typography-lookup")
         val archive = ChatArchive(folder.resolve("chats"))
