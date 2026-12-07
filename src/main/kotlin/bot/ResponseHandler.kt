@@ -490,6 +490,7 @@ internal class ResponseHandler(
 
             UserMode.AWAITING_OPERATOR_QUERY -> handleOperatorQuery(env, text)
             UserMode.CALC_AWAITING_QUANTITY -> handleQuantitySelected(env.bot, chatId, text)
+            UserMode.CALC_AWAITING_PRINT_FORMAT -> setDigitalFormat(env.bot, chatId, text)
             UserMode.CALC_AWAITING_DIMENSIONS -> handleDimensionsSelected(env.bot, chatId, text)
             UserMode.CALC_AWAITING_AI_ESTIMATION ->
                 requestAi(env.bot, chatId, text, ModelRole.SMART)
@@ -676,6 +677,7 @@ internal class ResponseHandler(
                 val paperType = callbackData.removePrefix(KeyboardFactory.CALC_PAPER_TYPE_PREFIX)
                 handlePaperTypeSelected(env.bot, chatId, paperType)
             }
+            callbackData == "calc:sra3" -> setDigitalFormat(env.bot, chatId, null)
             callbackData.startsWith(KeyboardFactory.CALC_PRINT_SIDES_PREFIX) -> {
                 val sides = callbackData.removePrefix(KeyboardFactory.CALC_PRINT_SIDES_PREFIX).toIntOrNull()
                 if (sides != null) {

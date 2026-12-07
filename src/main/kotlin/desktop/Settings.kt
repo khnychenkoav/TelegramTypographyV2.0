@@ -97,10 +97,14 @@ data class AppSettings(
     val telegramArtwork: Map<ArtworkSlot, String> = emptyMap(),
     val allowCloudText: Boolean = false,
     val fallbackToLocal: Boolean = true,
-    val fallbackLocalProfile: String = "CPU"
+    val fallbackLocalProfile: String = "CPU",
+    val advertisingEnabled: Boolean = false,
+    val dailyExpertRequests: Int = 10,
+    val dailyImages: Int = 2
 ) {
     fun validate() {
         require(shop.isNotBlank() && shop.length <= 100) { "Введите название типографии (до 100 символов)." }
+        require(dailyExpertRequests in 0..1000 && dailyImages in 0..1000) { "Суточные лимиты должны быть от 0 до 1000." }
         require(greeting.length <= 1500 && information.length <= 3500 && fileRequirements.length <= 3500) {
             "Сократите приветствие до 1500, контакты и требования до 3500 символов."
         }
@@ -114,7 +118,7 @@ data class AppSettings(
         require(telegramArtwork.values.all { it.isEmpty() || isArtworkFile(it) }) { "Неверная ссылка на картинку Telegram." }
         require(LocalAiProfile.entries.any { it.name == fallbackLocalProfile } ||
             LocalModelLibrary.isRegisteredId(fallbackLocalProfile)) { "Выберите локальный профиль для резерва." }
-        if (allowCloudText) for (choice in listOf(fast, smart)) {
+        if (allowCloudText) for (choice in listOf(fast, smart, image)) {
             if (choice.provider !in setOf(Provider.OFF, Provider.BUNDLED) && clientModel(choice) != choice) {
                 require(URI.create(choice.url).scheme == "https") { "Облачной модели нужен адрес HTTPS." }
             }

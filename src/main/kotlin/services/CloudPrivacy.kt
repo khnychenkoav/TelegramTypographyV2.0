@@ -185,7 +185,6 @@ internal object CloudRequestFilter {
                 "темы" -> !order && labels(value, subjectLabels, 4)
                 "действие" -> !order && literal(value, setOf("сравнить и объяснить выбор"))
                 "формат" -> !order && literal(value, PaperSize.entries.map { it.name })
-                "тираж" -> !order && integer(value, 1..10_000)
                 "сторон" -> !order && integer(value, 1..2)
                 "бумага" -> !order && literal(value, setOf("мелованная 200–300 г/м²"))
                 else -> false
@@ -271,7 +270,6 @@ internal object CloudRequestFilter {
             if (subjects.isNotEmpty()) putJsonArray("темы") { subjects.forEach { add(it.label) } }
             if (compared && products.size + subjects.size >= 2) put("действие", "сравнить и объяснить выбор")
             size?.let { put("формат", it.name) }
-            quantity?.let { put("тираж", it) }
             sides?.let { put("сторон", it) }
             if (stock) put("бумага", "мелованная 200–300 г/м²")
         }

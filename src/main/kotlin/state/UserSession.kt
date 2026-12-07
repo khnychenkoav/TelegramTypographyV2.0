@@ -17,6 +17,7 @@ enum class UserMode {
 
     CALC_AWAITING_PAPER_TYPE,   // Ожидание выбора типа бумаги
     CALC_AWAITING_PRINT_SIDES,  // Ожидание выбора сторон печати (1 или 2)
+    CALC_AWAITING_PRINT_FORMAT,
 
     CALC_AWAITING_MATERIAL_CATEGORY,      // Ожидание выбора КАТЕГОРИИ материала
     CALC_AWAITING_MATERIAL_AND_THICKNESS, // Ожидание выбора КОНКРЕТНОГО материала
@@ -51,7 +52,8 @@ data class CalculationData(
     var heightCm: Double? = null,
     var diameterCm: Double? = null,
     var printingLayers: Int? = null,
-    var printingSides: Int? = null
+    var printingSides: Int? = null,
+    var printUnitChosen: Boolean = false
 ) {
     /**
      * Преобразует накопленные данные в OrderParameters для передачи в CalculatorService.

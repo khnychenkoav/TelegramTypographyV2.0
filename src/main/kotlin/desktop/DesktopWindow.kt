@@ -157,6 +157,9 @@ internal class DesktopWindow(private val files: AppFiles) {
     private val fast = ModelEditor("Быстрая модель", saved.fast, library = modelLibrary, test = ::testModel)
     private val smart = ModelEditor("Экспертная модель", saved.smart, library = modelLibrary, test = ::testModel)
     private val cloud = JCheckBox("Разрешить безопасные запросы к облачным моделям", saved.allowCloudText)
+    private val advertisingEnabled = JCheckBox("Разрешить рекламную рассылку из чата менеджеров", saved.advertisingEnabled)
+    private val expertLimit = JSpinner(SpinnerNumberModel(saved.dailyExpertRequests, 0, 1000, 1))
+    private val imageLimit = JSpinner(SpinnerNumberModel(saved.dailyImages, 0, 1000, 1))
     private val localFallback = JCheckBox("Автоматически переключаться на локальную модель при сбое", saved.fallbackToLocal)
     private val fallbackProfile = BundledModelSelector(saved.fallbackLocalProfile, modelLibrary).apply {
         setEnabled(localFallback.isSelected)
@@ -187,7 +190,9 @@ internal class DesktopWindow(private val files: AppFiles) {
             split(fast.panel, smart.panel),
             card(row(cloud), note("Исходный текст очищается на этом компьютере. Для облака нужны все три локальные проверки: Horizon, Qwen и T-Decision."),
                 row(privacyPackStatus), row(installPrivacyPack, importPrivacyPack),
-                row(localFallback), fields("Локальная модель для резерва" to fallbackProfile.field))
+                row(localFallback), fields("Локальная модель для резерва" to fallbackProfile.field,
+                    "Сложных запросов на клиента в сутки" to expertLimit),
+                note("После исчерпания лимита бот перестаёт повышать роль консультации до экспертной."))
         )))
         addTab("Локальная библиотека", LocalModelLibraryPanel(modelLibrary) {
             fast.refreshLocalModels()
@@ -300,7 +305,8 @@ internal class DesktopWindow(private val files: AppFiles) {
             Page("Telegram", "Подключение Telegram", "Проверьте токен, затем укажите чат, куда должны приходить заявки.", telegram()),
             Page("Модели", "Модели ИИ", "Выберите модели для двух ролей и настройте, что делать при сбое облака.", modelPage),
             Page("Изображения", "Генерация изображений", "Подключите отдельную модель для кнопки «Придумать дизайн» в Telegram.",
-                pageBody(images.panel, card(note("OpenAI и совместимый сервер должны поддерживать /images/generations с ответом b64_json. Для GigaChat выберите модель с генерацией изображений.")))),
+                pageBody(images.panel, card(fields("Генераций на клиента в сутки" to imageLimit),
+                    note("0 отключает генерации для клиентов. Облачный API получает только безопасное описание из словаря.")))),
             Page("Прайс", "Прайс-лист", "Изменяйте ставки калькулятора или добавляйте новые позиции со своей единицей расчёта.", prices),
             Page("Согласия", "Согласия на обработку данных", "Документы для клиентов и локальный журнал подтверждений.", consent),
             Page("Журнал", "Журнал событий", "Диагностика подключения и доставки, запросы к моделям и действия ИИ по клиентам.", journals),
@@ -450,6 +456,7 @@ internal class DesktopWindow(private val files: AppFiles) {
         Box.createVerticalStrut(18),
         fields("ID чата менеджера" to operator),
         row(detected, useDetected),
+        row(advertisingEnabled),
         Box.createVerticalStrut(8),
         note("1. Проверьте токен и нажмите «Запустить бота». Пока оставьте ID пустым.\n\n" +
             "2. Для личной приёмной откройте бота по имени из проверки и отправьте /chatid. " +
@@ -485,7 +492,9 @@ internal class DesktopWindow(private val files: AppFiles) {
     private fun settings() = AppSettings(telegramToken(String(token.password)) ?: String(token.password).trim(), chatId(), shop.text.trim(),
         greeting.text.trim(), contacts.text.trim(), requirements.text.trim(), instructions.text.trim(),
         fast.value(), smart.value(), faqs.value(), flows.value(), originalFaqs.isSelected, images.value(), telegramArtwork = artworkEditor.value(),
-        allowCloudText = cloud.isSelected, fallbackToLocal = localFallback.isSelected, fallbackLocalProfile = fallbackProfile.value()).also { it.validate() }
+        allowCloudText = cloud.isSelected, fallbackToLocal = localFallback.isSelected, fallbackLocalProfile = fallbackProfile.value(),
+        advertisingEnabled = advertisingEnabled.isSelected, dailyExpertRequests = expertLimit.value as Int,
+        dailyImages = imageLimit.value as Int).also { it.validate() }
 
     private fun save() {
         val settings = check { settings() } ?: return

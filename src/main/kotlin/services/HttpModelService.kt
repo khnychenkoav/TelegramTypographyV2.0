@@ -37,7 +37,10 @@ class HttpModelService(
     private val onAttempt: (ModelAttempt) -> Unit = {}
 ) : LlmService {
     private val giga = settings.provider == Provider.GIGA
-    private val base = settings.url.trimEnd('/')
+    private val base = settings.url.trimEnd('/').let { value ->
+        if (isLocalModelAddress(value)) value.replaceFirst(Regex("""(?<=://)localhost(?=[:/]|$)"""), "127.0.0.1")
+        else value
+    }
     private var accessToken = ""
     private var expiresAt = 0L
     private val client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).apply {
@@ -117,7 +120,13 @@ class HttpModelService(
     }
 
     private fun generateCompatibleImage(prompt: String, onUsage: (TokenUsage) -> Unit): ByteArray {
-        val payload = buildJsonObject { put("model", settings.model); put("prompt", prompt); put("n", 1) }
+        val payload = buildJsonObject {
+            put("model", settings.model)
+            put("prompt", prompt)
+            put("n", 1)
+            val name = settings.model.lowercase()
+            if (!name.startsWith("gpt-image") && !name.startsWith("chatgpt-image")) put("response_format", "b64_json")
+        }
         val call = request("$base/images/generations", settings.key, 180).header("Content-Type", "application/json")
             .POST(HttpRequest.BodyPublishers.ofString(payload.toString())).build()
         val response = sendJson(call)

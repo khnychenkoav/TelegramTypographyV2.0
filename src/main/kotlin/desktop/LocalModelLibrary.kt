@@ -3,12 +3,14 @@ package com.azarin.typography.desktop
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import java.net.http.HttpClient
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
+import java.time.Duration
 import java.util.UUID
 
 internal data class LocalModelEntry(val id: String, val title: String, val path: Path, val cuda: Boolean) {
@@ -17,6 +19,23 @@ internal data class LocalModelEntry(val id: String, val title: String, val path:
 
 internal class LocalModelLibrary(directory: Path) {
     private val registry = directory.resolve("gguf-library.json")
+    private val downloads = directory.resolve("gguf-downloads")
+
+    fun download(profile: LocalAiProfile): LocalModelEntry = synchronized(downloadLock) {
+        val asset = downloadCatalog.getValue(profile)
+        val destination = downloads.resolve(asset.file)
+        Files.createDirectories(downloads)
+        if (!Files.isRegularFile(destination) || Files.size(destination) != asset.bytes ||
+            privacyDigest(destination) != asset.sha256
+        ) {
+            val client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(20))
+                .followRedirects(HttpClient.Redirect.NORMAL).build()
+            val partial = downloads.resolve(".${asset.file}.download.part")
+            PrivacyAssetDownloader(client).fetch(asset, partial)
+            Files.move(partial, destination, StandardCopyOption.REPLACE_EXISTING)
+        }
+        register(destination)
+    }
 
     @Serializable
     private data class Record(val id: String, val path: String, val cuda: Boolean = false)
@@ -74,6 +93,20 @@ internal class LocalModelLibrary(directory: Path) {
 
     companion object {
         private val registryLock = Any()
+        private val downloadLock = Any()
+        private val downloadCatalog = mapOf(
+            LocalAiProfile.COMPACT to PrivacyModelPack.Asset(
+                LocalAiProfile.COMPACT.weights, 428_970_080L,
+                "da2572f16c06133561ce56accaa822216f2391ef4d37fba427801cd6736417d4",
+                "https://huggingface.co/ggml-org/Qwen3-0.6B-GGUF/resolve/afe8ad3577aa22500b3cd1c880f153b3b0e1cae8/Qwen3-0.6B-Q4_0.gguf"
+            ),
+            LocalAiProfile.CPU to PrivacyModelPack.Asset(
+                LocalAiProfile.CPU.weights, 1_282_439_264L,
+                "d2387ca2dbfee2ffabce7120d3770dadca0b293052bc2f0e138fdc940d9bc7b5",
+                "https://huggingface.co/ggml-org/Qwen3-1.7B-GGUF/resolve/daeb8e2d528a760970442092f6bf1e55c3b659eb/Qwen3-1.7B-Q4_K_M.gguf"
+            )
+        )
+        fun downloadable() = downloadCatalog.keys.toTypedArray()
         private val idPattern = Regex("gguf:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
         fun isRegisteredId(id: String): Boolean = idPattern.matches(id)
 

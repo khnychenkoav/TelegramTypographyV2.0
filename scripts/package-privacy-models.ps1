@@ -3,26 +3,13 @@ param(
     [Parameter(Mandatory = $true)][string]$Zip
 )
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'verified-download.ps1')
 $root = Join-Path $Staging 'privacy-models-v1'
 New-Item -ItemType Directory -Force -Path $root | Out-Null
 $manifest = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot '../src/main/resources/privacy-model-pack.json') | ConvertFrom-Json
 foreach ($asset in $manifest) {
     $target = Join-Path $root $asset.file
-    if ((Test-Path -LiteralPath $target -PathType Leaf) -and
-        (Get-Item -LiteralPath $target).Length -eq $asset.bytes -and
-        (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash -eq $asset.sha256) { continue }
-    $temporary = "$target.download"
-    try {
-        & curl.exe -fsSL --retry 3 --max-time 600 --output $temporary $asset.url
-        if ($LASTEXITCODE -ne 0) { throw "Download failed: $($asset.file)" }
-        if ((Get-Item -LiteralPath $temporary).Length -ne $asset.bytes -or
-            (Get-FileHash -LiteralPath $temporary -Algorithm SHA256).Hash -ne $asset.sha256) {
-            throw "SHA-256 mismatch: $($asset.file)"
-        }
-        Move-Item -LiteralPath $temporary -Destination $target -Force
-    } finally {
-        if (Test-Path -LiteralPath $temporary) { Remove-Item -LiteralPath $temporary -Force }
-    }
+    Receive-VerifiedFile $asset.url $target $asset.sha256 $asset.bytes
 }
 @'
 Horizon Labs: PII Redactor Small, Apache-2.0

@@ -15,7 +15,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 internal class BroadcastService(
     private val privacy: PrivacyConsent,
     private val advertising: PrivacyConsent,
-    private val operatorChat: Long
+    private val operatorChat: Long,
+    private val enabled: Boolean
 ) : AutoCloseable {
     private data class Draft(val id: String, val body: String, val expires: Instant)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -35,9 +36,16 @@ internal class BroadcastService(
         } == true }.getOrDefault(false)
     }
 
-    internal fun recipients() = advertising.activeRecipients().filter { it > 0 && it != operatorChat && privacy.accepted(it) }
+    internal fun recipients(): List<Long> {
+        if (privacy.currentTerms()?.demo != false || advertising.currentTerms()?.demo != false) return emptyList()
+        return advertising.activeRecipients().filter { it > 0 && it != operatorChat && privacy.accepted(it) }
+    }
 
     fun prepare(bot: Bot, message: Message) {
+        if (!enabled) {
+            bot.sendMessage(ChatId.fromId(message.chat.id), "Рекламная рассылка выключена в панели.")
+            return
+        }
         val chat = message.chat.id
         val sender = message.from?.takeUnless { it.isBot }?.id ?: return
         val admin = ChatId.fromId(chat)
@@ -73,6 +81,10 @@ internal class BroadcastService(
     }
 
     fun confirm(bot: Bot, chat: Long, author: Long, callbackId: String, action: String) {
+        if (!enabled) {
+            bot.answerCallbackQuery(callbackId, text = "Рекламная рассылка выключена.")
+            return
+        }
         if (!allowed(bot, chat, author)) {
             bot.answerCallbackQuery(callbackId, text = "Только администратор чата менеджеров может отправлять рекламу.")
             return
@@ -103,7 +115,8 @@ internal class BroadcastService(
             var failed = 0
             for (id in ids) {
                 currentCoroutineContext().ensureActive()
-                if (!advertising.accepted(id) || !privacy.accepted(id)) {
+                if (privacy.currentTerms()?.demo != false || advertising.currentTerms()?.demo != false ||
+                    !advertising.accepted(id) || !privacy.accepted(id)) {
                     skipped++
                     continue
                 }

@@ -87,15 +87,16 @@ class BotRuntime(private val directory: Path, private val apiAddress: String = "
             val remoteConfigured = configured.any { it.provider != Provider.OFF && clientModel(it) != it }
             val fallback = ModelSettings(Provider.BUNDLED, model = settings.fallbackLocalProfile)
                 .takeIf { settings.fallbackToLocal && remoteConfigured }
-            val verifier = LocalAiProfile.COMPACT.settings().takeIf { remoteConfigured && settings.allowCloudText }
+            val remoteImage = clientModel(settings.image) != settings.image
+            val verifier = LocalAiProfile.COMPACT.settings().takeIf { (remoteConfigured || remoteImage) && settings.allowCloudText }
             val profiles = (configured.filter { it.provider == Provider.BUNDLED } + listOfNotNull(fallback, verifier))
                 .distinctBy { it.model }
             val library = LocalModelLibrary(directory)
             if (remoteConfigured) journal.info("Персональные данные",
                 if (settings.allowCloudText) "Перед облачной отправкой обязательны Horizon, Qwen3 0.6B и T-Decision."
                 else "Облачный режим не включён в панели. Переписка и файлы не отправляются.")
-            if (clientModel(settings.image) != settings.image) journal.warning("Персональные данные",
-                "Изображения для клиентов требуют локального API. Кнопка проверки генерации использует только демонстрационное описание.")
+            if (remoteImage) journal.info("Персональные данные",
+                "Облачные изображения используют ограниченный словарь мотивов, цветов и стилей после локальных проверок.")
             for (choice in profiles) {
                 try {
                     runningModels[choice.model] = BundledAi.open(choice, library) { journal.warning("Локальная модель", it) }
@@ -149,10 +150,12 @@ class BotRuntime(private val directory: Path, private val apiAddress: String = "
         val orderBook = OrderBook(directory.resolve("orders-$id.json"), database)
         val queue = JobQueue(models, metrics, onUsage = { chat, count -> usage.tokens(id, chat, count) })
         val advertising = PrivacyConsent(database, PrivacyConsent.advertisingScope(id), null, advertising = true)
-        val broadcast = BroadcastService(privacy, advertising, settings.operatorChat)
+        val broadcast = BroadcastService(privacy, advertising, settings.operatorChat, settings.advertisingEnabled)
         val handler = ResponseHandler(SessionManager(database, id), messages, queue, CalculatorService(prices, messages),
             prices, ComplexityAnalyzer(), users, settings, models, metrics, catalog, chats,
-            SupportInbox(directory.resolve("support-${telegramToken(settings.token)?.substringBefore(':')}-${settings.operatorChat}.json"), database), journal, orderBook, RequestLimiter(database, id), database, TelegramArtwork(directory), apiAddress, usage)
+            SupportInbox(directory.resolve("support-${telegramToken(settings.token)?.substringBefore(':')}-${settings.operatorChat}.json"), database), journal, orderBook,
+            RequestLimiter(database, id, expertMaximum = settings.dailyExpertRequests, imageMaximum = settings.dailyImages),
+            database, TelegramArtwork(directory), apiAddress, usage)
         val telegram = TypographyBot(handler, requireNotNull(telegramToken(settings.token)), settings.operatorChat,
             account.removePrefix("@"), privacy, advertising, broadcast, onIssue = {
                 if (issue != it) journal.warning("Telegram", it)

@@ -115,13 +115,39 @@ internal fun ResponseHandler.handlePrintSidesSelected(bot: Bot, chatId: Long, si
 
     calcData.printingSides = sides
 
+    showDigitalFormat(bot, chatId)
+}
+
+private fun ResponseHandler.showDigitalFormat(bot: Bot, chatId: Long) {
+    val session = sessionManager.getSession(chatId)
+    sessionManager.updateSession(chatId, session.copy(mode = UserMode.CALC_AWAITING_PRINT_FORMAT))
+    sendOrEditMessage(bot, chatId, "Укажите формат готового изделия, например А6 или 90×50 мм. Рассчитаю, сколько изделий поместится на листе SRA3.",
+        InlineKeyboardMarkup.create(listOf(orderButton("У меня уже есть количество листов SRA3", "calc:sra3"))), editPrevious = false)
+}
+
+internal fun ResponseHandler.setDigitalFormat(bot: Bot, chatId: Long, text: String?) {
+    val session = sessionManager.getSession(chatId)
+    if (session.mode != UserMode.CALC_AWAITING_PRINT_FORMAT) return
+    val work = session.currentCalculation ?: return
+    val size = text?.let { parsePrintDimensions(it, defaultMillimetres = true) }
+    if (text != null && (size?.widthMm == null || size.heightMm == null)) {
+        showDigitalFormat(bot, chatId)
+        return
+    }
+    work.widthCm = size?.widthMm?.div(10)
+    work.heightCm = size?.heightMm?.div(10)
+    work.printUnitChosen = true
     sessionManager.updateSession(chatId, session.copy(mode = UserMode.CALC_AWAITING_QUANTITY))
-    sendOrEditMessage(bot, chatId, textProvider.get("calc.prompt.enter_quantity"), null)
+    sendOrEditMessage(bot, chatId, if (size == null) "Введите количество печатных листов SRA3." else "Введите тираж готовых изделий в штуках.", null)
 }
 
 internal fun ResponseHandler.handleQuantitySelected(bot: Bot, chatId: Long, text: String) {
     val session = sessionManager.getSession(chatId)
     val calcData = session.currentCalculation ?: return
+    if (calcData.productType == "digital_printing" && !calcData.printUnitChosen) {
+        showDigitalFormat(bot, chatId)
+        return
+    }
 
     val quantity = text.toIntOrNull()
     if (quantity == null || quantity <= 0) {

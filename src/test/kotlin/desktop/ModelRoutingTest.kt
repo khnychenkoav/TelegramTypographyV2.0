@@ -34,8 +34,44 @@ class ModelRoutingTest {
             val router = ModelRouter(ModelSettings(), ModelSettings(), image)
             val data = runBlocking { router.imageService?.generateImage("Цветок") }
             assertContentEquals("image".toByteArray(), data)
-            assertContains(assertNotNull(payload.poll()), "\"model\":\"image-test\"")
+            val legacyRequest = assertNotNull(payload.poll())
+            assertContains(legacyRequest, "\"model\":\"image-test\"")
+            assertContains(legacyRequest, "\"response_format\":\"b64_json\"")
+            val modern = HttpModelService(image.copy(model = "gpt-image-1"))
+            assertContentEquals("image".toByteArray(), runBlocking { modern.generateImage("Цветок") })
+            assertFalse(assertNotNull(payload.poll()).contains("response_format"))
             assertNull(router.select(ModelRole.SMART))
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun malformedFastReplyIsRepairedByExpertModel() {
+        val requested = LinkedBlockingQueue<String>()
+        val completed = LinkedBlockingQueue<String>()
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/v1/chat/completions") { exchange ->
+            val payload = exchange.requestBody.bufferedReader().use { it.readText() }
+            requested.add(payload)
+            val answer = if ("\"model\":\"fast\"" in payload) "{broken" else "Исправлено"
+            val bytes = """{"choices":[{"message":{"content":"$answer"}}]}""".toByteArray()
+            exchange.sendResponseHeaders(200, bytes.size.toLong())
+            exchange.responseBody.use { it.write(bytes) }
+        }
+        server.start()
+        try {
+            val fast = ModelSettings(Provider.COMPATIBLE, "http://127.0.0.1:${server.address.port}/v1", "fast")
+            val metrics = Metrics(Files.createTempDirectory("typography-repair").resolve("metrics.json"))
+            JobQueue(ModelRouter(fast, fast.copy(model = "expert")), metrics).use { queue ->
+                val job = LlmJob(1, "system", emptyList(), "Зачем нужны вылеты?", ModelRole.FAST,
+                    lookup = { if (it == "{broken") """{"format_error":true}""" else null }
+                ) { completed.add(it.orEmpty()) }
+                assertTrue(queue.submit(job))
+                assertEquals("Исправлено", completed.poll(5, TimeUnit.SECONDS))
+                assertContains(assertNotNull(requested.poll()), "\"model\":\"fast\"")
+                assertContains(assertNotNull(requested.poll()), "\"model\":\"expert\"")
+            }
         } finally {
             server.stop(0)
         }

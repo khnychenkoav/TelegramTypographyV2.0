@@ -4,14 +4,13 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.*
 import com.azarin.typography.calculation.CalculatorService
 import com.azarin.typography.calculation.PriceListProvider
+import com.azarin.typography.calculation.digitalLayout
 import com.azarin.typography.calculation.models.OrderParameters
 import com.azarin.typography.desktop.OrderFlow
 import com.azarin.typography.desktop.PriceCatalog
 import com.azarin.typography.desktop.PriceUnit
 import java.math.BigDecimal
 import java.math.RoundingMode
-import kotlin.math.ceil
-import kotlin.math.floor
 
 @Serializable
 internal data class PricingLine(
@@ -203,13 +202,10 @@ internal class AiPricing(
         var note = ""
         if (needsLayout) {
             if (width == null || height == null) return returnMissing("Для оценки раскладки укажите ширину и высоту изделия в мм.")
-            // A conservative assumed printable rectangle, with 1.5 mm bleed on each edge.
-            val w = width + 3
-            val h = height + 3
-            val capacity = maxOf(floor(310 / w) * floor(440 / h), floor(310 / h) * floor(440 / w))
-            if (!fitsDigitalSheet(width, height)) return returnMissing("Этот размер не помещается на печатный лист SRA3. Для бумаги такого формата нужна широкоформатная печать.")
-            units = ceil(quantity / capacity).toInt()
-            note = "Раскладка: $quantity изделий, до ${capacity.toInt()} на лист SRA3, около $units листов. Принято поле 310×440 мм и вылеты 1,5 мм. Отделка и технологический запас отдельно."
+            val layout = digitalLayout(quantity, width, height)
+                ?: return returnMissing("Этот размер не помещается на печатный лист SRA3. Для бумаги такого формата нужна широкоформатная печать.")
+            units = layout.sheets
+            note = layout.description
         }
         val thickness = Regex("_(\\d+(?:\\.\\d+)?)mm$").find(code)?.groupValues?.get(1)?.toDoubleOrNull()
         val params = when (line.type) {
@@ -228,17 +224,6 @@ internal class AiPricing(
         }
         val result = calculator.calculate(params)
         if (result.items.isEmpty() || !result.finalTotalPrice.isFinite()) {
-            val highest = if (line.type == "digital_printing" && (needsLayout || line.reference)) {
-                lists.products.digitalPrinting.paperType?.get(code)?.let {
-                    when (line.sides) { 1 -> it.oneSided; 2 -> it.twoSided; else -> null }
-                }?.maxByOrNull { it.to }
-            } else null
-            if (highest != null && units > highest.to && highest.pricePerItem.isFinite()) {
-                val total = BigDecimal.valueOf(highest.pricePerItem).multiply(BigDecimal.valueOf(units.toLong()))
-                val method = "Цифровая печать, ${code.replace('_', ' ')}, ${line.sides} стор.: $units листов × ${money(BigDecimal.valueOf(highest.pricePerItem))} ₽ = ${money(total)} ₽."
-                val limit = "Для ориентира использована ставка последнего диапазона ${highest.from}–${highest.to} листов; тариф для такого объёма в прайсе отсутствует."
-                return reference(line, Line(listOf(method, note, limit).filter(String::isNotBlank).joinToString("\n"), total, true))
-            }
             return returnMissing(result.comments.joinToString(" ").ifBlank { "Проверьте параметры расчёта." })
         }
         val items = result.items.joinToString("\n") { item ->

@@ -83,7 +83,14 @@ class CalculatorService(
             return CalculationOutcome.Failure(validationErrors)
         }
 
-        val quantity = params.quantity!!
+        val pieces = params.quantity!!
+        val width = params.widthCm
+        val height = params.heightCm
+        val layout = if (width != null && height != null) {
+            digitalLayout(pieces, width * 10, height * 10)
+                ?: return CalculationOutcome.Failure(listOf("Этот размер не помещается на лист SRA3. Для него нужна широкоформатная печать."))
+        } else null
+        val quantity = layout?.sheets ?: pieces
         val paperTypeKey = params.material!!
         val printingSides = params.printingSides!!
 
@@ -101,7 +108,10 @@ class CalculatorService(
             else -> return CalculationOutcome.Failure(listOf(textProvider.get("calculator.error.invalid_printing_sides")))
         }
 
-        val pricePerItem = priceTiers.find { quantity in it.from..it.to }?.pricePerItem
+        val tier = priceTiers.find { quantity in it.from..it.to }
+        val lastTier = priceTiers.maxByOrNull { it.to }
+        val estimated = tier == null && lastTier != null && quantity > lastTier.to
+        val pricePerItem = (tier ?: lastTier?.takeIf { estimated })?.pricePerItem
             ?: return CalculationOutcome.Failure(listOf(textProvider.get("calculator.error.quantity_out_of_range", quantity)))
 
         val totalPrice = pricePerItem * quantity
@@ -118,7 +128,9 @@ class CalculatorService(
             totalWorkPrice = totalPrice,
             totalMaterialPrice = 0.0,
             finalTotalPrice = totalPrice,
-            comments = listOf("Расчет выполнен для печати на листах формата SRA3 (320x450 мм).")
+            comments = listOfNotNull(layout?.description,
+                "Смета для печати на листах формата SRA3 (320×450 мм).",
+                "Предварительный расчёт по ориентировочной ставке последнего диапазона ${lastTier?.from}–${lastTier?.to} листов. Тариф на этот объём нужно подтвердить.".takeIf { estimated })
         )
 
         return CalculationOutcome.Success(result)

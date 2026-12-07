@@ -5,6 +5,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'verified-download.ps1')
 New-Item -ItemType Directory -Force -Path $Cache, $Destination | Out-Null
 $release = 'https://github.com/ggml-org/llama.cpp/releases/download/b13043'
 $compactWeights = 'https://huggingface.co/ggml-org/Qwen3-0.6B-GGUF/resolve/afe8ad3577aa22500b3cd1c880f153b3b0e1cae8'
@@ -12,16 +13,7 @@ $weights = 'https://huggingface.co/ggml-org/Qwen3-1.7B-GGUF/resolve/daeb8e2d528a
 
 function Get-VerifiedAsset([string]$Url, [string]$Name, [string]$Hash) {
     $target = Join-Path $Cache $Name
-    if (-not (Test-Path -LiteralPath $target) -or (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash -ne $Hash) {
-        $temporary = "$target.download"
-        & curl.exe --fail --location --retry 3 --silent --show-error --output $temporary $Url
-        if ($LASTEXITCODE -ne 0) { throw "Download failed: $Name" }
-        if ((Get-FileHash -LiteralPath $temporary -Algorithm SHA256).Hash -ne $Hash) {
-            Remove-Item -LiteralPath $temporary -Force
-            throw "SHA-256 mismatch: $Name"
-        }
-        Move-Item -LiteralPath $temporary -Destination $target -Force
-    }
+    Receive-VerifiedFile $Url $target $Hash
     return $target
 }
 

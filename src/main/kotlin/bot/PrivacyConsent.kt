@@ -7,6 +7,7 @@ import com.github.kotlintelegrambot.Bot
 import com.github.kotlintelegrambot.entities.ChatId
 import com.github.kotlintelegrambot.entities.InlineKeyboardMarkup
 import com.github.kotlintelegrambot.entities.keyboard.InlineKeyboardButton
+import com.github.kotlintelegrambot.network.fold
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import java.net.URI
@@ -17,6 +18,8 @@ import java.sql.Connection
 import java.time.Clock
 import java.util.Base64
 import java.util.UUID
+import java.time.Instant
+import java.util.concurrent.ConcurrentHashMap
 
 private fun digest(value: String): String = Base64.getUrlEncoder().withoutPadding().encodeToString(
     MessageDigest.getInstance("SHA-256").digest(value.toByteArray(Charsets.UTF_8)))
@@ -40,6 +43,7 @@ internal data class ConsentTerms(val version: String, val policyUrl: String, val
     }
 
     val fingerprint get() = digest(Json.encodeToString(serializer(), this))
+    val demo get() = version.startsWith("demo-", ignoreCase = true)
     val displayedText get() = "Согласие на обработку персональных данных\n\n$consentText"
 
     companion object {
@@ -73,6 +77,8 @@ internal class PrivacyConsent(
     private val clock: Clock = Clock.systemUTC(),
     private val advertising: Boolean = false
 ) {
+    private data class Prompt(val user: Long, val dataKey: String, val adsKey: String?, val text: String, val at: Instant)
+    private val prompts = ConcurrentHashMap<String, Prompt>()
     private data class Configuration(val terms: ConsentTerms, val generation: String? = null) {
         fun key(personal: String?): String =
             if (generation == null && personal == null) terms.fingerprint
@@ -111,6 +117,82 @@ internal class PrivacyConsent(
         select("SELECT 1 FROM consent_receipts WHERE scope=? AND telegram_user=? AND fingerprint=?",
             scope, user, key) { getInt(1) }.isNotEmpty()
 
+    private fun Connection.insertReceipt(user: Long, shown: ConsentTerms, key: String, prompt: String) {
+        exec("""INSERT INTO consent_receipts
+            (scope,telegram_user,fingerprint,version,accepted_at,consent_text,policy_url,consent_url,prompt_text)
+            VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(scope,telegram_user,fingerprint) DO NOTHING""",
+            scope, user, key, shown.version, clock.instant().toString(), display(shown),
+            shown.policyUrl, shown.consentUrl, prompt)
+    }
+
+    fun acceptPrompt(user: Long, id: String, acceptAds: Boolean, ads: PrivacyConsent): Boolean {
+        val issued = prompts[id]?.takeIf { it.user == user && it.at.plusSeconds(1800).isAfter(clock.instant()) } ?: return false
+        if (user <= 0) return false
+        return db.transaction {
+            val data = current() ?: return@transaction false
+            val dataKey = data.key(personal(user))
+            if (dataKey != issued.dataKey) return@transaction false
+            val advertisingTerms = if (acceptAds) with(ads) {
+                current()?.takeIf { it.terms.consentUrl != null && it.key(personal(user)) == issued.adsKey }
+            } ?: return@transaction false else null
+            insertReceipt(user, data.terms, dataKey, issued.text)
+            if (advertisingTerms != null) with(ads) { insertReceipt(user, advertisingTerms.terms, requireNotNull(issued.adsKey), issued.text) }
+            else if (issued.adsKey != null) with(ads) {
+                if (current()?.key(personal(user)) == issued.adsKey && hasReceipt(user, issued.adsKey)) removeAgreement(user)
+            }
+            prompts.entries.removeIf { it.value.user == user }
+            true
+        }
+    }
+
+    fun showChoices(bot: Bot, chat: Long, ads: PrivacyConsent, full: Boolean = false) {
+        val state = db.snapshot {
+            val data = current() ?: return@snapshot null
+            val key = data.key(personal(chat))
+            val ad = with(ads) { current()?.takeIf { it.terms.consentUrl != null } }
+            val adKey = with(ads) { ad?.key(personal(chat)) }
+            Triple(data to key, ad to adKey, hasReceipt(chat, key) to (adKey?.let { with(ads) { hasReceipt(chat, it) } } ?: false))
+        }
+        if (state == null) {
+            bot.sendMessage(ChatId.fromId(chat), UNAVAILABLE)
+            return
+        }
+        val (data, advertisingTerms, active) = state
+        val (terms, dataKey) = data
+        val (ad, adKey) = advertisingTerms
+        val (dataActive, adActive) = active
+        val text = if (full) display(terms.terms) else buildString {
+            if (terms.terms.demo) append("Тестовый режим. Подтверждение проверяет только работу кнопок.\n\n")
+            append(if (dataActive) "Согласие на обработку данных действует." else DATA_NOTICE)
+            if (ad != null) append(if (adActive) "\nРекламная подписка включена." else "\nРеклама — по желанию. Можно пользоваться ботом без подписки.")
+        }
+        val id = UUID.randomUUID().toString()
+        val rows = buildList {
+            add(listOf(terms.terms.consentUrl?.let { InlineKeyboardButton.Url("Читать согласие", it) }
+                ?: InlineKeyboardButton.CallbackData("Читать согласие", READ),
+                InlineKeyboardButton.Url("Политика", terms.terms.policyUrl)))
+            ad?.terms?.consentUrl?.let { add(listOf(InlineKeyboardButton.Url("Условия рассылки", it))) }
+            if (!dataActive) {
+                if (ad != null) add(listOf(orderButton("Согласен на данные и рекламу", BOTH + id)))
+                add(listOf(orderButton(if (ad == null) "Согласен" else "Только обработка данных", DATA + id)))
+                add(listOf(orderButton("Не согласен", DECLINE)))
+            } else {
+                if (adActive) add(listOf(orderButton("Отписаться от рекламы", AD_WITHDRAW_ASK)))
+                else if (ad != null) add(listOf(orderButton("Подписаться на рекламу", BOTH + id)))
+                add(listOf(orderButton("Отозвать согласие на обработку", WITHDRAW_ASK)))
+                add(listOf(orderButton("‹ Назад", "menu:settings")))
+            }
+        }
+        val now = clock.instant()
+        prompts.entries.removeIf { it.value.at.plusSeconds(1800).isBefore(now) }
+        prompts.entries.filter { it.value.user == chat }.sortedByDescending { it.value.at }.drop(3)
+            .forEach { prompts.remove(it.key, it.value) }
+        val issued = Prompt(chat, dataKey, adKey, text, now)
+        prompts[id] = issued
+        bot.sendMessage(ChatId.fromId(chat), text, replyMarkup = InlineKeyboardMarkup.create(rows))
+            .fold({}, { prompts.remove(id, issued) })
+    }
+
     fun accepted(user: Long): Boolean = runCatching {
         db.snapshot { current()?.let { hasReceipt(user, it.key(personal(user))) } ?: false }
     }.getOrDefault(false)
@@ -123,12 +205,7 @@ internal class PrivacyConsent(
             val validText = message == display(shown.terms) || message == notice ||
                 advertising && shown.terms.consentUrl != null && message == DATA_NOTICE
             if (callback != acceptPrefix + key || !validText || user <= 0) return@transaction false
-            exec("""INSERT INTO consent_receipts
-                (scope,telegram_user,fingerprint,version,accepted_at,consent_text,policy_url,consent_url,prompt_text)
-                VALUES (?,?,?,?,?,?,?,?,?)
-                ON CONFLICT(scope,telegram_user,fingerprint) DO NOTHING""",
-                scope, user, key, shown.terms.version, clock.instant().toString(), display(shown.terms),
-                shown.terms.policyUrl, shown.terms.consentUrl, message)
+            insertReceipt(user, shown.terms, key, requireNotNull(message))
             true
         }
     }.getOrDefault(false)
@@ -138,11 +215,15 @@ internal class PrivacyConsent(
             val shown = current() ?: return@transaction false
             val key = shown.key(personal(user))
             if ((callback != null && callback != withdrawPrefix + key) || !hasReceipt(user, key)) return@transaction false
-            exec("INSERT INTO consent_withdrawals(scope,telegram_user,generation,withdrawn_at) VALUES (?,?,?,?)",
-                scope, user, UUID.randomUUID().toString(), clock.instant().toString())
+            removeAgreement(user)
             true
         }
     }.getOrDefault(false)
+
+    private fun Connection.removeAgreement(user: Long) {
+        exec("INSERT INTO consent_withdrawals(scope,telegram_user,generation,withdrawn_at) VALUES (?,?,?,?)",
+            scope, user, UUID.randomUUID().toString(), clock.instant().toString())
+    }
 
     fun receipts(beforeRow: Long = Long.MAX_VALUE, limit: Int = 200): List<Pair<Long, ConsentReceipt>> = db.snapshot {
         val shown = current()
@@ -272,6 +353,8 @@ internal class PrivacyConsent(
 
         const val PREFIX = "pd:"
         const val ACCEPT = "pd:yes:"
+        const val DATA = "pd:data:"
+        const val BOTH = "pd:both:"
         const val DECLINE = "pd:no"
         const val VIEW = "pd:view"
         const val READ = "pd:read"

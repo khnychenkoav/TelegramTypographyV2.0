@@ -220,7 +220,7 @@ internal class PrivacyAssetDownloader(
     }
 }
 
-private fun privacyDigest(path: Path): String = Files.newInputStream(path).use { stream ->
+internal fun privacyDigest(path: Path): String = Files.newInputStream(path).use { stream ->
     val digest = MessageDigest.getInstance("SHA-256")
     val bytes = ByteArray(256 * 1024)
     while (true) {

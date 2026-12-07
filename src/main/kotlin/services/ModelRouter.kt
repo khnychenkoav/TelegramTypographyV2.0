@@ -35,9 +35,14 @@ class ModelRouter(
 
     private val fastService = text(fast, "Быстрая модель")
     private val smartService = text(smart, "Экспертная модель")
-    // Image generation has no verified structured input format: never pass arbitrary designs to remote APIs.
-    val imageService = clientModel(image).takeUnless { it.provider in setOf(Provider.OFF, Provider.BUNDLED) }
-        ?.let { HttpModelService(it) { event -> onAttempt("Изображения", event) } }
+    val imageService: LlmService? = when {
+        image.provider in setOf(Provider.OFF, Provider.BUNDLED) -> null
+        clientModel(image) == image -> HttpModelService(image) { event -> onAttempt("Изображения", event) }
+        allowCloudText && runCatching { URI.create(image.url).scheme == "https" }.getOrDefault(false) ->
+            ProtectedCloudImage(HttpModelService(image) { event -> onAttempt("Изображения", event) },
+                judge, redactPrivate, hasPrivateSpans, decisionApproves)
+        else -> null
+    }
 
     internal fun cleanOrderQuestion(text: String, privateTerms: List<String>): String? {
         val precleaned = CloudRequestFilter.prepareForDetection(text, privateTerms) ?: return null

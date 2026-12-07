@@ -1,5 +1,6 @@
 package com.azarin.typography.bot
 
+import com.azarin.typography.calculation.digitalLayout
 import com.azarin.typography.desktop.DialogState
 import com.azarin.typography.desktop.LocalDatabase
 import com.azarin.typography.desktop.parsePrintDimensions
@@ -52,7 +53,7 @@ internal data class OrderParametersInChat(
 }
 
 internal fun fitsDigitalSheet(width: Double, height: Double) =
-    minOf(width, height) + 3 <= 310 && maxOf(width, height) + 3 <= 440
+    digitalLayout(1, width, height) != null
 
 internal class OrderDiscussion(private val orders: OrderBook, db: LocalDatabase) {
     private val active = DialogState(db, orders.scope, "quote-order-parameters", OrderParametersInChat.serializer())
