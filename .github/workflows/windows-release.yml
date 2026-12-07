@@ -35,6 +35,17 @@ jobs:
         if: github.event_name == 'push' && github.ref == 'refs/heads/prepare-v3.3.6-privacy-local-ai'
         shell: pwsh
         run: .\scripts\package-windows.ps1 -Version 3.3.6 -WithLocalAi
+      - name: Save portable candidate and checksum for a local Windows smoke test
+        if: github.event_name == 'push' && github.ref == 'refs/heads/prepare-v3.3.6-privacy-local-ai'
+        uses: actions/upload-artifact@v4
+        with:
+          name: TypographyBot-3.3.6-Windows-smoke
+          path: |
+            build/release/TypographyBot-3.3.6-windows-x64.zip
+            build/release/SHA256SUMS-3.3.6.txt
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
 
   release:
     if: >-
