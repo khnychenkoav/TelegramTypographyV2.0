@@ -1,87 +1,128 @@
 package com.azarin.typography.processing
 
+import com.azarin.typography.bot.PrivacyConsent
 import com.github.kotlintelegrambot.Bot
 import com.github.kotlintelegrambot.entities.ChatId
+import com.github.kotlintelegrambot.entities.InlineKeyboardMarkup
 import com.github.kotlintelegrambot.entities.Message
+import com.github.kotlintelegrambot.entities.keyboard.InlineKeyboardButton
 import kotlinx.coroutines.*
-import kotlinx.serialization.json.*
-import com.azarin.typography.state.UserRepository
+import java.time.Instant
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
-import org.slf4j.LoggerFactory
 
-class BroadcastService(
-    private val userRepository: UserRepository,
-    private val onDelivered: (Long, String) -> Unit,
+internal class BroadcastService(
+    private val privacy: PrivacyConsent,
+    private val advertising: PrivacyConsent,
+    private val operatorChat: Long
 ) : AutoCloseable {
-    private val logger = LoggerFactory.getLogger(javaClass)
+    private data class Draft(val id: String, val body: String, val expires: Instant)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val active = AtomicBoolean()
+    private val drafts = ConcurrentHashMap<Long, Draft>()
 
-    override fun close() = scope.cancel()
+    override fun close() {
+        drafts.clear()
+        scope.cancel()
+    }
 
-    fun startBroadcast(messageToBroadcast: Message, bot: Bot) {
-        val admin = ChatId.fromId(messageToBroadcast.chat.id)
-        if (!active.compareAndSet(false, true)) {
-            bot.sendMessage(admin, "Рассылка уже идёт. Дождитесь итогового отчёта.")
+    private fun allowed(bot: Bot, chat: Long, author: Long): Boolean {
+        if (chat != operatorChat || author <= 0L) return false
+        if (chat > 0) return chat == author
+        return runCatching { bot.getChatAdministrators(ChatId.fromId(chat)).getOrNull()?.any {
+            it.user.id == author && !it.user.isBot && it.status in setOf("creator", "administrator")
+        } == true }.getOrDefault(false)
+    }
+
+    internal fun recipients() = advertising.activeRecipients().filter { it > 0 && it != operatorChat && privacy.accepted(it) }
+
+    fun prepare(bot: Bot, message: Message) {
+        val chat = message.chat.id
+        val sender = message.from?.takeUnless { it.isBot }?.id ?: return
+        val admin = ChatId.fromId(chat)
+        if (!allowed(bot, chat, sender)) {
+            bot.sendMessage(admin, "Рассылку может подтвердить только администратор чата менеджеров.")
             return
         }
+        if (runCatching { advertising.currentTerms() }.getOrNull()?.consentUrl == null) {
+            bot.sendMessage(admin, "Рассылка недоступна: сначала настройте отдельное согласие на рекламу в панели.")
+            return
+        }
+        val text = message.text.orEmpty().dropWhile { !it.isWhitespace() }.trim()
+            .ifEmpty { message.replyToMessage?.text.orEmpty().trim() }
+        if (text.isEmpty() || text.length > 3300) {
+            bot.sendMessage(admin, "Напишите /news_message и текст (до 3300 символов), либо отправьте команду ответом на сообщение с готовым текстом.")
+            return
+        }
+        val count = runCatching { recipients().size }.getOrElse {
+            bot.sendMessage(admin, "Не удалось проверить согласия. Рассылка не запущена.")
+            return
+        }
+        if (count == 0) {
+            bot.sendMessage(admin, "Нет клиентов с действующим согласием на рекламную рассылку.")
+            return
+        }
+        val draft = Draft(UUID.randomUUID().toString(), "Реклама\n\n$text", Instant.now().plusSeconds(600))
+        drafts.entries.removeIf { it.value.expires.isBefore(Instant.now()) }
+        drafts[sender] = draft
+        bot.sendMessage(admin, "Предпросмотр. Сейчас согласий: $count. Отправка начнётся только после подтверждения.\n\n${draft.body}",
+            replyMarkup = InlineKeyboardMarkup.create(listOf(listOf(
+                InlineKeyboardButton.CallbackData("Отправить рекламу", SEND + draft.id),
+                InlineKeyboardButton.CallbackData("Не отправлять", CANCEL + draft.id)))))
+    }
+
+    fun confirm(bot: Bot, chat: Long, author: Long, callbackId: String, action: String) {
+        if (!allowed(bot, chat, author)) {
+            bot.answerCallbackQuery(callbackId, text = "Только администратор чата менеджеров может отправлять рекламу.")
+            return
+        }
+        val draft = drafts[author]
+        if (draft == null || draft.expires.isBefore(Instant.now()) ||
+            action !in setOf(SEND + draft.id, CANCEL + draft.id) || !drafts.remove(author, draft)) {
+            bot.answerCallbackQuery(callbackId, text = "Предпросмотр недействителен или уже обработан.")
+            return
+        }
+        if (action.startsWith(CANCEL)) {
+            bot.answerCallbackQuery(callbackId, text = "Рассылка отменена.")
+            return
+        }
+        if (!active.compareAndSet(false, true)) {
+            bot.answerCallbackQuery(callbackId, text = "Другая рассылка уже идёт.")
+            return
+        }
+        bot.answerCallbackQuery(callbackId, text = "Согласия проверяются перед отправкой.")
         scope.launch {
-            val userIds = userRepository.getAllUserIds().filter { it > 0 && it != messageToBroadcast.chat.id }
-            if (userIds.isEmpty()) {
-                bot.sendMessage(admin, "В базе нет пользователей для рассылки.")
+            val admin = ChatId.fromId(chat)
+            val ids = runCatching { recipients() }.getOrElse {
+                bot.sendMessage(admin, "Не удалось проверить согласия. Рассылка не запущена.")
                 return@launch
             }
-            bot.sendMessage(admin, "Начинаю рассылку для ${userIds.size} пользователей.")
             var delivered = 0
-            var blocked = 0
+            var skipped = 0
             var failed = 0
-            val body = messageToBroadcast.text ?: messageToBroadcast.caption ?: "Вложение из рассылки"
-            for (id in userIds) {
+            for (id in ids) {
                 currentCoroutineContext().ensureActive()
-                try {
-                    when (val code = deliver(bot, messageToBroadcast, id)) {
-                        200 -> {
-                            delivered++
-                            onDelivered(id, "Рассылка\n\n$body")
-                        }
-                        403 -> {
-                            userRepository.removeUser(id)
-                            blocked++
-                        }
-                        else -> {
-                            failed++
-                            logger.warn("Рассылка: доставка не выполнена, HTTP {}.", code)
-                        }
-                    }
-                    delay(50)
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (_: Exception) {
-                    failed++
-                    logger.warn("Рассылка: локальный сбой доставки или записи результата.")
+                if (!advertising.accepted(id) || !privacy.accepted(id)) {
+                    skipped++
+                    continue
                 }
+                val result = runCatching {
+                    bot.sendMessage(ChatId.fromId(id), draft.body, disableWebPagePreview = true,
+                        replyMarkup = InlineKeyboardMarkup.create(listOf(listOf(
+                            InlineKeyboardButton.CallbackData("Отписаться от рекламы", PrivacyConsent.AD_WITHDRAW_ASK)))))
+                        .getOrNull()
+                }.getOrNull()
+                if (result != null) delivered++ else failed++
+                delay(65)
             }
-            bot.sendMessage(admin, "Рассылка завершена.\n\nДоставлено: $delivered\nИсключено после запрета Telegram: $blocked\nДругие ошибки: $failed")
+            bot.sendMessage(admin, "Рассылка завершена. Доставлено: $delivered. Пропущено: $skipped. Не доставлено: $failed.")
         }.invokeOnCompletion { active.set(false) }
     }
 
-    private suspend fun deliver(bot: Bot, source: Message, id: Long): Int {
-        repeat(4) { attempt ->
-            val (response, failure) = bot.copyMessage(ChatId.fromId(id), ChatId.fromId(source.chat.id), source.messageId)
-            if (failure != null) throw failure
-            if (response == null) return 0
-            if (response.isSuccessful && response.body()?.ok == true) return 200
-            val status = response.code()
-            if (status != 429) return status
-            val bodyDelay = runCatching {
-                val json = Json.parseToJsonElement(response.errorBody()?.use { it.string() }.orEmpty()).jsonObject
-                json["parameters"]?.jsonObject?.get("retry_after")?.jsonPrimitive?.longOrNull
-            }.getOrNull()
-            val seconds = (bodyDelay ?: response.headers()["Retry-After"]?.toLongOrNull() ?: 2L)
-                .coerceIn(1, Long.MAX_VALUE / 1_000)
-            delay(seconds * 1_000)
-            if (attempt == 3) return status
-        }
-        return 429
+    companion object {
+        const val PREFIX = "news:"
+        private const val SEND = "news:send:"
+        private const val CANCEL = "news:cancel:"
     }
 }
