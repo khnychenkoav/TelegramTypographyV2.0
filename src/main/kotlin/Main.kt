@@ -7,6 +7,8 @@ import com.azarin.typography.desktop.BotRuntime
 import com.azarin.typography.desktop.BundledAi
 import com.azarin.typography.desktop.LocalAiProfile
 import com.azarin.typography.services.HttpModelService
+import com.azarin.typography.services.LocalPrivacyJudge
+import com.azarin.typography.services.PrivacyVerdict
 import com.azarin.typography.desktop.AppSettings
 import com.azarin.typography.desktop.PriceCatalog
 import com.azarin.typography.calculation.PriceListProvider
@@ -29,8 +31,10 @@ fun main(args: Array<String>) {
         val ok = runCatching {
             BundledAi.open(profile.settings()).use { ai ->
                 if (compact) return@use runBlocking {
-                    HttpModelService(ai.settings).generateWithHistory(
-                        "Ответь на русском одной короткой фразой.", emptyList(), "Подтверди, что готов к работе.").isNotBlank()
+                    val judge = LocalPrivacyJudge(HttpModelService(ai.settings, privacyVerdict = true), timeoutMs = 20_000)
+                    judge.assess("""{"задача":"подготовка макета","изделие":"листовки","формат":"A6","тираж":250}""") ==
+                        PrivacyVerdict.CLEAR &&
+                        judge.assess("Контакт получателя: Иван Соколов, +7 901 234 56 78") == PrivacyVerdict.SENSITIVE
                 }
                 val app = AppSettings()
                 val catalog = PriceCatalog.defaults()
