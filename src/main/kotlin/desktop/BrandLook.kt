@@ -173,7 +173,7 @@ internal class BrandTab(text: String, icon: Icon) : JToggleButton(text, icon) {
 }
 
 internal enum class BrandIcon : Icon {
-    OVERVIEW, ORDERS, MANAGERS, CLIENTS, CHAT, PRICE, FAQ, FLOW, TELEGRAM, MODEL, IMAGE, SHOP, JOURNAL;
+    OVERVIEW, ORDERS, MANAGERS, CLIENTS, CHAT, PRICE, FAQ, FLOW, TELEGRAM, MODEL, IMAGE, SHOP, JOURNAL, CONSENT;
 
     override fun getIconWidth() = 17
     override fun getIconHeight() = 17
@@ -265,6 +265,11 @@ internal enum class BrandIcon : Icon {
                     box(4f, 5f, 16f, 15f)
                     line(4f, 10f, 20f, 10f)
                     box(10f, 13f, 4f, 7f, 1f)
+                }
+                CONSENT -> {
+                    path(12f to 3f, 20f to 6f, 20f to 12f, 18f to 16.5f,
+                        12f to 21f, 6f to 16.5f, 4f to 12f, 4f to 6f, 12f to 3f)
+                    path(8f to 12f, 10.75f to 14.75f, 16f to 9.5f)
                 }
                 JOURNAL -> {
                     box(5f, 3f, 14f, 18f)

@@ -278,7 +278,7 @@ internal class DesktopWindow(private val files: AppFiles) {
             "Каталог и тексты" to linkedMapOf("Прайс" to BrandIcon.PRICE, "Автоответы" to BrandIcon.FAQ,
                 "Сценарии" to BrandIcon.FLOW, "Оформление" to BrandIcon.SHOP),
             "Подключения" to linkedMapOf("Telegram" to BrandIcon.TELEGRAM, "Модели" to BrandIcon.MODEL,
-                "Изображения" to BrandIcon.IMAGE, "Согласия" to BrandIcon.JOURNAL, "Журнал" to BrandIcon.JOURNAL)
+                "Изображения" to BrandIcon.IMAGE, "Согласия" to BrandIcon.CONSENT, "Журнал" to BrandIcon.JOURNAL)
         )
         val byTab = entries.associateBy(Page::tab)
         groups.forEach { (name, tabs) ->
