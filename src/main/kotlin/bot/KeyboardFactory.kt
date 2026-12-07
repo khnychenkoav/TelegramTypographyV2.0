@@ -87,6 +87,7 @@ class KeyboardFactory(
 
     fun settingsMenu() = InlineKeyboardMarkup.create(
         listOf(orderButton("Изменить имя", "pref:name"), orderButton("Очистить контекст", "pref:clear")),
+        listOf(orderButton("Согласие", PrivacyConsent.VIEW)),
         listOf(orderButton("‹ Главное меню", BACK_TO_MAIN_MENU_CALLBACK))
     )
 

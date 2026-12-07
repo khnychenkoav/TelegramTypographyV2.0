@@ -17,7 +17,6 @@ import com.azarin.typography.analysis.CannedResponses
 import com.azarin.typography.analysis.ComplexityAnalyzer
 import com.azarin.typography.calculation.CalculatorService
 import com.azarin.typography.calculation.PriceListProvider
-import com.azarin.typography.processing.BroadcastService
 import com.azarin.typography.processing.JobQueue
 import com.azarin.typography.state.RequestLimiter
 import com.azarin.typography.state.SessionManager
@@ -55,7 +54,6 @@ internal class ResponseHandler(
     private val priceListProvider: PriceListProvider,
     internal val complexityAnalyzer: ComplexityAnalyzer,
     private val userRepository: UserRepository,
-    internal val broadcastService: BroadcastService,
     private val settings: AppSettings,
     internal val models: ModelRouter,
     internal val metrics: Metrics,
@@ -238,24 +236,6 @@ internal class ResponseHandler(
         archiveClient(env.message)
         if (env.message.chat.type == "private" && env.message.chat.id != operatorChat) userRepository.addUser(env.message.chat.id)
         env.bot.sendMessage(ChatId.fromId(env.message.chat.id), "ID этого чата: ${env.message.chat.id}")
-    }
-
-    fun onNewsMessageCommand(env: CommandHandlerEnvironment) {
-        val chatId = env.message.chat.id
-        if (chatId != operatorChat) {
-            logger.warn("Попытка вызова /news_message от не-оператора: {}", chatId)
-            env.bot.sendMessage(ChatId.fromId(chatId), "Эта команда доступна только администратору.")
-            return
-        }
-
-        val session = sessionManager.getSession(chatId)
-        sessionManager.updateSession(chatId, session.copy(mode = UserMode.AWAITING_NEWS_MESSAGE))
-        val updatedSession = sessionManager.getSession(chatId)
-        logger.info("Оператор {} переведен в режим {}. Проверка: {}", chatId, UserMode.AWAITING_NEWS_MESSAGE, updatedSession.mode)
-        env.bot.sendMessage(
-            chatId = ChatId.fromId(chatId),
-            text = "Готов принять сообщение для рассылки. Отправьте его следующим сообщением (текст, фото с подписью и т.д.).\n\nДля отмены введите /cancel"
-        )
     }
 
     fun onCancelCommand(env: CommandHandlerEnvironment) {

@@ -16,6 +16,7 @@ import com.github.kotlintelegrambot.network.fold
 import kotlinx.serialization.json.*
 import com.azarin.typography.desktop.telegramToken
 import com.azarin.typography.desktop.OperationMessage
+import com.azarin.typography.processing.BroadcastService
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
@@ -30,6 +31,8 @@ class TypographyBot internal constructor(
     private val operatorChat: Long,
     private val username: String,
     private val privacy: PrivacyConsent,
+    private val advertising: PrivacyConsent,
+    private val broadcast: BroadcastService,
     onIssue: (String) -> Unit,
     onHealthy: () -> Unit,
     onUpdate: () -> Unit,
@@ -41,10 +44,13 @@ class TypographyBot internal constructor(
 
     private fun Chat.customer() = type == "private" && id != operatorChat
 
+    private fun showPrivacy(bot: Bot, chat: Long, settings: Boolean = false) = privacy.prompt(bot, chat, settings,
+        marketingOption = runCatching { advertising.currentTerms()?.consentUrl != null }.getOrDefault(false))
+
     private fun canProcess(bot: Bot, chat: Chat): Boolean {
         if (!chat.accepted()) return false
         if (!chat.customer() || privacy.accepted(chat.id)) return true
-        privacy.prompt(bot, chat.id)
+        showPrivacy(bot, chat.id)
         return false
     }
 
@@ -80,24 +86,76 @@ class TypographyBot internal constructor(
             }
             command("chatid") {
                 // A setup probe: do not archive the sender or add them to the customer list.
-                if (message.addressedHere()) {
+                if (message.addressedHere() && (!message.chat.customer() || canProcess(bot, message.chat))) {
                     onUpdate()
                     onChatDetected(message.chat)
                     bot.sendMessage(ChatId.fromId(message.chat.id), "ID этого чата: ${message.chat.id}")
                 }
             }
             command("news_message") {
+                if (message.chat.customer() && message.addressedHere()) canProcess(bot, message.chat)
                 if (message.chat.id == operatorChat && message.addressedHere())
-                    bot.sendMessage(ChatId.fromId(operatorChat), "Рассылка отключена: согласие на обработку данных не является согласием на рассылку.")
+                    broadcast.prepare(bot, message)
+            }
+            command("unsubscribe") {
+                if (message.chat.customer() && message.addressedHere()) {
+                    val changed = advertising.withdraw(message.chat.id, null)
+                    bot.sendMessage(ChatId.fromId(message.chat.id), if (changed) "Вы отписались от рекламной рассылки."
+                        else "Активная рекламная подписка не найдена или её не удалось изменить.")
+                }
             }
             command("cancel") { if (message.addressedHere() && canProcess(bot, message.chat)) handler.onCancelCommand(this) }
             callbackQuery {
                 val chat = callbackQuery.message?.chat ?: return@callbackQuery
                 if (!chat.accepted()) return@callbackQuery
                 val data = callbackQuery.data
-                if (data.startsWith(PrivacyConsent.PREFIX)) {
+                if (data.startsWith(BroadcastService.PREFIX)) {
+                    if (chat.id == operatorChat) broadcast.confirm(bot, chat.id, callbackQuery.from.id, callbackQuery.id, data)
+                    else bot.answerCallbackQuery(callbackQuery.id)
+                } else if (data.startsWith(PrivacyConsent.AD_PREFIX)) {
                     if (!chat.customer() || callbackQuery.from.id != chat.id) {
                         bot.answerCallbackQuery(callbackQuery.id)
+                    } else when {
+                        data == PrivacyConsent.AD_VIEW -> {
+                            bot.answerCallbackQuery(callbackQuery.id)
+                            val canOptIn = privacy.accepted(chat.id)
+                            if (!canOptIn && !advertising.accepted(chat.id)) bot.sendMessage(ChatId.fromId(chat.id),
+                                "Рекламная подписка необязательна. Подключить её можно после согласия на обработку данных.")
+                            advertising.prompt(bot, chat.id, settings = true, canOptIn = canOptIn)
+                        }
+                        data == PrivacyConsent.AD_DECLINE ->
+                            bot.answerCallbackQuery(callbackQuery.id, text = "Вы не подписались. Бот продолжит работать как обычно.")
+                        data == PrivacyConsent.AD_WITHDRAW_ASK -> {
+                            bot.answerCallbackQuery(callbackQuery.id)
+                            advertising.confirmWithdrawal(bot, chat.id)
+                        }
+                        data.startsWith(PrivacyConsent.AD_WITHDRAW) -> {
+                            val changed = advertising.withdraw(chat.id, data)
+                            bot.answerCallbackQuery(callbackQuery.id, text =
+                                if (changed) "Вы отписались от рекламы." else "Подписка не изменилась.")
+                        }
+                        privacy.accepted(chat.id) && advertising.accept(chat.id, data, callbackQuery.message?.text) ->
+                            bot.answerCallbackQuery(callbackQuery.id, text = "Рекламная подписка включена.")
+                        else -> {
+                            bot.answerCallbackQuery(callbackQuery.id, text = "Рекламная подписка не включена.")
+                            advertising.prompt(bot, chat.id, settings = true, canOptIn = privacy.accepted(chat.id))
+                        }
+                    }
+                } else if (data.startsWith(PrivacyConsent.PREFIX)) {
+                    if (!chat.customer() || callbackQuery.from.id != chat.id) {
+                        bot.answerCallbackQuery(callbackQuery.id)
+                    } else if (data == PrivacyConsent.VIEW) {
+                        bot.answerCallbackQuery(callbackQuery.id)
+                        showPrivacy(bot, chat.id, settings = true)
+                    } else if (data == PrivacyConsent.WITHDRAW_ASK) {
+                        bot.answerCallbackQuery(callbackQuery.id)
+                        privacy.confirmWithdrawal(bot, chat.id)
+                    } else if (data.startsWith(PrivacyConsent.WITHDRAW)) {
+                        val withdrawn = privacy.withdraw(chat.id, data)
+                        bot.answerCallbackQuery(callbackQuery.id, text = if (withdrawn) "Согласие отозвано." else "Действующее согласие не изменилось.")
+                        if (withdrawn) bot.sendMessage(ChatId.fromId(chat.id),
+                            "Согласие отозвано. Для следующего обращения потребуется подтвердить его заново. Политика: /privacy.")
+                        else showPrivacy(bot, chat.id, settings = true)
                     } else if (data == PrivacyConsent.DECLINE) {
                         bot.answerCallbackQuery(callbackQuery.id, text = "Без согласия бот не принимает заявки. Политика: /privacy.")
                     } else {
@@ -107,7 +165,7 @@ class TypographyBot internal constructor(
                             if (!alreadyAccepted) handler.showMainMenu(bot, chat.id, editPrevious = false)
                         } else {
                             bot.answerCallbackQuery(callbackQuery.id, text = "Согласие не сохранено.")
-                            privacy.prompt(bot, chat.id)
+                            showPrivacy(bot, chat.id)
                         }
                     }
                 } else if (canProcess(bot, chat)) {
@@ -118,7 +176,12 @@ class TypographyBot internal constructor(
                 }
             }
             message(Filter.All) {
-                if (message.text?.startsWith("/") != true && canProcess(bot, message.chat)) {
+                val commandText = message.text?.takeIf { it.startsWith("/") }
+                if (commandText != null) {
+                    val commandName = commandText.takeWhile { !it.isWhitespace() }.substringBefore('@')
+                    if (message.chat.customer() && message.addressedHere() && commandName !in CONSENT_COMMANDS)
+                        canProcess(bot, message.chat)
+                } else if (canProcess(bot, message.chat)) {
                     onUpdate()
                     handler.handleAnyMessage(this)
                 }
@@ -135,6 +198,9 @@ class TypographyBot internal constructor(
     internal fun changeOrderStatus(update: PanelStatusUpdate) = handler.orderDesk.changeFromPanel(client, update)
 
     companion object {
+        private val CONSENT_COMMANDS = setOf("/start", "/privacy", "/settings", "/important",
+            "/orders", "/chatid", "/news_message", "/cancel", "/unsubscribe")
+
         private fun probe(value: String, apiAddress: String = TELEGRAM_API): Bot = bot {
             apiUrl = apiAddress
             token = value
