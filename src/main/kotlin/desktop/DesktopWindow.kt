@@ -165,7 +165,7 @@ internal class DesktopWindow(private val files: AppFiles) {
     private val modelPage = JTabbedPane().apply {
         addTab("Роли и резерв", pageScroll(pageBody(
             split(fast.panel, smart.panel),
-            card(row(cloud), note("В облако уходят только распознанные темы и параметры печати. Переписка, контакты, файлы и заявки остаются вне облака."),
+            card(row(cloud), note("Перед отправкой очищенный запрос проверяет встроенная модель 0.6B. Без её разрешения бот не обращается к облаку."),
                 row(localFallback), fields("Локальная модель для резерва" to fallbackProfile.field))
         )))
         addTab("Локальная библиотека", LocalModelLibraryPanel(modelLibrary) {

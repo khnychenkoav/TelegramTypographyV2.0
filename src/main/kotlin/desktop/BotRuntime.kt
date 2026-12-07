@@ -84,11 +84,12 @@ class BotRuntime(private val directory: Path, private val apiAddress: String = "
             val remoteConfigured = configured.any { it.provider != Provider.OFF && clientModel(it) != it }
             val fallback = ModelSettings(Provider.BUNDLED, model = settings.fallbackLocalProfile)
                 .takeIf { settings.fallbackToLocal && remoteConfigured }
-            val profiles = (configured.filter { it.provider == Provider.BUNDLED } + listOfNotNull(fallback))
+            val verifier = LocalAiProfile.COMPACT.settings().takeIf { remoteConfigured && settings.allowCloudText }
+            val profiles = (configured.filter { it.provider == Provider.BUNDLED } + listOfNotNull(fallback, verifier))
                 .distinctBy { it.model }
             val library = LocalModelLibrary(directory)
             if (remoteConfigured) journal.info("Персональные данные",
-                if (settings.allowCloudText) "Внешним текстовым моделям доступны только распознанные темы и параметры печати. Переписка и файлы не отправляются."
+                if (settings.allowCloudText) "Перед каждым облачным запросом обязательны фильтры и вердикт встроенной модели 0.6B."
                 else "Облачный режим не включён в панели. Переписка и файлы не отправляются.")
             if (clientModel(settings.image) != settings.image) journal.warning("Персональные данные",
                 "Изображения для клиентов требуют локального API. Кнопка проверки генерации использует только демонстрационное описание.")
@@ -104,7 +105,10 @@ class BotRuntime(private val directory: Path, private val apiAddress: String = "
             }
             val effective = configured.map { if (it.provider == Provider.BUNDLED) runningModels[it.model]?.settings ?: ModelSettings() else it }
             val models = ModelRouter(effective[0], effective[1], settings.image, allowCloudText = settings.allowCloudText,
-                localFallback = fallback?.let { runningModels[it.model]?.settings }, onAttempt = journal::modelAttempt)
+                localFallback = fallback?.let { runningModels[it.model]?.settings },
+                localPrivacyVerifier = verifier?.let { runningModels[it.model]?.settings }, onAttempt = journal::modelAttempt)
+            if (verifier != null && runningModels[verifier.model] == null) journal.warning("Персональные данные",
+                "Локальный проверяющий не запустился: отправка клиентских запросов в облако заблокирована.")
             startLocked(settings, catalog, prices, models, messages, account, runningModels.values.toList())
             runningLock = lock
         } catch (error: Exception) {
