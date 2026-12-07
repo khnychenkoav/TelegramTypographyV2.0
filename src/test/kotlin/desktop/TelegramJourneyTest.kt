@@ -186,6 +186,8 @@ class TelegramJourneyTest {
             val optIn = buttonOf(adPrompt, PrivacyConsent.AD_ACCEPT)
             val adMessage = JsonObject(Json.parseToJsonElement(message).jsonObject +
                 ("text" to JsonPrimitive(adPrompt.getValue("text")))).toString()
+            // This third synthetic client only opted into ads; the broadcast still excludes them.
+            assertTrue(adGate.accept(97, optIn, adPrompt.getValue("text")))
             updates.add(buttonUpdate(++update, optIn, adMessage))
             val manager = """{"id":123,"type":"private","first_name":"Администратор"}"""
             val author = """{"id":123,"is_bot":false,"first_name":"Администратор"}"""
@@ -201,7 +203,7 @@ class TelegramJourneyTest {
             assertContains(nextText(), "Доставлено: 1")
             updates.add(textUpdate(++update, "/unsubscribe", """[{"type":"bot_command","offset":0,"length":12}]"""))
             assertContains(nextText(), "Вы отписались")
-            assertTrue(adGate.activeRecipients().isEmpty())
+            assertEquals(listOf(97L), adGate.activeRecipients())
             assertTrue(gate.accepted(99))
             gate.renewForAll()
             updates.add(buttonUpdate(++update, renewed, consentMessage))
