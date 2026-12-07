@@ -439,7 +439,7 @@ internal fun ResponseHandler.tryCloudOrderConsultation(bot: Bot, chatId: Long, t
             val same = orders.get(order.number)?.takeIf { it.isOrder && it.client == chatId }
             showClientOrder(bot, chatId, order.number, pickup, completion, advice = answer?.takeIf { same?.updatedAt == order.updatedAt })
         }))
-    if (sent) trace("Маршрут модели", "В облако переданы только очищенный вопрос и разрешённые поля заказа.")
+    if (sent) trace("Маршрут модели", "Очищенный вопрос о заказе поставлен на локальную проверку.")
     return sent
 }
 
