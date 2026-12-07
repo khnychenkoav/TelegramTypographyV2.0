@@ -1,0 +1,85 @@
+package com.azarin.typography.desktop
+
+import com.azarin.typography.bot.AiReply
+import com.azarin.typography.services.*
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import kotlin.test.*
+
+class CloudPrivacyTest {
+    private class Probe(private val answer: suspend () -> String = { "Можно использовать мелованную бумагу." }) : LlmService {
+        data class Call(val system: String, val history: List<Pair<String, String>>, val message: String)
+        val calls = mutableListOf<Call>()
+        override suspend fun generateWithHistory(systemPrompt: String, history: List<Pair<String, String>>,
+                                                 newUserPrompt: String, onUsage: (TokenUsage) -> Unit): String {
+            calls.add(Call(systemPrompt, history, newUserPrompt))
+            return answer()
+        }
+        override suspend fun generateImage(prompt: String, onUsage: (TokenUsage) -> Unit): ByteArray? = null
+    }
+
+    private val quote = "Рассчитай 250 двусторонних листовок A6 на мелованной бумаге 250 г/м²."
+
+    @Test
+    fun cloudOnlyReceivesKnownPrintFieldsAndPriceIsComputedLocally() = runBlocking {
+        val cloud = Probe()
+        val fallback = Probe()
+        val gateway = ProtectedCloudText(cloud, fallback, enabled = true)
+        val junk = " Иван Петров +7 (901) 123-45-67 ip@example.test @my_chat https://example.test/secret.pdf"
+        val response = gateway.generate("Заказ AZ-00645, клиент Петров, private.pdf", listOf("private slot" to "my phone"),
+            quote + junk, allowCloud = true) {}
+        val call = cloud.calls.single()
+        for (marker in listOf("Петров", "AZ-00645", "private", "my_chat", "example.test", "123-45-67", "phone"))
+            assertFalse("${call.system}${call.message}".contains(marker))
+        assertTrue(call.history.isEmpty())
+        assertContains(call.message, "\"формат\":\"A6\"")
+        assertContains(call.message, "\"тираж\":250")
+        assertContains(call.message, "\"сторон\":2")
+        val item = assertNotNull(AiReply.read(response).pricing).single()
+        assertEquals("digital_printing", item.type)
+        assertEquals("мелованная_200-300г", item.code)
+        assertEquals("250", item.quantity)
+        assertEquals(2, item.sides)
+        assertTrue(fallback.calls.isEmpty())
+    }
+
+    @Test
+    fun unknownScopeAndDifferentPaperNeverReachCloud() = runBlocking {
+        val cloud = Probe()
+        val local = Probe { "локальный ответ" }
+        val gateway = ProtectedCloudText(cloud, local, enabled = true)
+        for (request in listOf(
+            "Сколько стоит мой заказ AZ-154? Рассчитай листовки.",
+            quote.replace("250 г/м²", "150 г/м²"),
+            quote.replace("250 г/м²", "150 г/м² или 250 г/м²"),
+            "Как меня зовут? Посмотри в переписке."
+        )) assertEquals("локальный ответ", gateway.generate("archive", emptyList(), request, true) {})
+        assertEquals("локальный ответ", gateway.generateWithHistory("second pass with local data", emptyList(), quote))
+        assertTrue(cloud.calls.isEmpty())
+        assertEquals(5, local.calls.size)
+        assertFailsWith<CloudPrivacyBlocked> {
+            ProtectedCloudText(cloud, null, enabled = true).generate("system", emptyList(), "личный запрос", true) {}
+        }
+        assertTrue(cloud.calls.isEmpty())
+    }
+
+    @Test
+    fun timeoutAndUnsafeOutputFallBackOnlyWhenEnabled() = runBlocking {
+        val local = Probe { "локальный ответ" }
+        val slow = Probe { delay(10_000); "готово" }
+        val wrong = Probe { "{\"preferred_name\":\"Иван\",\"reply\":\"120 руб.\"}" }
+        for (probe in listOf(slow, wrong)) {
+            val service = ProtectedCloudText(probe, local, enabled = true, waitMs = 50)
+            assertEquals("локальный ответ", service.generate("system", emptyList(), quote, true) {})
+        }
+        assertEquals(2, local.calls.size)
+        assertFailsWith<IllegalStateException> {
+            ProtectedCloudText(wrong, null, enabled = true).generate("system", emptyList(), quote, true) {}
+        }
+        val disabled = Probe()
+        assertFailsWith<CloudPrivacyBlocked> {
+            ProtectedCloudText(disabled, null, enabled = false).generate("system", emptyList(), quote, true) {}
+        }
+        assertTrue(disabled.calls.isEmpty())
+    }
+}
