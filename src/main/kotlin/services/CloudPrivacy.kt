@@ -106,13 +106,16 @@ internal class ProtectedCloudText(
 ) : LlmService {
     override suspend fun generateWithHistory(systemPrompt: String, history: List<Pair<String, String>>,
                                              newUserPrompt: String, onUsage: (TokenUsage) -> Unit): String =
-        generate(systemPrompt, history, newUserPrompt, false, onUsage)
+        generate(systemPrompt, history, newUserPrompt, false, onUsage = onUsage)
 
     suspend fun generate(systemPrompt: String, history: List<Pair<String, String>>, newUserPrompt: String,
-                         allowCloud: Boolean, onUsage: (TokenUsage) -> Unit): String {
+                         allowCloud: Boolean, decision: (String) -> Unit = {}, onUsage: (TokenUsage) -> Unit): String {
         val safe = if (enabled && allowCloud) CloudRequestFilter.compile(newUserPrompt) else null
-        if (safe == null) return fallback?.generateWithHistory(systemPrompt, history, newUserPrompt, onUsage)
-            ?: throw CloudPrivacyBlocked()
+        if (safe == null) {
+            decision(if (fallback == null) "Облачный вызов не выполнен." else "Облачный вызов не выполнен; использован локальный резерв.")
+            return fallback?.generateWithHistory(systemPrompt, history, newUserPrompt, onUsage) ?: throw CloudPrivacyBlocked()
+        }
+        decision("Для облака подготовлены только параметры печати, без переписки и вложений.")
         return try {
             val answer = withTimeoutOrNull(waitMs) {
                 cloud.generateWithHistory(CLOUD_SYSTEM, emptyList(), safe.publicText, onUsage)
@@ -130,7 +133,9 @@ internal class ProtectedCloudText(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
-            fallback?.generateWithHistory(systemPrompt, history, newUserPrompt, onUsage) ?: throw failure
+            if (fallback == null) throw failure
+            decision("Облако не дало подходящего ответа; использован локальный резерв.")
+            fallback.generateWithHistory(systemPrompt, history, newUserPrompt, onUsage)
         }
     }
 

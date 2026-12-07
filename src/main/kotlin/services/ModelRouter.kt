@@ -9,8 +9,8 @@ enum class ModelRole { FAST, SMART }
 
 class ModelRouter(
     fast: ModelSettings, smart: ModelSettings, image: ModelSettings = ModelSettings(),
-    allowCloudText: Boolean = false, localFallback: ModelSettings? = null,
-    onAttempt: (String, ModelAttempt) -> Unit = { _, _ -> }
+    private val allowCloudText: Boolean = false, localFallback: ModelSettings? = null,
+    private val onAttempt: (String, ModelAttempt) -> Unit = { _, _ -> }
 ) {
     private val fallback = localFallback?.takeIf {
         it.builtIn && it.provider == Provider.LLAMA_CPP && clientModel(it) == it
