@@ -35,14 +35,14 @@ jobs:
         if: github.event_name == 'push' && github.ref == 'refs/heads/prepare-v3.3.6-privacy-local-ai'
         shell: pwsh
         run: .\scripts\package-windows.ps1 -Version 3.3.6 -WithLocalAi
-      # The verify job already builds and checks the full installer; attach only the changed JAR here.
+      # Attach tested app libraries, not the model weights or the full installer.
       # Full public assets are uploaded once, by the release job.
-      - name: Save tested app JAR for a quick local candidate refresh
+      - name: Save tested app libraries for a local Windows candidate refresh
         if: github.event_name == 'push' && github.ref == 'refs/heads/prepare-v3.3.6-privacy-local-ai'
         uses: actions/upload-artifact@v4
         with:
           name: TypographyBot-3.3.6-JAR-smoke
-          path: build/install/TypographyBot/lib/TypographyBot-3.3.6.jar
+          path: build/install/TypographyBot/lib/*.jar
           if-no-files-found: error
           retention-days: 3
 
@@ -88,7 +88,7 @@ jobs:
         run: |
           $version = $env:RELEASE_VERSION
           $assets = @(Get-ChildItem build/release -File | ForEach-Object FullName)
-          if ($assets.Count -ne 3) { throw 'Expected an installer, ZIP and checksum file.' }
+          if ($assets.Count -ne 4) { throw 'Expected an installer, portable ZIP, privacy model ZIP and checksum file.' }
           $guide = "docs/AzarinBotGuide-$version.pdf"
           if (Test-Path -LiteralPath $guide -PathType Leaf) {
             $hash = (Get-FileHash -LiteralPath $guide -Algorithm SHA256).Hash.ToLowerInvariant()
