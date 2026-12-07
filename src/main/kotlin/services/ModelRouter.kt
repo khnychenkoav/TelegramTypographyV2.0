@@ -11,6 +11,9 @@ class ModelRouter(
     fast: ModelSettings, smart: ModelSettings, image: ModelSettings = ModelSettings(),
     private val allowCloudText: Boolean = false, localFallback: ModelSettings? = null,
     localPrivacyVerifier: ModelSettings? = null,
+    private val redactPrivate: (String) -> String? = { null },
+    private val hasPrivateSpans: (String) -> Boolean? = { null },
+    private val decisionApproves: suspend (String) -> Boolean = { false },
     private val onAttempt: (String, ModelAttempt) -> Unit = { _, _ -> }
 ) {
     private val fallback = localFallback?.takeIf {
@@ -27,7 +30,7 @@ class ModelRouter(
         if (clientModel(settings) == settings) return HttpModelService(settings) { event -> onAttempt(label, event) }
         if (!allowCloudText || runCatching { URI.create(settings.url).scheme != "https" }.getOrDefault(true)) return fallback
         return ProtectedCloudText(HttpModelService(settings) { event -> onAttempt(label, event) }, fallback, true,
-            waitMs = settings.timeoutSeconds.takeIf { it > 0 }?.times(1_000L) ?: 30_000L, judge = judge)
+            waitMs = settings.timeoutSeconds.takeIf { it > 0 }?.times(1_000L) ?: 30_000L, judge = judge, redact = redactPrivate, hasSpans = hasPrivateSpans, decisionModel = decisionApproves)
     }
 
     private val fastService = text(fast, "Быстрая модель")
@@ -35,6 +38,11 @@ class ModelRouter(
     // Image generation has no verified structured input format: never pass arbitrary designs to remote APIs.
     val imageService = clientModel(image).takeUnless { it.provider in setOf(Provider.OFF, Provider.BUNDLED) }
         ?.let { HttpModelService(it) { event -> onAttempt("Изображения", event) } }
+
+    internal fun cleanOrderQuestion(text: String, privateTerms: List<String>): String? {
+        val precleaned = CloudRequestFilter.prepareForDetection(text, privateTerms) ?: return null
+        return runCatching { redactPrivate(precleaned) }.getOrNull()
+    }
 
     fun select(role: ModelRole): Pair<ModelRole, LlmService>? = when (role) {
         ModelRole.FAST -> fastService?.let { ModelRole.FAST to it } ?: smartService?.let { ModelRole.SMART to it }

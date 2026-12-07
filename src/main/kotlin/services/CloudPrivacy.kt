@@ -107,6 +107,13 @@ internal object CloudRequestFilter {
         Regex("""(?iuU)\b(?:карта|карты|сч[её]т|сч[её]та|полис|телеграм|telegram|whatsapp)\s*[:=№]\s*[^;\n]+"""),
         Regex("""(?iuU)(?:(?:ноль|один|два|три|четыре|пять|шесть|семь|восемь|девять)[, .()-]+){6,}(?:ноль|один|два|три|четыре|пять|шесть|семь|восемь|девять)\b""")
     )
+    private val detailedRedactions = listOf(
+        Regex("""(?iuU)\b(?:снилс|инн|огрн(?:ип)?|кпп|паспорт|бик|полис\s+омс|swift|iban|номер\s+(?:сч[её]та|карты|паспорта)|дата\s+рождения)\s*[:=№#]?\s*(?:[a-zа-я]{0,3}[- ]?)?\d[\d .()/\-]{2,36}\d"""),
+        Regex("""(?iuU)\b(?:пароль|код\s+подтверждения|секрет|api[ _-]?key|токен|логин|password)\s*[:=№#]\s*[^;\n]+"""),
+        Regex("""(?iuU)\b(?:индекс|почтовый\s+индекс|номер\s+доставки|трек(?:инг)?[ -]?номер)\s*[:=№#]?\s*[\p{L}\d-]*\d[\p{L}\d-]{3,30}\b"""),
+        Regex("""(?iuU)\b(?:скриншот|вложение|файл|архив)\s*[:=]\s*[^;\n]+"""),
+        Regex("""(?iuU)\b(?:bk|mail|ya|yandex|gmail)\s*[.(\[]?\s*(?:ru|com)\b""")
+    )
     private val actionRequest = Regex("""(?iuU)\b(?:отмени(?:те|ть)?|измените|поменяй(?:те)?|замените|оформите|удалите|пришлите файл|повторите заказ)\b""")
     private val accountQuestion = Regex("""(?iuU)\b(?:мой заказ|моего заказа|этот заказ|этого заказа|по заказу|наша заявка|(?:заказ\p{L}*|заявк\p{L}*)\s*(?:№|номер\s+)\s*\d+|аз[- ]?\d+|az[- ]?\d+)\b""")
 
@@ -126,13 +133,20 @@ internal object CloudRequestFilter {
 
     private val properNamePhrase = Regex("""(?U)\b\p{Lu}\p{Ll}{1,30}(?:\s+\p{Lu}\p{Ll}{1,30}){1,3}\b""")
     private fun cleanup(normalized: String, knownPrivate: List<String>): String {
-        val prefiltered = (privateFields + secrets + secondaryRedactions).fold(normalized) { s, rule -> rule.replace(s, " ") }
+        val prefiltered = (privateFields + secrets + secondaryRedactions + detailedRedactions).fold(normalized) { s, rule -> rule.replace(s, " ") }
         val denied = knownPrivate.flatMap { value ->
             wordTokens.findAll(Normalizer.normalize(value, Normalizer.Form.NFKC).lowercase(Locale.ROOT))
                 .map { it.value }.filter { it.length >= 2 }.take(30).toList()
         }.distinct().toSet()
         return wordTokens.replace(prefiltered) { token -> if (token.value in denied) " " else token.value }
     }
+
+    fun prepareForDetection(message: String, knownPrivate: List<String> = emptyList()): String? =
+        normalizedText(properNamePhrase.replace(message, " "))?.let { cleanup(it, knownPrivate) }
+            ?.takeIf { it.any(Char::isLetter) }
+
+    fun referencesOwnedOrder(message: String): Boolean =
+        normalizedText(message)?.let(accountQuestion::containsMatchIn) ?: false
 
     /** Independently validate the exact serialized body, regardless of which path produced it. */
     fun verifiedOutbound(payload: String, order: Boolean): Boolean {
@@ -180,12 +194,11 @@ internal object CloudRequestFilter {
     }
 
     fun forOrder(message: String, order: WorkOrder, knownPrivate: List<String> = emptyList()): CloudOrderQuestion? {
-        val normalized = normalizedText(message) ?: return null
+        val clean = prepareForDetection(message, knownPrivate + listOfNotNull(order.contact, order.owner?.name, order.pickupAddress))
+            ?: return null
         if (order.status == com.azarin.typography.bot.OrderStatus.PENDING ||
-            privateIntent.findAll(normalized).any { it.value !in setOf("мой заказ", "номер заказ", "номер заявк") } ||
-            actionRequest.containsMatchIn(normalized)) return null
-        val clean = cleanup(normalizedText(properNamePhrase.replace(message, " ")) ?: return null,
-            knownPrivate + listOfNotNull(order.contact, order.owner?.name, order.pickupAddress))
+            privateIntent.findAll(clean).any { it.value !in setOf("мой заказ", "номер заказ", "номер заявк") } ||
+            actionRequest.containsMatchIn(clean)) return null
         val question = safeQuestion(clean)
         val topic = when {
             Regex("забр|выдач|самовывоз").containsMatchIn(clean) -> "пояснить порядок выдачи"
@@ -213,9 +226,11 @@ internal object CloudRequestFilter {
 
     fun compile(message: String, knownPrivate: List<String> = emptyList()): Request? {
         val normalized = normalizedText(message) ?: return null
-        if (privateIntent.containsMatchIn(normalized) || shopSpecific.containsMatchIn(normalized) ||
-            actionRequest.containsMatchIn(normalized) || accountQuestion.containsMatchIn(normalized)) return null
-        val clean = cleanup(normalizedText(properNamePhrase.replace(message, " ")) ?: return null, knownPrivate)
+        // Explicit references must be resolved only through the customer-scoped local order lookup.
+        if (accountQuestion.containsMatchIn(normalized)) return null
+        val clean = prepareForDetection(message, knownPrivate) ?: return null
+        if (privateIntent.containsMatchIn(clean) || shopSpecific.containsMatchIn(clean) ||
+            actionRequest.containsMatchIn(clean)) return null
         val wording = safeQuestion(clean)
         val subjects = Subject.entries.filter { it.marker.containsMatchIn(clean) }
         val topics = Topic.entries.filter { it.marker.containsMatchIn(clean) }
@@ -303,21 +318,46 @@ internal class ProtectedCloudText(
     private val fallback: LlmService?,
     private val enabled: Boolean,
     private val waitMs: Long = 30_000L,
-    private val judge: LocalPrivacyJudge = LocalPrivacyJudge(null)
+    private val judge: LocalPrivacyJudge = LocalPrivacyJudge(null),
+    private val redact: (String) -> String? = { null },
+    private val hasSpans: (String) -> Boolean? = { null },
+    private val decisionModel: suspend (String) -> Boolean = { false }
 ) : LlmService {
+    private suspend fun allowed(candidate: String, order: Boolean): Boolean {
+        if (!CloudRequestFilter.verifiedOutbound(candidate, order)) return false
+        return try {
+            hasSpans(candidate) == false && judge.assess(candidate) == PrivacyVerdict.CLEAR &&
+                decisionModel(candidate)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun redactSafely(text: String): String? = try {
+        redact(text)
+    } catch (error: CancellationException) {
+        throw error
+    } catch (_: Exception) {
+        null
+    }
+
     override suspend fun generateWithHistory(systemPrompt: String, history: List<Pair<String, String>>,
                                              newUserPrompt: String, onUsage: (TokenUsage) -> Unit): String =
         generate(systemPrompt, history, newUserPrompt, false, onUsage = onUsage)
 
     suspend fun generate(systemPrompt: String, history: List<Pair<String, String>>, newUserPrompt: String,
                          allowCloud: Boolean, decision: (String) -> Unit = {}, knownPrivate: List<String> = emptyList(), onUsage: (TokenUsage) -> Unit): String {
-        val safe = if (enabled && allowCloud) CloudRequestFilter.compile(newUserPrompt, knownPrivate) else null
+        val safe = if (enabled && allowCloud && !CloudRequestFilter.referencesOwnedOrder(newUserPrompt))
+            CloudRequestFilter.prepareForDetection(newUserPrompt, knownPrivate)?.let(::redactSafely)
+                ?.let { CloudRequestFilter.compile(it, knownPrivate) }
+        else null
         if (safe == null) {
             decision(if (fallback == null) "Облачный вызов не выполнен." else "Облачный вызов не выполнен; использован локальный резерв.")
             return fallback?.generateWithHistory(systemPrompt, history, newUserPrompt, onUsage) ?: throw CloudPrivacyBlocked()
         }
-        if (!CloudRequestFilter.verifiedOutbound(safe.publicText, order = false) ||
-            judge.assess(safe.publicText) != PrivacyVerdict.CLEAR) {
+        if (!allowed(safe.publicText, order = false)) {
             decision("Локальная проверка не разрешила облачную отправку.")
             return fallback?.generateWithHistory(systemPrompt, history, newUserPrompt, onUsage) ?: throw CloudPrivacyBlocked()
         }
@@ -346,8 +386,7 @@ internal class ProtectedCloudText(
     }
 
     suspend fun answerOrder(question: CloudOrderQuestion, decision: (String) -> Unit = {}, onUsage: (TokenUsage) -> Unit): String? {
-        if (!enabled || !CloudRequestFilter.verifiedOutbound(question.publicText, order = true) ||
-            judge.assess(question.publicText) != PrivacyVerdict.CLEAR) {
+        if (!enabled || !allowed(question.publicText, order = true)) {
             decision("Локальная проверка не разрешила облачную отправку. Карточка отображается без облачного пояснения.")
             return null
         }
