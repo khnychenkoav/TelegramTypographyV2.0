@@ -3,7 +3,7 @@ name: Windows build
 on:
   pull_request:
   push:
-    branches: [master]
+    branches: [master, prepare-v3.3.6-privacy-local-ai]
     tags: ['v*.*.*']
 
 permissions:
@@ -22,7 +22,13 @@ jobs:
           java-version: '21'
           architecture: x64
           cache: gradle
-      - run: .\gradlew.bat test --console=plain
+      - name: Test Kotlin application
+        if: github.ref != 'refs/heads/prepare-v3.3.6-privacy-local-ai'
+        run: .\gradlew.bat test --console=plain
+      - name: Verify the CPU installer and bundled model without publishing
+        if: github.event_name == 'push' && github.ref == 'refs/heads/prepare-v3.3.6-privacy-local-ai'
+        shell: pwsh
+        run: .\scripts\package-windows.ps1 -Version 3.3.6 -WithLocalAi
 
   release:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
