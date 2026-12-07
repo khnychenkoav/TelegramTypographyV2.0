@@ -55,6 +55,40 @@ class CloudPrivacyTest {
     }
 
     @Test
+    fun cloudAnswersConsultationsWithoutQuoteOrRawCustomerText() = runBlocking {
+        val cloud = Probe { "Для печати обычно подходит PDF с вылетами." }
+        val fallback = Probe { "локальный ответ" }
+        val service = ProtectedCloudText(cloud, fallback, enabled = true)
+        val cases = listOf(
+            "Какие услуги вы оказываете?" to "общий вопрос об услугах типографии",
+            "Как оформить заказ?" to "общий вопрос об услугах типографии",
+            "Как подготовить PDF и сделать вылеты?" to "вылеты под обрез",
+            "Что выбрать: матовую или глянцевую бумагу?" to "сравнить и объяснить выбор",
+            "Чем отличается цифровая печать от офсетной?" to "цифровая печать",
+            "А можно ламинацию?" to "ламинация",
+            "Чем отличаются листовки от буклетов?" to "буклеты"
+        )
+        for ((request, expected) in cases) {
+            val result = service.generate("customer-name-001", listOf("private.pdf" to "earlier reply"),
+                "$request Мария Иванова; телефон: +7 901 234 56 78; @maria_chat", true) {}
+            assertEquals("Для печати обычно подходит PDF с вылетами.", AiReply.read(result).text, request)
+            assertNull(AiReply.read(result).pricing)
+            val call = cloud.calls.last()
+            assertContains(call.message, expected, message = request)
+            for (secret in listOf("Мария", "Иванова", "maria_chat", "234", "customer-name", "private.pdf"))
+                assertFalse((call.system + call.message).contains(secret), request)
+            assertTrue(call.history.isEmpty())
+        }
+        assertEquals(cases.size, cloud.calls.size)
+        assertTrue(fallback.calls.isEmpty())
+        for (request in listOf("Где вы находитесь? Хочу ламинацию", "Покажите мой заказ с буклетами",
+            "Когда будет готов мой тираж? Листовки A6", "Как меня зовут? Посмотри в переписке.")) {
+            assertEquals("локальный ответ", service.generate("only local", emptyList(), request, true) {})
+        }
+        assertEquals(cases.size, cloud.calls.size)
+    }
+
+    @Test
     fun unknownScopeAndDifferentPaperNeverReachCloud() = runBlocking {
         val cloud = Probe()
         val local = Probe { "локальный ответ" }
