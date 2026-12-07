@@ -1,6 +1,8 @@
 param(
     [ValidatePattern('^\d+\.\d+\.\d+$')]
-    [string]$Version = '3.3.5'
+    [string]$Version = '3.3.5',
+    [switch]$WithLocalAi,
+    [switch]$IncludeCuda
 )
 
 $ErrorActionPreference = 'Stop'
@@ -57,6 +59,18 @@ try {
         throw 'The packaged runtime is missing jdk.unsupported (required by the Telegram SDK).'
     }
 
+    if ($IncludeCuda -and -not $WithLocalAi) { throw 'IncludeCuda requires WithLocalAi.' }
+    if ($WithLocalAi) {
+        $localAi = Join-Path $bundle 'app/local-ai'
+        & (Join-Path $PSScriptRoot 'package-local-ai.ps1') -Destination $localAi -Cache (Join-Path $stage 'ai-cache') -IncludeCuda:$IncludeCuda
+
+        # Public GitHub assets must stay under 2 GiB. Additional weights are not added to this bundle.
+        $binarySize = (Get-ChildItem -LiteralPath $bundle -Recurse -File | Measure-Object -Property Length -Sum).Sum
+        if ($binarySize -ge 2GB) { throw 'Bundle too large for this installer. Build CPU only or ship CUDA separately.' }
+        $smoke = Start-Process -FilePath (Join-Path $bundle 'TypographyBot.exe') -ArgumentList '--local-ai-smoke' -Wait -PassThru
+        if ($smoke.ExitCode -ne 0) { throw 'Bundled CPU model failed to answer the Windows smoke test.' }
+    }
+
     $generatedInstaller = Join-Path $installers "TypographyBot-$Version.exe"
     if (Test-Path -LiteralPath $generatedInstaller) { Remove-Item -LiteralPath $generatedInstaller -Force }
     & $jpackage --type exe --dest $installers --name TypographyBot --app-version $Version `
@@ -69,6 +83,12 @@ try {
     Copy-Item -LiteralPath $generatedInstaller -Destination $installer -Force
     & tar.exe -a -cf $portable -C $imageDir TypographyBot
     if ($LASTEXITCODE -ne 0) { throw 'Failed to archive the portable app.' }
+
+    foreach ($asset in @($installer, $portable)) {
+        if ((Get-Item -LiteralPath $asset).Length -ge 2GB) {
+            throw 'Release asset is 2 GiB or larger and cannot be uploaded to GitHub.'
+        }
+    }
 
     $checksums = foreach ($asset in @($installer, $portable)) {
         "$((Get-FileHash -LiteralPath $asset -Algorithm SHA256).Hash.ToLowerInvariant())  $(Split-Path -Leaf $asset)"
