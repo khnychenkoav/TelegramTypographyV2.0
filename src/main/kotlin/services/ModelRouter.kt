@@ -10,18 +10,24 @@ enum class ModelRole { FAST, SMART }
 class ModelRouter(
     fast: ModelSettings, smart: ModelSettings, image: ModelSettings = ModelSettings(),
     private val allowCloudText: Boolean = false, localFallback: ModelSettings? = null,
+    localPrivacyVerifier: ModelSettings? = null,
     private val onAttempt: (String, ModelAttempt) -> Unit = { _, _ -> }
 ) {
     private val fallback = localFallback?.takeIf {
         it.builtIn && it.provider == Provider.LLAMA_CPP && clientModel(it) == it
     }?.let { HttpModelService(it) { event -> onAttempt("Локальная резервная модель", event) } }
 
+    private val judge = LocalPrivacyJudge(localPrivacyVerifier?.takeIf {
+        it.builtIn && it.provider == Provider.LLAMA_CPP && it.model == "azarin-compact" &&
+            clientModel(it) == it && URI.create(it.url).host == "127.0.0.1"
+    }?.let { HttpModelService(it.copy(timeoutSeconds = 12), privacyVerdict = true) })
+
     private fun text(settings: ModelSettings, label: String): LlmService? {
         if (settings.provider in setOf(Provider.OFF, Provider.BUNDLED)) return null
         if (clientModel(settings) == settings) return HttpModelService(settings) { event -> onAttempt(label, event) }
         if (!allowCloudText || runCatching { URI.create(settings.url).scheme != "https" }.getOrDefault(true)) return fallback
         return ProtectedCloudText(HttpModelService(settings) { event -> onAttempt(label, event) }, fallback, true,
-            waitMs = settings.timeoutSeconds.takeIf { it > 0 }?.times(1_000L) ?: 30_000L)
+            waitMs = settings.timeoutSeconds.takeIf { it > 0 }?.times(1_000L) ?: 30_000L, judge = judge)
     }
 
     private val fastService = text(fast, "Быстрая модель")

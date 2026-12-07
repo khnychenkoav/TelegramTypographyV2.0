@@ -33,6 +33,7 @@ data class ModelAttempt(val operation: String, val provider: Provider, val id: S
 class HttpModelService(
     private val settings: ModelSettings,
     private val oauthUrl: String = "https://ngw.devices.sberbank.ru:9443/api/v2/oauth",
+    private val privacyVerdict: Boolean = false,
     private val onAttempt: (ModelAttempt) -> Unit = {}
 ) : LlmService {
     private val giga = settings.provider == Provider.GIGA
@@ -133,7 +134,8 @@ class HttpModelService(
             put("model", settings.model)
             put("stream", false)
             if (settings.builtIn) {
-                put("max_tokens", 512)
+                put("max_tokens", if (privacyVerdict) 8 else 512)
+                if (privacyVerdict) put("temperature", 0)
                 putJsonObject("chat_template_kwargs") { put("enable_thinking", false) }
             }
             if (image) put("function_call", "auto")

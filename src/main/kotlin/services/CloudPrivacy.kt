@@ -98,6 +98,15 @@ internal object CloudRequestFilter {
         Regex("""(?iuU)\b(?:AZ[- ]?\d+|\d{1,2}[./-]\d{1,2}[./-]\d{2,4})\b"""),
         Regex("""«[^»]*»|"[^"]*"|„[^“]*“""")
     )
+    // Extended patterns run locally before token projection; broken-up numbers, addresses and
+    // handle spellings do not become print quantities or seemingly innocent fragments of the question.
+    private val secondaryRedactions = listOf(
+        Regex("""(?iuU)\b(?:vk\.com|vk\.ru|ok\.ru|t\.me|telegram\.me|wa\.me|instagram\.com)(?:/[^\s,;!?]+)?"""),
+        Regex("""(?iuU)\b[\p{L}\d._-]+\s*(?:\[\s*собака\s*]|\(\s*собака\s*\)|\s+собака\s+|\s+at\s+)\s*[\p{L}\d.-]+\s*(?:\.|\s+точка\s+|\s+dot\s+)\s*[\p{L}]{2,12}\b"""),
+        Regex("""(?iuU)\b(?:ул\.|улица|проспект|переулок|бульвар|шоссе|дом|квартира|подъезд)\s+[\p{L}\d.-]+(?:\s+[\p{L}-]+){0,3}(?:\s*[,№]?\s*\d{1,5}[\p{L}/\d-]*)?"""),
+        Regex("""(?iuU)\b(?:карта|карты|сч[её]т|сч[её]та|полис|телеграм|telegram|whatsapp)\s*[:=№]\s*[^;\n]+"""),
+        Regex("""(?iuU)(?:(?:ноль|один|два|три|четыре|пять|шесть|семь|восемь|девять)[, .()-]+){6,}(?:ноль|один|два|три|четыре|пять|шесть|семь|восемь|девять)\b""")
+    )
     private val actionRequest = Regex("""(?iuU)\b(?:отмени(?:те|ть)?|измените|поменяй(?:те)?|замените|оформите|удалите|пришлите файл|повторите заказ)\b""")
     private val accountQuestion = Regex("""(?iuU)\b(?:мой заказ|моего заказа|этот заказ|этого заказа|по заказу|наша заявка|(?:заказ\p{L}*|заявк\p{L}*)\s*(?:№|номер\s+)\s*\d+|аз[- ]?\d+|az[- ]?\d+)\b""")
 
@@ -117,12 +126,57 @@ internal object CloudRequestFilter {
 
     private val properNamePhrase = Regex("""(?U)\b\p{Lu}\p{Ll}{1,30}(?:\s+\p{Lu}\p{Ll}{1,30}){1,3}\b""")
     private fun cleanup(normalized: String, knownPrivate: List<String>): String {
-        val prefiltered = (privateFields + secrets).fold(normalized) { s, rule -> rule.replace(s, " ") }
+        val prefiltered = (privateFields + secrets + secondaryRedactions).fold(normalized) { s, rule -> rule.replace(s, " ") }
         val denied = knownPrivate.flatMap { value ->
             wordTokens.findAll(Normalizer.normalize(value, Normalizer.Form.NFKC).lowercase(Locale.ROOT))
                 .map { it.value }.filter { it.length >= 2 }.take(30).toList()
         }.distinct().toSet()
         return wordTokens.replace(prefiltered) { token -> if (token.value in denied) " " else token.value }
+    }
+
+    /** Independently validate the exact serialized body, regardless of which path produced it. */
+    fun verifiedOutbound(payload: String, order: Boolean): Boolean {
+        if (payload.length !in 10..1200) return false
+        val body = runCatching { Json.parseToJsonElement(payload) as? JsonObject }.getOrNull() ?: return false
+        if (body.toString() != payload || "задача" !in body) return false
+        val productLabels = Product.entries.map { it.label }
+        val subjectLabels = Subject.entries.map { it.label }
+        fun literal(value: JsonElement, allowed: Collection<String>) =
+            value is JsonPrimitive && value.isString && value.content in allowed
+        fun integer(value: JsonElement, range: IntRange) =
+            value is JsonPrimitive && !value.isString && value.intOrNull?.let { it in range } == true
+        fun flags(value: JsonElement) = value is JsonPrimitive && !value.isString && value.booleanOrNull != null
+        fun labels(value: JsonElement, allowed: Collection<String>, max: Int): Boolean =
+            value is JsonArray && value.size in 1..max && value.distinct().size == value.size &&
+                value.all { literal(it, allowed) }
+        fun publicWording(value: JsonElement): Boolean =
+            value is JsonPrimitive && value.isString && value.content.length in 3..480 &&
+                value.content.split(' ').let { words ->
+                    words.size in 2..45 && words.all { it in lexicalGroups } &&
+                        words.count { it !in syntax } >= 2
+                }
+        val orderIntent = setOf("пояснить порядок выдачи", "пояснить сведения о стоимости и оплате",
+            "пояснить текущую стадию заказа", "консультация о технических деталях уже оформленного заказа")
+        if (order && "стадия" !in body) return false
+        return body.all { (key, value) ->
+            when (key) {
+                "задача" -> literal(value, if (order) orderIntent else Topic.entries.map { it.label })
+                "вопрос" -> publicWording(value)
+                "стадия" -> order && literal(value, com.azarin.typography.bot.OrderStatus.entries
+                    .filter { it != com.azarin.typography.bot.OrderStatus.PENDING }.map { it.label })
+                "тип изделия" -> order && literal(value, productLabels)
+                "место выдачи указано", "время выдачи указано", "оценка стоимости указана" -> order && flags(value)
+                "изделие" -> !order && literal(value, productLabels)
+                "изделия" -> !order && labels(value, productLabels, 3)
+                "темы" -> !order && labels(value, subjectLabels, 4)
+                "действие" -> !order && literal(value, setOf("сравнить и объяснить выбор"))
+                "формат" -> !order && literal(value, PaperSize.entries.map { it.name })
+                "тираж" -> !order && integer(value, 1..10_000)
+                "сторон" -> !order && integer(value, 1..2)
+                "бумага" -> !order && literal(value, setOf("мелованная 200–300 г/м²"))
+                else -> false
+            }
+        }
     }
 
     fun forOrder(message: String, order: WorkOrder, knownPrivate: List<String> = emptyList()): CloudOrderQuestion? {
@@ -143,7 +197,7 @@ internal object CloudRequestFilter {
         // No ID, title, raw parameters, client-provided strings, free-form status, exact prices or timestamps.
         val projected = buildJsonObject {
             put("задача", topic ?: "консультация о технических деталях уже оформленного заказа")
-            question?.let { put("вопрос без личных данных", it) }
+            question?.let { put("вопрос", it) }
             put("стадия", order.status.label)
             val products = Product.entries.filter { it != Product.PRINT && it.match.containsMatchIn(order.productName().lowercase(Locale.ROOT)) }
             products.singleOrNull()?.let { put("тип изделия", it.label) }
@@ -187,7 +241,7 @@ internal object CloudRequestFilter {
         // No arbitrary money, identifiers, address fragments, history, file metadata, user/system text or catalog records.
         val synthetic = buildJsonObject {
             put("задача", topic.label)
-            wording?.let { put("вопрос без личных данных", it) }
+            wording?.let { put("вопрос", it) }
             product?.let { put("изделие", it.label) }
             if (products.size > 1) putJsonArray("изделия") { products.forEach { add(it.label) } }
             if (subjects.isNotEmpty()) putJsonArray("темы") { subjects.forEach { add(it.label) } }
@@ -215,11 +269,41 @@ class CloudOrderQuestion internal constructor(internal val publicText: String)
 
 internal class CloudPrivacyBlocked : IllegalStateException("Запрос нельзя отправить в облако без клиентских данных.")
 
+internal enum class PrivacyVerdict { CLEAR, SENSITIVE, UNAVAILABLE }
+
+internal class LocalPrivacyJudge(private val verifier: LlmService?, private val timeoutMs: Long = 12_000) {
+    suspend fun assess(candidate: String): PrivacyVerdict {
+        val local = verifier ?: return PrivacyVerdict.UNAVAILABLE
+        val output = try {
+            withTimeoutOrNull(timeoutMs) {
+                local.generateWithHistory(DECISION_PROMPT, emptyList(), candidate) {}
+            }?.trim()?.uppercase(Locale.ROOT)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            return PrivacyVerdict.UNAVAILABLE
+        }
+        return when (output) {
+            "NO" -> PrivacyVerdict.CLEAR
+            "YES" -> PrivacyVerdict.SENSITIVE
+            else -> PrivacyVerdict.UNAVAILABLE
+        }
+    }
+
+    private companion object {
+        const val DECISION_PROMPT = "You classify a Russian text for personal data. Extract personal identifiers silently. " +
+            "Output YES for a person name or surname, email, phone, street address, private code, personal account, payment data, password, or a specific order reference. " +
+            "Output NO if it has no such identifiers; for example, requests about printing methods, products, quantity, or paper format and generic order stage are NO. " +
+            "Output exactly YES or NO without explaining."
+    }
+}
+
 internal class ProtectedCloudText(
     private val cloud: LlmService,
     private val fallback: LlmService?,
     private val enabled: Boolean,
-    private val waitMs: Long = 30_000L
+    private val waitMs: Long = 30_000L,
+    private val judge: LocalPrivacyJudge = LocalPrivacyJudge(null)
 ) : LlmService {
     override suspend fun generateWithHistory(systemPrompt: String, history: List<Pair<String, String>>,
                                              newUserPrompt: String, onUsage: (TokenUsage) -> Unit): String =
@@ -232,7 +316,12 @@ internal class ProtectedCloudText(
             decision(if (fallback == null) "Облачный вызов не выполнен." else "Облачный вызов не выполнен; использован локальный резерв.")
             return fallback?.generateWithHistory(systemPrompt, history, newUserPrompt, onUsage) ?: throw CloudPrivacyBlocked()
         }
-        decision("Для облака подготовлены только общая тема и параметры печати, без переписки и вложений.")
+        if (!CloudRequestFilter.verifiedOutbound(safe.publicText, order = false) ||
+            judge.assess(safe.publicText) != PrivacyVerdict.CLEAR) {
+            decision("Локальная проверка не разрешила облачную отправку.")
+            return fallback?.generateWithHistory(systemPrompt, history, newUserPrompt, onUsage) ?: throw CloudPrivacyBlocked()
+        }
+        decision("Запрос прошёл проверку формата и локальный вердикт перед облачной отправкой.")
         return try {
             val answer = withTimeoutOrNull(waitMs) {
                 cloud.generateWithHistory(CLOUD_SYSTEM, emptyList(), safe.publicText, onUsage)
@@ -256,8 +345,13 @@ internal class ProtectedCloudText(
         }
     }
 
-    suspend fun answerOrder(question: CloudOrderQuestion, onUsage: (TokenUsage) -> Unit): String? {
-        if (!enabled) return null
+    suspend fun answerOrder(question: CloudOrderQuestion, decision: (String) -> Unit = {}, onUsage: (TokenUsage) -> Unit): String? {
+        if (!enabled || !CloudRequestFilter.verifiedOutbound(question.publicText, order = true) ||
+            judge.assess(question.publicText) != PrivacyVerdict.CLEAR) {
+            decision("Локальная проверка не разрешила облачную отправку. Карточка отображается без облачного пояснения.")
+            return null
+        }
+        decision("Очищенный вопрос о заказе прошёл локальную проверку перед отправкой.")
         val reply = withTimeoutOrNull(waitMs) {
             cloud.generateWithHistory(ORDER_SYSTEM, emptyList(), question.publicText, onUsage)
         }?.trim() ?: return null
