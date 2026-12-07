@@ -23,7 +23,7 @@ internal class ConsentPanel(
     private val rows = object : DefaultTableModel(arrayOf<Any>("Telegram ID", "Принято (местное время)", "Редакция", "Статус"), 0) {
         override fun isCellEditable(row: Int, column: Int) = false
     }
-    private val table = JTable(rows).apply { setSelectionMode(ListSelectionModel.SINGLE_SELECTION) }
+    private val table = JTable(rows).apply { styleTable("Журнал согласий") }
     private var displayedScope: String? = null
     private var visibleReceipts = emptyList<Pair<Long, ConsentReceipt>>()
     private var gate: PrivacyConsent? = null
@@ -46,16 +46,22 @@ internal class ConsentPanel(
     init {
         isOpaque = false
         add(JTabbedPane().apply {
-            addTab("Документы", scroll(column().apply {
-                add(card(note(if (advertising) "Подписка необязательна. Укажите отдельный опубликованный текст согласия на рекламу."
+            val docs = pageBody(
+                card(note(if (advertising) "Подписка необязательна. Укажите отдельный опубликованный текст согласия на рекламу."
                     else "Текст из этого поля бот покажет перед обработкой заявки. Проверьте текст и публичные ссылки перед запуском."),
                     fields("Редакция текста" to version,
                         "Ссылка на политику (HTTPS)" to policy,
                         (if (advertising) "Ссылка на согласие на рекламу (HTTPS, обязательно)" else "Ссылка на согласие (HTTPS, необязательно)") to document,
-                        "Текст отдельного согласия" to scroll(body))))
-                add(row(saveButton, renewButton))
-                add(notice)
-            }))
+                        "Текст отдельного согласия" to scroll(body))),
+                row(saveButton, renewButton), notice
+            ).apply {
+                border = BorderFactory.createEmptyBorder(10, 8, 6, 8)
+            }
+            addTab("Документы", scroll(docs).apply {
+                horizontalScrollBarPolicy = JScrollPane.HORIZONTAL_SCROLLBAR_NEVER
+                viewport.isOpaque = false
+                isOpaque = false
+            })
             addTab("Журнал согласий", JPanel(BorderLayout(0, 8)).apply {
                 add(note("История хранится на этом компьютере. Telegram ID идентифицирует клиента. Выберите строку, чтобы увидеть сохранённый текст и ссылки."), BorderLayout.NORTH)
                 add(scroll(table), BorderLayout.CENTER)
