@@ -26,13 +26,15 @@ class CloudPrivacyTest {
         override suspend fun generateImage(prompt: String, onUsage: (TokenUsage) -> Unit): ByteArray? = null
     }
 
+    private fun clearJudge() = LocalPrivacyJudge(Probe { "NO" })
+
     private val quote = "Рассчитай 250 двусторонних листовок A6 на мелованной бумаге 250 г/м²."
 
     @Test
     fun cloudOnlyReceivesKnownPrintFieldsAndPriceIsComputedLocally() = runBlocking {
         val cloud = Probe()
         val fallback = Probe()
-        val gateway = ProtectedCloudText(cloud, fallback, enabled = true)
+        val gateway = ProtectedCloudText(cloud, fallback, enabled = true, judge = clearJudge())
         val junk = " Иван Петров +7 (901) 123-45-67 ip@example.test @my_chat https://example.test/secret.pdf"
         val response = gateway.generate("Заказ AZ-00645, клиент Петров, private.pdf", listOf("private slot" to "my phone"),
             quote + junk, allowCloud = true) {}
@@ -62,7 +64,7 @@ class CloudPrivacyTest {
     fun cloudAnswersConsultationsWithoutQuoteOrRawCustomerText() = runBlocking {
         val cloud = Probe { "Для печати обычно подходит PDF с вылетами." }
         val fallback = Probe { "локальный ответ" }
-        val service = ProtectedCloudText(cloud, fallback, enabled = true)
+        val service = ProtectedCloudText(cloud, fallback, enabled = true, judge = clearJudge())
         val cases = listOf(
             "Какие услуги вы оказываете?" to "общий вопрос об услугах типографии",
             "Как оформить заказ?" to "общий вопрос об услугах типографии",
@@ -95,7 +97,7 @@ class CloudPrivacyTest {
     @Test
     fun cloudHandlesPublicQuestionsOutsideTheFixedTopics() = runBlocking {
         val cloud = Probe { "При сгибе биговка уменьшает риск трещин на покрытии." }
-        val model = ProtectedCloudText(cloud, null, enabled = true)
+        val model = ProtectedCloudText(cloud, null, enabled = true, judge = clearJudge())
         val answer = model.generate("private notes", emptyList(),
             "Биговка перед сгибом или после, почему трещины? Клиент: Елена Гончарова; компания: Бумага; @secret_name",
             true, knownPrivate = listOf("Бумага")) {}
@@ -127,7 +129,7 @@ class CloudPrivacyTest {
         val question = assertNotNull(CloudRequestFilter.forOrder(
             "Когда можно забрать мой заказ ${selected.code}? Иван Петров +7 901 234 56 78", selected))
         val cloud = Probe { "Уточнить условия выдачи можно у менеджера." }
-        val service = ProtectedCloudText(cloud, null, enabled = true)
+        val service = ProtectedCloudText(cloud, null, enabled = true, judge = clearJudge())
         assertEquals("Уточнить условия выдачи можно у менеджера.", service.answerOrder(question) {})
         val call = cloud.calls.single()
         assertTrue(call.history.isEmpty())
@@ -138,15 +140,15 @@ class CloudPrivacyTest {
             assertFalse(call.message.contains(marker), call.message)
         assertNull(CloudRequestFilter.forOrder("Измените адрес доставки моего заказа", selected))
         assertNull(CloudRequestFilter.forOrder("Уточните статус заказа", selected.copy(status = OrderStatus.PENDING)))
-        assertNull(ProtectedCloudText(Probe { "Заказ уже оплачен. Пишите @person" }, null, enabled = true).answerOrder(question) {})
-        assertNull(ProtectedCloudText(Probe { delay(1_000); "готово" }, null, enabled = true, waitMs = 10).answerOrder(question) {})
+        assertNull(ProtectedCloudText(Probe { "Заказ уже оплачен. Пишите @person" }, null, enabled = true, judge = clearJudge()).answerOrder(question) {})
+        assertNull(ProtectedCloudText(Probe { delay(1_000); "готово" }, null, enabled = true, waitMs = 10, judge = clearJudge()).answerOrder(question) {})
     }
 
     @Test
     fun unknownScopeAndDifferentPaperNeverReachCloud() = runBlocking {
         val cloud = Probe()
         val local = Probe { "локальный ответ" }
-        val gateway = ProtectedCloudText(cloud, local, enabled = true)
+        val gateway = ProtectedCloudText(cloud, local, enabled = true, judge = clearJudge())
         for (request in listOf(
             "Сколько стоит мой заказ AZ-154? Рассчитай листовки.",
             quote.replace("250 г/м²", "150 г/м²"),
@@ -157,9 +159,66 @@ class CloudPrivacyTest {
         assertTrue(cloud.calls.isEmpty())
         assertEquals(5, local.calls.size)
         assertFailsWith<CloudPrivacyBlocked> {
-            ProtectedCloudText(cloud, null, enabled = true).generate("system", emptyList(), "личный запрос", true) {}
+            ProtectedCloudText(cloud, null, enabled = true, judge = clearJudge()).generate("system", emptyList(), "личный запрос", true) {}
         }
         assertTrue(cloud.calls.isEmpty())
+    }
+
+    @Test
+    fun verifierSeesTheExactOutgoingJsonAndOnlyItsSingleNoPermitsSending() = runBlocking {
+        val cloud = Probe()
+        val local = Probe { "только локально" }
+        val checker = Probe { "NO" }
+        val secret = "ФИО: Контрольная Строка;"
+        val safeText = "Как биговка влияет на трещины? Ира Контрольная @tg_private https://example.test/secret"
+        val gateway = ProtectedCloudText(cloud, local, enabled = true, judge = LocalPrivacyJudge(checker))
+        gateway.generate("личные сведения", listOf("private_name" to "earlier"), safeText, true) {}
+        val candidate = checker.calls.single()
+        assertTrue(candidate.history.isEmpty())
+        assertFalse(candidate.message.contains("private") || candidate.message.contains("Контрольная"))
+        assertEquals(candidate.message, cloud.calls.single().message)
+
+        val negative = listOf<LlmService?>(null, Probe { "YES" }, Probe { "сомневаюсь" }, Probe { "" },
+            Probe { "NO." }, Probe { "<think>NO</think>" }, Probe { "NO, not sure" },
+            Probe { error("отказ локального процесса") }, Probe { delay(1000); "NO" })
+        val order = CloudOrderQuestion("""{"задача":"пояснить текущую стадию заказа","стадия":"В производстве"}""")
+        for (verifier in negative) {
+            val client = Probe()
+            val guarded = ProtectedCloudText(client, local, enabled = true, judge = LocalPrivacyJudge(verifier, 20))
+            assertEquals("только локально", guarded.generate("private", emptyList(), safeText, true) {})
+            assertNull(guarded.answerOrder(order) {})
+            assertTrue(client.calls.isEmpty())
+        }
+        assertEquals("только локально", gateway.generate("private", emptyList(), secret, true) {})
+        assertEquals(1, cloud.calls.size)
+    }
+
+    @Test
+    fun layeredRedactionRemovesObfuscatedContactsAndAddressWords() {
+        val safe = assertNotNull(CloudRequestFilter.compile(
+            "Почему биговка вызывает трещины? бумагa at test dot com; ул. Картон, 10; карта: 1234 5678 9012 3456; бумага собака example точка test; vk.com/id10564329"))
+        for (marker in listOf("картон", "бумага", "1234", "test", "example", "бумагa", "10564329"))
+            assertFalse(safe.publicText.contains(marker), safe.publicText)
+        assertContains(safe.publicText, "биговка")
+    }
+
+    @Test
+    fun independentSchemaBlocksUnexpectedFieldsEvenIfLocalModelWouldAllow() = runBlocking {
+        val cloud = Probe()
+        val checker = Probe { "NO" }
+        val service = ProtectedCloudText(cloud, null, enabled = true, judge = LocalPrivacyJudge(checker))
+        for (candidate in listOf(
+            """{"задача":"пояснить текущую стадию заказа","стадия":"В производстве","client_id":42}""",
+            """{"задача":"пояснить текущую стадию заказа","стадия":"Анна Смирнова"}""",
+            """{"задача":"пояснить текущую стадию заказа","стадия":"В производстве","вопрос":"статус Аnnа"}""",
+            """{"задача":"пояснить текущую стадию заказа","стадия":"В производстве","стадия":"Готов к выдаче"}"""
+        )) assertNull(service.answerOrder(CloudOrderQuestion(candidate)) {})
+        assertTrue(checker.calls.isEmpty())
+        assertTrue(cloud.calls.isEmpty())
+        val valid = CloudOrderQuestion("""{"задача":"пояснить текущую стадию заказа","стадия":"В производстве"}""")
+        assertNotNull(service.answerOrder(valid) {})
+        assertEquals(valid.publicText, checker.calls.single().message)
+        assertEquals(valid.publicText, cloud.calls.single().message)
     }
 
     @Test
@@ -168,12 +227,12 @@ class CloudPrivacyTest {
         val slow = Probe { delay(10_000); "готово" }
         val wrong = Probe { "{\"preferred_name\":\"Иван\",\"reply\":\"120 руб.\"}" }
         for (probe in listOf(slow, wrong)) {
-            val service = ProtectedCloudText(probe, local, enabled = true, waitMs = 50)
+            val service = ProtectedCloudText(probe, local, enabled = true, waitMs = 50, judge = clearJudge())
             assertEquals("локальный ответ", service.generate("system", emptyList(), quote, true) {})
         }
         assertEquals(2, local.calls.size)
         assertFailsWith<IllegalStateException> {
-            ProtectedCloudText(wrong, null, enabled = true).generate("system", emptyList(), quote, true) {}
+            ProtectedCloudText(wrong, null, enabled = true, judge = clearJudge()).generate("system", emptyList(), quote, true) {}
         }
         val disabled = Probe()
         assertFailsWith<CloudPrivacyBlocked> {
