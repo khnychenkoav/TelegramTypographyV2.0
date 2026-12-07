@@ -1,6 +1,7 @@
 package com.azarin.typography.bot
 
 import kotlinx.serialization.Serializable
+import com.azarin.typography.desktop.TelegramAttachment
 
 @Serializable
 internal data class PendingOrder(
@@ -8,7 +9,9 @@ internal data class PendingOrder(
     val imageId: String? = null,
     val title: String = orderTitle(text),
     val submission: String = java.util.UUID.randomUUID().toString(),
-    val estimateRub: String? = null
+    val estimateRub: String? = null,
+    val files: List<TelegramAttachment> = emptyList(),
+    val estimateDeliveredAt: Long? = null
 )
 
 internal fun rubleEstimate(raw: String?): String? = raw?.trim()?.replace(" ", "")?.replace(',', '.')?.toBigDecimalOrNull()

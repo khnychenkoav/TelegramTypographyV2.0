@@ -17,6 +17,7 @@ data class LlmJob(
     val historyFrom: () -> List<Pair<String, String>> = { history },
     val isCurrent: () -> Boolean = { true },
     val lookup: (String) -> String? = { null },
+    val trace: (String, String) -> Unit = { _, _ -> },
     val onResult: (String?) -> Unit
 )
 
@@ -81,6 +82,7 @@ class JobQueue(
         var responseRole = role
         val result = try {
             val history = job.historyFrom()
+            job.trace("Вызов модели", "${if (role == ModelRole.SMART) "Экспертная" else "Быстрая"} модель. Передано обменов: ${history.size}.")
             val first = model.generateWithHistory(job.systemPrompt, history, job.newUserPrompt) { onUsage(job.chatId, it) }
             val retrieved = if (job.isCurrent()) job.lookup(first) else null
             val answer = if (retrieved == null || !job.isCurrent()) first else {
@@ -90,6 +92,8 @@ class JobQueue(
                     "Поиск уже выполнен, не запрашивайте его повторно."
                 val repair = "\"quote_repair\":true" in retrieved
                 val (consultingRole, consulting) = if (repair) models.select(ModelRole.SMART) ?: selected else selected
+                job.trace("Уточняющий проход", if (repair) "Бот запросил более конкретный ответ с контекстом."
+                    else "Бот дополнил контекст результатом поиска или запросил исправить формат.")
                 try {
                     consulting.generateWithHistory(prompt, history, job.newUserPrompt) { onUsage(job.chatId, it) }.also { responseRole = consultingRole }
                 } catch (cancelled: CancellationException) {
@@ -106,12 +110,15 @@ class JobQueue(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
+            job.trace("Ошибка модели", "Запрос завершился ошибкой. Детали подключения доступны в диагностике.")
             metrics.add(Metric.AI_ERRORS)
             onModelFailure(role, error)
             null
         }
         if (currentCoroutineContext().isActive && job.isCurrent()) {
             runCatching { job.onResult(result) }.onFailure { metrics.add(Metric.DELIVERY_ERRORS) }
+        } else {
+            job.trace("Ответ устарел", "Режим диалога или контекст изменился. Ответ не отправлен.")
         }
     }
 

@@ -4,6 +4,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import com.azarin.typography.desktop.AppFiles
 import com.azarin.typography.desktop.LocalDatabase
+import com.azarin.typography.desktop.TelegramAttachment
 import com.azarin.typography.desktop.exec
 import com.azarin.typography.desktop.select
 import java.sql.Connection
@@ -47,10 +48,16 @@ internal data class WorkOrder(
     val closedBy: OrderOwner? = null,
     val communicatedEstimate: String? = null,
     val estimateAt: Long? = null,
-    val estimateSource: String? = null
+    val estimateSource: String? = null,
+    val files: List<TelegramAttachment> = emptyList(),
+    val customerRevision: String? = null
 ) {
     val code get() = "AZ-" + number.toString().padStart(6, '0')
     val awaitingEstimate get() = isOrder && status == OrderStatus.NEW && estimateAt == null
+    val customerCanEdit get() = isOrder && status in setOf(OrderStatus.NEW, OrderStatus.IN_WORK, OrderStatus.WAITING_CLIENT)
+    fun attachments() = if (imageId != null && files.none { it.fileId == imageId }) {
+        files + TelegramAttachment(0, imageId, "prototype.png", "Прототип")
+    } else files
     fun clientSummary(): String = "$code · ${productName()}\nСтатус: ${status.label}" +
         (communicatedEstimate?.let { "\nОриентировочная стоимость: $it ₽" } ?: "") +
         (price?.takeIf { estimateAt == null && status !in setOf(OrderStatus.PENDING, OrderStatus.NEW) }?.let { "\nЦена по карточке: $it ₽" } ?: "") +
@@ -60,9 +67,11 @@ internal data class WorkOrder(
     fun managerSummary() = buildString {
         append(clientSummary())
         append("\nОтветственный: ${owner?.name ?: "не назначен"}")
+        estimateSource?.let { append("\nИсточник оценки: $it") }
         if (awaitingEstimate) append("\nДо взятия в работу сообщите клиенту ориентировочную стоимость.")
         append("\n\n")
         append(brief)
+        if (files.isNotEmpty()) append("\n\nФайлы: " + files.joinToString(", ") { it.name })
         contact?.let { append("\n\nКонтакт: $it") }
         confirmedDetails?.let { append("\n\nСогласованные параметры: $it") }
         note?.let { append("\n\nЗаметка команды: $it") }
@@ -86,17 +95,20 @@ internal class OrderBook(file: Path, private val db: LocalDatabase = LocalDataba
     }
 
     fun reserve(client: Long, dialog: String, key: String, actual: Boolean, title: String, brief: String,
-                contact: String? = null, imageId: String? = null): WorkOrder {
+                contact: String? = null, imageId: String? = null, files: List<TelegramAttachment> = emptyList()): WorkOrder {
         return db.transaction {
             findOrders("client=? AND submission=?", client, key).firstOrNull()?.let { return@transaction it }
             val number = select("SELECT COALESCE(MAX(number),0)+1 FROM orders WHERE scope=?", scope) { getLong(1) }.single()
-            write(WorkOrder(number, client, dialog, key, actual, title.take(100), brief.take(3200), contact, imageId))
+            write(WorkOrder(number, client, dialog, key, actual, title.take(100), brief.take(3200), contact, imageId, files = files))
         }
     }
 
     @Synchronized
-    fun markDelivered(number: Long): WorkOrder? = change(number) {
-        if (it.status == OrderStatus.PENDING) it.copy(status = OrderStatus.NEW) else it
+    fun markDelivered(number: Long, quote: PendingOrder? = null): WorkOrder? = change(number) {
+        if (it.status != OrderStatus.PENDING) return@change it
+        val amount = rubleEstimate(quote?.estimateRub)?.takeIf { quote?.estimateDeliveredAt != null }
+        it.copy(status = OrderStatus.NEW, communicatedEstimate = amount, estimateAt = quote?.estimateDeliveredAt?.takeIf { amount != null },
+            estimateSource = if (amount != null) "ИИ · предварительная оценка" else null)
     }
 
     @Synchronized
@@ -105,6 +117,22 @@ internal class OrderBook(file: Path, private val db: LocalDatabase = LocalDataba
     @Synchronized
     fun bySubmission(client: Long, submission: String) = db.read {
         findOrders("client=? AND submission=? AND status <> 'PENDING'", client, submission).singleOrNull()
+    }
+
+    fun attachFile(number: Long, client: Long, file: TelegramAttachment): WorkOrder? = change(number) {
+        if (it.client != client || it.status.closed || it.status == OrderStatus.PENDING) return@change null
+        if (it.files.any { saved -> saved.fileId == file.fileId }) it
+        else it.copy(files = (it.files + file).takeLast(50))
+    }
+
+    fun revise(number: Long, client: Long, draft: AiOrderDraft, files: List<TelegramAttachment>, expected: Long): WorkOrder? = change(number) {
+        if (it.client != client || !it.customerCanEdit) return@change null
+        if (it.customerRevision == draft.id) return@change it
+        if (it.updatedAt != expected) return@change null
+        val revised = "Уточнённые параметры клиента\n\n${draft.summary()}".take(3200)
+        it.copy(title = draft.product.take(100), brief = revised, files = (it.files + files).distinctBy { file -> file.fileId }.takeLast(50),
+            status = OrderStatus.NEW, price = null, communicatedEstimate = null, estimateAt = null, estimateSource = null,
+            confirmedDetails = null, customerRevision = draft.id)
     }
 
     @Synchronized

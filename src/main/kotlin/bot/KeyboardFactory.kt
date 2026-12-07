@@ -96,10 +96,16 @@ class KeyboardFactory(
         listOf(orderButton("Очистить", "pref:clear:yes"), orderButton("Отмена", "menu:settings"))
     )
 
-    fun aiChat(draftId: String? = null): InlineKeyboardMarkup = InlineKeyboardMarkup.create(buttons = buildList {
-        if (draftId != null) add(listOf(InlineKeyboardButton.CallbackData("Отправить заявку менеджеру", "$AI_CONFIRM_PREFIX$draftId")))
+    fun aiChat(draftId: String? = null, revision: Boolean = false): InlineKeyboardMarkup = InlineKeyboardMarkup.create(buttons = buildList {
+        if (draftId != null) add(listOf(InlineKeyboardButton.CallbackData(
+            if (revision) "Подтвердить изменения" else "Отправить заявку менеджеру", "$AI_CONFIRM_PREFIX$draftId")))
         add(listOf(orderButton("Менеджер", CONTACT_OPERATOR_CALLBACK), orderButton("‹ Меню", "menu:home")))
     })
+
+    fun aiQuote() = InlineKeyboardMarkup.create(
+        listOf(orderButton("Согласен, оформить", "ai:quote:accept"), orderButton("Обсудить варианты", "ai:quote:options")),
+        listOf(orderButton("Менеджер", CONTACT_OPERATOR_CALLBACK), orderButton("‹ Меню", "menu:home"))
+    )
 
     fun quoteOptions(labels: List<Pair<String, String>>): InlineKeyboardMarkup = InlineKeyboardMarkup.create(buttons = buildList {
         labels.forEach { (label, id) -> add(listOf(orderButton("Выбрать: $label", "ai:option:$id"))) }

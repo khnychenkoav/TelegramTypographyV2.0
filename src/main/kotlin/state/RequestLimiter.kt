@@ -2,7 +2,6 @@ package com.azarin.typography.state
 
 import com.azarin.typography.desktop.LocalDatabase
 import com.azarin.typography.desktop.exec
-import com.azarin.typography.desktop.select
 import java.time.Clock
 import java.time.LocalDate
 
@@ -25,5 +24,9 @@ internal class RequestLimiter(private val db: LocalDatabase, private val scope: 
         }
         lastCleanup = today
         return changed == 1
+    }
+
+    fun reset(userId: Long) = db.transaction {
+        exec("DELETE FROM limits WHERE scope=? AND chat=? AND day=?", scope, userId, LocalDate.now(clock).toString())
     }
 }

@@ -97,15 +97,27 @@ internal class DesktopWindow(private val files: AppFiles) {
     private val prices = PriceEditor(initialCatalog)
     private val localWorker = LocalWorker(files.directory, runtime.database)
     private var worker: WorkerPulse? = null
-    private val chats = ChatsPanel(runtime.chats, { runtime.startedAt != null || worker?.started != null }) { chat, body ->
+    private val attachments = AttachmentBrowser { file, destination ->
+        runtime.fileDownloads.download(files.readSettings().token, file, destination)
+    }
+    private val chats = ChatsPanel(runtime.chats, { runtime.startedAt != null || worker?.started != null }, { parent, chat ->
+        val scope = runtime.panelBook(files.readSettings().token)?.scope
+        attachments.show(parent, scope?.let { runtime.attachments.recent(it, chat) }.orEmpty())
+    }) { chat, body ->
         if (runtime.startedAt != null) runtime.sendPanelReply(chat, body) else localWorker.request(chat, body)
     }
-    private val analytics = UsagePanel(runtime.usage, runtime.chats, { runtime.panelBook(String(token.password))?.scope }) { chat ->
+    private val analytics = UsagePanel(runtime.usage, runtime.chats, { runtime.panelBook(String(token.password))?.scope }, { chat ->
         if (runtime.startedAt == null && localWorker.status() != null) localWorker.request(null, "clear-context:$chat")
         else runtime.clearPanelContext(String(token.password), chat)
-    }
+    }, { chat -> runtime.resetPanelLimits(files.readSettings().token, chat) })
     private val journal = JournalPanel(runtime.journal, ::status)
-    private val orders = OrdersPanel({ runtime.panelOrders(String(token.password)) }) { chat ->
+    private val modelJournal = AiAuditPanel(runtime.aiAudit, runtime.chats) { runtime.panelBook(files.readSettings().token)?.scope }
+    private val journals = JTabbedPane().apply {
+        addTab("Диагностика", journal)
+        addTab("Решения ИИ", modelJournal)
+        addChangeListener { if (selectedComponent == modelJournal) modelJournal.refresh() }
+    }
+    private val orders = OrdersPanel({ runtime.panelOrders(String(token.password)) }, attachments::show) { chat ->
         navigationButtons["Диалоги"]?.doClick(0)
         chats.openChat(chat)
     }
@@ -234,7 +246,7 @@ internal class DesktopWindow(private val files: AppFiles) {
             Page("Изображения", "Генерация изображений", "Подключите отдельную модель для кнопки «Придумать дизайн» в Telegram.",
                 pageBody(images.panel, card(note("OpenAI и совместимый сервер должны поддерживать /images/generations с ответом b64_json. Для GigaChat выберите модель с генерацией изображений.")))),
             Page("Прайс", "Прайс-лист", "Изменяйте ставки калькулятора или добавляйте новые позиции со своей единицей расчёта.", prices),
-            Page("Журнал", "Журнал событий", "Запуск, подключение Telegram, доставка и ошибки моделей. Отфильтруйте события по коду HTTP, источнику или номеру запроса.", journal),
+            Page("Журнал", "Журнал событий", "Диагностика подключения и доставки, запросы к моделям и действия ИИ по клиентам.", journals),
             Page("Заказы", "Заказы Telegram", "Открытые, завершённые и отменённые заказы с ответственными и контактами.", orders),
             Page("Менеджеры", "Статистика менеджеров", "Завершённые и отменённые заказы, открытые карточки и сообщения по каждому заказу.", managers),
             Page("Клиенты", "Клиенты типографии", "История обращений, заказы и внутренние заметки для команды.", clients),
@@ -474,7 +486,9 @@ internal class DesktopWindow(private val files: AppFiles) {
         if (activePage == "Менеджеры") managers.refresh()
         if (activePage == "Аналитика" && firstTick % 5 == 0) analytics.refresh()
         if (activePage == "Клиенты") clients.refresh()
-        if (activePage == "Журнал") journal.refresh()
+        if (activePage == "Журнал") {
+            if (journals.selectedComponent == modelJournal) modelJournal.refresh() else journal.refresh()
+        }
         val started = runtime.startedAt ?: worker?.started?.let(Instant::ofEpochMilli)
         val account = runtime.username ?: worker?.username
         val issue = if (runtime.startedAt == null && worker != null) worker?.issue.orEmpty() else runtime.issue

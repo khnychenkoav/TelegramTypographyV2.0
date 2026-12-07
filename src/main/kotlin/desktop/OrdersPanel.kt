@@ -13,6 +13,7 @@ import javax.swing.table.AbstractTableModel
 
 internal class OrdersPanel(
     private val loadOrders: () -> List<WorkOrder>,
+    private val openFiles: (JComponent, List<TelegramAttachment>) -> Unit,
     private val openChat: (Long) -> Unit
 ) : JPanel(BorderLayout(0, 12)) {
     private val search = field().apply {
@@ -29,6 +30,7 @@ internal class OrdersPanel(
     private var initialized = false
     private val date = DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm").withZone(ZoneId.systemDefault())
     private val open = action("Открыть чат клиента", true) { selected()?.let { openChat(it.client) } }
+    private val files = action("Вложения") { selected()?.let { openFiles(this, it.attachments()) } }
     private val state = label("Выберите заказ", 17f, true)
 
     init {
@@ -39,7 +41,7 @@ internal class OrdersPanel(
             border = BorderFactory.createEmptyBorder(0, 8, 0, 0)
             add(state, BorderLayout.NORTH)
             add(framedScroll(detail), BorderLayout.CENTER)
-            add(row(open), BorderLayout.SOUTH)
+            add(row(open, files), BorderLayout.SOUTH)
         }
         add(JSplitPane(JSplitPane.HORIZONTAL_SPLIT, framedScroll(table), sidebar).apply {
             resizeWeight = 0.63
@@ -113,6 +115,8 @@ internal class OrdersPanel(
         } ?: if (model.items.isEmpty()) "По выбранному фильтру заказов нет." else "Откройте строку, чтобы увидеть условия и контакт."
         detail.caretPosition = 0
         open.isEnabled = order != null
+        files.isEnabled = !order?.attachments().isNullOrEmpty()
+        files.text = order?.attachments()?.size?.takeIf { it > 0 }?.let { "Вложения ($it)" } ?: "Вложения"
     }
 
     private class Rows : AbstractTableModel() {

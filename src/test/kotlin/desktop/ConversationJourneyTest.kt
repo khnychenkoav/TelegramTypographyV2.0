@@ -57,7 +57,11 @@ class ConversationJourneyTest {
                           {"type":"custom","code":"lamination","quantity":"600"}
                         ]}}
                     """.trimIndent()
-                    "У меня нестандартный заказ" -> """{"reply":"Подключу менеджера.","handoff":{"reason":"Заказ сложный"}}"""
+                    "У меня нестандартный заказ" -> {
+                        if ("quote_repair" in modelHistory.first().jsonObject.getValue("content").jsonPrimitive.content)
+                            "Расскажите, какое изделие нужно и где оно будет использоваться. Подберу подходящий способ печати."
+                        else """{"reply":"Подключу менеджера.","handoff":{"reason":"Заказ сложный"}}"""
+                    }
                     "Вспомните старую беседу о пробном синем картоне, пожалуйста" -> {
                         if ("Результат разрешённого поиска" in modelHistory.first().jsonObject.getValue("content").jsonPrimitive.content)
                             "В прошлой беседе обсуждали пробный синий картон."
@@ -72,6 +76,15 @@ class ConversationJourneyTest {
                         ]}}
                     """.trimIndent()
                     "Нужно подтвердить оплату" -> """{"reply":"Подключу менеджера.","handoff":{"reason":"Нужно проверить оплату"}}"""
+                    "Измени тираж на 800" -> """
+                        {"reply":"Обновил черновик.","order":{"product":"Печать чёрно-белых постеров А3","quantity":"800 шт.","details":"А3, печать с одной стороны, готовый макет клиента"}}
+                    """.trimIndent()
+                    "Посчитайте 400 цветных открыток А6 с одной стороны на мелованной бумаге" -> """
+                        {"pricing":{"lines":[{"type":"digital_printing","code":"мелованная_200-300г","quantity":"400","sides":1,"width_mm":105,"height_mm":148}]}}
+                    """.trimIndent()
+                    "Согласен, оформляем по этой оценке." -> """
+                        {"order":{"product":"Открытки","quantity":"400 шт.","details":"А6 105×148 мм, односторонняя печать, мелованная бумага, готовый макет"}}
+                    """.trimIndent()
                     "100 штук" -> """
                         {"reply":"Подготовил черновик.","order":{"product":"наклейки","quantity":"100 шт.","details":"50×50 мм, для витрины"}}
                     """.trimIndent()
@@ -86,6 +99,7 @@ class ConversationJourneyTest {
             } else {
                 val result = when (method) {
                     "getMe" -> JsonObject(bot + ("username" to JsonPrimitive("typography_test_bot")))
+                    "copyMessage" -> buildJsonObject { put("message_id", messages.incrementAndGet()) }
                     "getUpdates" -> {
                         polls.incrementAndGet()
                         updates.poll(90, TimeUnit.MILLISECONDS)?.let { JsonArray(listOf(it)) } ?: JsonArray(emptyList())
@@ -290,11 +304,12 @@ class ConversationJourneyTest {
             input(99, client, "цена")
             assertContains(next(99).text, "Какой у вас тираж?")
             val newDialog = modelRequest()
-            assertEquals(2, newDialog.size)
+            assertTrue(newDialog.size > 2, "Режим менеджера не должен стирать контекст консультации")
             assertContains(newDialog.first().jsonObject.getValue("content").jsonPrimitive.content, "Имя для обращения: Мария")
 
             input(99, client, "У меня нестандартный заказ")
-            assertContains(next(99).text, "Подскажите, что именно нужно уточнить")
+            assertContains(next(99).text, "Подберу подходящий способ печати")
+            modelRequest()
             modelRequest()
             assertTrue(sent.isEmpty())
 
@@ -416,6 +431,69 @@ class ConversationJourneyTest {
             assertContains(confirmation.markup, "pref:clear:yes")
             tap(confirmation, posterClient, "pref:clear:yes")
             assertContains(next(100).text, "Антон")
+            val newClient = person(101, "Иван")
+            input(101, newClient, "создай заявку на изготовление тысячи постеров самых простых самых дешевых по готовому дизайну черно белых формата а3")
+            val posterDraft = next(101)
+            assertContains(posterDraft.text, "1000 чёрно-белых постеров А3")
+            assertContains(posterDraft.markup, "ai:send:")
+            input(101, newClient, "мне не надо ничего генерить у меня уже есть макет")
+            assertContains(next(101).text, "1000 чёрно-белых постеров А3")
+            assertTrue(imageCalls.isEmpty())
+            updates.add(buildJsonObject {
+                put("update_id", offsets.incrementAndGet())
+                val file = buildJsonObject {
+                    put("file_id", "poster-art")
+                    put("file_unique_id", "poster-unique")
+                    put("file_name", "poster-a3.pdf")
+                }
+                put("message", JsonObject((message(messages.incrementAndGet(), 101, newClient, "").toMutableMap().apply {
+                    remove("text")
+                    put("document", file)
+                })))
+            })
+            val savedPosterFile = next(101)
+            assertContains(savedPosterFile.text, "poster-a3.pdf")
+            tap(savedPosterFile, newClient, assertNotNull(Regex("ai:send:[A-Za-z0-9_-]+").find(savedPosterFile.markup)).value)
+            assertContains(next(101).text, "Оставьте контакт")
+            input(101, newClient, "poster@example.com")
+            assertContains(next(123).text, "1000 шт.")
+            assertContains(next(101).text, "Заявка у менеджера")
+            val newPoster = orderBook.clientOrders(101).single()
+            assertEquals("poster-a3.pdf", newPoster.attachments().single().name)
+            input(101, newClient, "Измени тираж на 800")
+            val revision = next(101)
+            assertContains(revision.text, "800 шт.")
+            assertContains(revision.markup, "Подтвердить изменения")
+            assertContains(modelRequest().first().jsonObject.getValue("content").jsonPrimitive.content, newPoster.code)
+            tap(revision, newClient, assertNotNull(Regex("ai:send:[A-Za-z0-9_-]+").find(revision.markup)).value)
+            assertContains(next(123).text, "Клиент подтвердил изменения")
+            assertContains(next(101).text, "Изменения сохранены")
+            assertContains(orderBook.clientOrders(101).single().brief, "800 шт.")
+            assertEquals(newPoster.attachments(), orderBook.clientOrders(101).single().attachments())
+            val cardClient = person(102, "Анастасия")
+            input(102, cardClient, "Посчитайте 400 цветных открыток А6 с одной стороны на мелованной бумаге")
+            val cardQuote = next(102)
+            assertContains(cardQuote.text, "3100 ₽")
+            assertContains(cardQuote.text, "другую бумагу")
+            assertContains(cardQuote.markup, "ai:quote:options")
+            modelRequest()
+            tap(cardQuote, cardClient, "ai:quote:accept")
+            val cardDraft = next(102)
+            assertContains(cardDraft.text, "3100 ₽")
+            assertContains(modelRequest().first().jsonObject.getValue("content").jsonPrimitive.content, "3100 ₽")
+            tap(cardDraft, cardClient, assertNotNull(Regex("ai:send:[A-Za-z0-9_-]+").find(cardDraft.markup)).value)
+            assertContains(next(102).text, "Оставьте контакт")
+            input(102, cardClient, "card@example.com")
+            assertContains(next(123).text, "Оценка для клиента: 3100 ₽")
+            assertContains(next(102).text, "Предварительная оценка: 3100 ₽")
+            val newCard = orderBook.clientOrders(102).single()
+            assertFalse(newCard.awaitingEstimate)
+            assertEquals("3100", newCard.communicatedEstimate)
+            val decisions = runtime.aiAudit.recent(orderBook.scope, 102).flatten()
+            assertTrue(decisions.any { it.stage == "Вызов модели" })
+            assertTrue(decisions.any { it.stage == "Расчёт по прайсу" && it.details.contains("3100 ₽") })
+            assertTrue(decisions.any { it.stage == "Заявка отправлена" && it.details.contains("3100 ₽") })
+            assertTrue(runtime.aiAudit.recent("another-bot", 102).isEmpty())
             runtime.start(settings.copy(image = ModelSettings()), PriceCatalog.defaults())
             val newPolls = polls.get() + 3
             val pollingDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(4)

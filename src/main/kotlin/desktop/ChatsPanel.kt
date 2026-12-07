@@ -15,6 +15,7 @@ import javax.swing.event.DocumentListener
 internal class ChatsPanel(
     private val archive: ChatArchive,
     private val canSend: () -> Boolean,
+    private val openFiles: (JComponent, Long) -> Unit,
     private val send: (Long, String) -> Unit
 ) : JPanel(BorderLayout(0, 10)) {
     private val list = JList<ChatClient>().apply {
@@ -27,6 +28,7 @@ internal class ChatsPanel(
         border = BorderFactory.createEmptyBorder(10, 12, 10, 12)
     }
     private val title = label("Диалог", 18f, true)
+    private val files = action("Вложения") { list.selectedValue?.let { openFiles(this, it.chatId) } }
     private val composer = area("", 3).apply { accessibleContext.accessibleName = "Ответ клиенту" }
     private val feedback = label("Выберите клиента, чтобы ответить.", 13f, color = muted)
     private val sendButton = action("Отправить", true) { sendReply() }
@@ -67,7 +69,7 @@ internal class ChatsPanel(
             preferredSize = Dimension(245, 390)
         }
         val right = JPanel(BorderLayout(0, 10)).apply {
-            add(title, BorderLayout.NORTH)
+            add(row(title, files), BorderLayout.NORTH)
             add(framedScroll(history), BorderLayout.CENTER)
             add(JPanel(BorderLayout(0, 7)).apply {
                 isOpaque = false
@@ -188,6 +190,7 @@ internal class ChatsPanel(
 
     private fun refreshHistory(goToEnd: Boolean) {
         val selection = list.selectedValue
+        files.isEnabled = selection != null
         val load = ++ticket
         if (selection == null) {
             title.text = "Диалог"

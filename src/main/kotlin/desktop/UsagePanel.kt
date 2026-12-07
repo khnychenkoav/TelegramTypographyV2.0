@@ -14,7 +14,8 @@ internal class UsagePanel(
     private val ledger: UsageLedger,
     private val archive: ChatArchive,
     private val scope: () -> String?,
-    private val clear: (Long) -> Unit
+    private val clear: (Long) -> Unit,
+    private val resetLimits: (Long) -> Unit
 ) : JPanel(BorderLayout(0, 12)) {
     private data class Target(val client: ChatClient?) {
         override fun toString() = client?.toString() ?: "Все клиенты"
@@ -28,6 +29,7 @@ internal class UsagePanel(
     private val photos = Bars("Изображения", true)
     private val progress = JProgressBar(0, 24).apply { isStringPainted = true; string = "Контекст" }
     private val reset = action("Очистить контекст") { resetSelected() }.apply { isEnabled = false }
+    private val limits = action("Сбросить лимиты") { resetSelected(limitsOnly = true) }.apply { isEnabled = false }
     private var snapshot = 0L
     private var loading = false
     private var replacing = false
@@ -38,7 +40,10 @@ internal class UsagePanel(
         add(column().apply {
             add(row(JLabel("Период"), period, JLabel("Клиент"), clients, action("Обновить") { refresh() }))
             space(8)
-            add(card(row(progress, reset, status)))
+            add(card(column().apply {
+                add(row(progress, reset, limits))
+                add(status)
+            }))
             space(8)
             add(count)
         }, BorderLayout.NORTH)
@@ -99,6 +104,7 @@ internal class UsagePanel(
         status.text = if (context == null) "Выберите клиента, чтобы увидеть его контекст."
             else "≈ ${context.estimatedTokens} токенов в сохранённых репликах"
         reset.isEnabled = context != null
+        limits.isEnabled = context != null
         val exact = data.points.sumOf { it.tokens }
         val estimated = data.points.sumOf { it.estimated }
         val generated = data.points.sumOf { it.photos }
@@ -107,15 +113,19 @@ internal class UsagePanel(
         photos.points = data.points
     }
 
-    private fun resetSelected() {
+    private fun resetSelected(limitsOnly: Boolean = false) {
         val client = selected() ?: return
-        if (JOptionPane.showConfirmDialog(this, "Очистить контекст консультации клиента «$client»?",
-                "Очистить контекст", JOptionPane.OK_CANCEL_OPTION) != JOptionPane.OK_OPTION) return
+        val title = if (limitsOnly) "Сбросить суточные лимиты" else "Очистить контекст"
+        if (JOptionPane.showConfirmDialog(this, "$title для клиента «$client»?",
+                title, JOptionPane.OK_CANCEL_OPTION) != JOptionPane.OK_OPTION) return
         reset.isEnabled = false
+        limits.isEnabled = false
         object : SwingWorker<Unit, Unit>() {
-            override fun doInBackground() = clear(client.chatId)
+            override fun doInBackground() = if (limitsOnly) resetLimits(client.chatId) else clear(client.chatId)
             override fun done() {
-                runCatching { get() }.onFailure { warn(this@UsagePanel, it.cause?.message ?: "Не удалось очистить контекст.") }
+                runCatching { get() }.onSuccess {
+                    if (limitsOnly) JOptionPane.showMessageDialog(this@UsagePanel, "Суточные лимиты клиента сброшены.")
+                }.onFailure { warn(this@UsagePanel, it.cause?.message ?: "Операция не выполнена.") }
                 refresh()
             }
         }.execute()

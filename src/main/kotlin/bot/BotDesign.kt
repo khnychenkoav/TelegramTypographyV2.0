@@ -33,7 +33,9 @@ private fun ResponseHandler.noImageProvider(bot: Bot, chatId: Long) {
 }
 
 internal fun ResponseHandler.requestDesign(bot: Bot, chatId: Long, text: String) {
+    val trace = audit.request(orders.scope, chatId, "Визуальный прототип", redactLookupData(text.take(2600)))
     if (models.imageService == null) {
+        trace("Генерация недоступна", "В панели не подключена модель изображений.")
         noImageProvider(bot, chatId)
         return
     }
@@ -42,17 +44,18 @@ internal fun ResponseHandler.requestDesign(bot: Bot, chatId: Long, text: String)
         .ifEmpty { archive.read(chatId, 8).first.filter { it.author == ChatAuthor.CLIENT && it.utc >= session.contextClearedAt }.map { it.text }.dropLast(1) }
     val request = redactLookupData(text.take(1200))
     val earlier = context.filterNot { it.startsWith("/") }.map { redactLookupData(it).take(450) }.takeLast(3)
+    rememberTurn(chatId, session.conversationHistory, text, "Клиент попросил визуальный прототип. Продолжайте учитывать изделие, условия заказа и параметры печати из предыдущих реплик.")
     val available = models.select(ModelRole.SMART)
     if (available == null) {
-        generateDesign(bot, chatId, visualPrompt(null, request, earlier), fromConsultation = true)
+        generateDesign(bot, chatId, visualPrompt(null, request, earlier), fromConsultation = true, trace = trace)
         return
     }
     val prompt = designBriefInstructions + earlier.takeIf(List<String>::isNotEmpty)?.joinToString("\n", "\n\nНедавние уточнения клиента:\n").orEmpty()
     val accepted = jobQueue.submit(LlmJob(chatId, prompt, emptyList(), request, ModelRole.SMART,
         isCurrent = { sessionManager.getSession(chatId).let {
             it.lastClientMessageId == session.lastClientMessageId && it.contextClearedAt == session.contextClearedAt
-        } }) { answer ->
-        generateDesign(bot, chatId, visualPrompt(answer, request, earlier), fromConsultation = true)
+        } }, trace = trace) { answer ->
+        generateDesign(bot, chatId, visualPrompt(answer, request, earlier), fromConsultation = true, trace = trace)
     })
     if (!accepted) {
         sendOrEditMessage(bot, chatId, "Сейчас обрабатываю другие запросы. Попробуйте попросить прототип чуть позже.",
@@ -60,15 +63,19 @@ internal fun ResponseHandler.requestDesign(bot: Bot, chatId: Long, text: String)
     }
 }
 
-internal fun ResponseHandler.generateDesign(bot: Bot, chatId: Long, prompt: String, fromConsultation: Boolean) {
+internal fun ResponseHandler.generateDesign(bot: Bot, chatId: Long, prompt: String, fromConsultation: Boolean,
+    trace: (String, String) -> Unit = audit.request(orders.scope, chatId, "Визуальный прототип", redactLookupData(prompt.take(2600)))
+) {
     val model = models.imageService ?: run { noImageProvider(bot, chatId); return }
     val previous = sessionManager.getSession(chatId)
     val buttons = if (fromConsultation && previous.mode == UserMode.LLM_CHAT) keyboardFactory.aiChat() else keyboardFactory.buildMainMenu()
     if (!requestLimiter.isAllowed(chatId, LimitType.IMAGE_GENERATION)) {
+        trace("Лимит генерации", "Суточная квота клиента исчерпана. Модель изображений не вызвана.")
         sendOrEditMessage(bot, chatId, textProvider.get("image_gen.limit_reached"), buttons, editPrevious = false)
         return
     }
     val creativeOrder = CreativeOrderData(imagePrompt = prompt)
+    trace("Запрос к модели изображений", redactLookupData(prompt.take(1600)))
     sessionManager.updateSession(chatId, previous.copy(
         mode = if (fromConsultation) previous.mode else UserMode.MAIN_MENU, creativeOrder = creativeOrder
     ))
@@ -91,6 +98,7 @@ internal fun ResponseHandler.generateDesign(bot: Bot, chatId: Long, prompt: Stri
         val afterWork = sessionManager.getSession(chatId)
         if (afterWork.creativeOrder !== creativeOrder || afterWork.contextClearedAt != previous.contextClearedAt) return@launch
         if (image == null) {
+            trace("Ошибка генерации", "Модель не вернула изображение.")
             metrics.add(Metric.AI_ERRORS)
             sendOrEditMessage(bot, chatId, "Не получилось создать прототип. Попробуйте чуть позже или напишите, как хотите уточнить идею.",
                 buttons, editPrevious = false, markdown = false)
@@ -102,12 +110,18 @@ internal fun ResponseHandler.generateDesign(bot: Bot, chatId: Long, prompt: Stri
         val sent = bot.sendPhoto(ChatId.fromId(chatId), TelegramFile.ByByteArray(image, "generated_idea.png"),
             caption = caption, replyMarkup = keyboardFactory.buildAfterImageGenMenu().takeIf { ownsControls }).first?.body()?.result
         if (sent == null) {
+            trace("Ошибка доставки", "Изображение создано, Telegram его не принял.")
             metrics.add(Metric.DELIVERY_ERRORS)
             sendOrEditMessage(bot, chatId, "Прототип готов, но Telegram не принял изображение. Попробуйте чуть позже.",
                 buttons, editPrevious = false, markdown = false)
             return@launch
         }
         val current = sessionManager.getSession(chatId)
+        sent.photo?.lastOrNull()?.let {
+            runCatching { attachments.store(orders.scope, chatId, com.azarin.typography.desktop.TelegramAttachment(
+                sent.messageId, it.fileId, "prototype-${sent.messageId}.jpg", "Прототип", prompt.take(350)
+            )) }.onFailure { journal.warning("Вложения", "Не удалось записать прототип в архив.") }
+        }
         if (current.creativeOrder !== creativeOrder) return@launch
         creativeOrder.generatedImageId = sent.photo?.lastOrNull()?.fileId
         val keepNewControls = !ownsControls || current.lastClientMessageId != progressClientMessage ||
@@ -123,6 +137,7 @@ internal fun ResponseHandler.generateDesign(bot: Bot, chatId: Long, prompt: Stri
             lastBotMessageWasPhoto = !keepNewControls || current.lastBotMessageWasPhoto
         ))
         archiveMessage(chatId, ChatAuthor.BOT, caption)
+        trace("Прототип отправлен", caption)
         if (sessionManager.getSession(chatId).mode == UserMode.LLM_CHAT) rememberTurn(chatId, current.conversationHistory,
             "Запрос на прототип", "Отправил первый визуальный прототип. Описание: ${prompt.take(500)}")
     }

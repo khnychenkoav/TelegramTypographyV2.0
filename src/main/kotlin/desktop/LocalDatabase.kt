@@ -43,6 +43,9 @@ internal class LocalDatabase(directory: Path) : AutoCloseable {
                 scope TEXT, chat INTEGER, category TEXT, day TEXT, count INTEGER, PRIMARY KEY(scope,chat,category,day))""")
             exec("CREATE INDEX IF NOT EXISTS limits_day ON limits(day)")
             exec("CREATE TABLE IF NOT EXISTS dialog_state (scope TEXT, kind TEXT, chat INTEGER, payload TEXT, PRIMARY KEY(scope,kind,chat))")
+            exec("""CREATE TABLE IF NOT EXISTS telegram_files (
+                scope TEXT, chat INTEGER, message INTEGER, at INTEGER, payload TEXT, PRIMARY KEY(scope,chat,message)
+            )""")
             exec("CREATE TABLE IF NOT EXISTS client_notes (chat INTEGER PRIMARY KEY, detail TEXT NOT NULL)")
             exec("""CREATE TABLE IF NOT EXISTS manager_remarks (
                 id INTEGER PRIMARY KEY, scope TEXT NOT NULL, manager INTEGER NOT NULL, client INTEGER, order_number INTEGER,
@@ -66,6 +69,13 @@ internal class LocalDatabase(directory: Path) : AutoCloseable {
             exec("""CREATE TABLE IF NOT EXISTS model_usage (
                 scope TEXT, at INTEGER, chat INTEGER, tokens INTEGER DEFAULT 0, estimated INTEGER DEFAULT 0, photos INTEGER DEFAULT 0)""")
             exec("CREATE INDEX IF NOT EXISTS model_usage_period ON model_usage(scope,at)")
+            exec("""CREATE TABLE IF NOT EXISTS ai_audit (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, scope TEXT NOT NULL, request TEXT NOT NULL, chat INTEGER NOT NULL,
+                at INTEGER NOT NULL, stage TEXT NOT NULL, details TEXT NOT NULL
+            )""")
+            exec("CREATE INDEX IF NOT EXISTS ai_audit_scope ON ai_audit(scope,id)")
+            exec("CREATE INDEX IF NOT EXISTS ai_audit_client ON ai_audit(scope,chat,id)")
+            exec("CREATE INDEX IF NOT EXISTS ai_audit_date ON ai_audit(at)")
         }
     }
 

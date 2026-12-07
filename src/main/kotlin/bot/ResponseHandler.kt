@@ -75,7 +75,8 @@ internal class ResponseHandler(
     internal val inbox = ManagerInbox(operatorChat, orders.scope, telegramToken(settings.token).orEmpty(), apiAddress,
         database, ::displayName) { journal.warning("Приёмная", it) }
     internal val discussion = OrderDiscussion(orders, database)
-    internal val care = ClientCare(operatorChat, orders, archive, customerRecords, jobQueue, journal, support::token, inbox) { bot, chat, text ->
+    internal val audit = com.azarin.typography.desktop.AiAudit(database)
+    internal val care = ClientCare(operatorChat, orders, archive, customerRecords, jobQueue, journal, audit, support::token, inbox) { bot, chat, text ->
         val session = sessionManager.getSession(chat)
         if (session.mode == UserMode.AWAITING_OPERATOR_QUERY) {
             sessionManager.updateSession(chat, session.copy(mode = UserMode.MAIN_MENU))
@@ -93,15 +94,19 @@ internal class ResponseHandler(
     internal val customPrices = CustomPriceHandler(catalog.customItems, database, orders.scope)
     internal val aiChoices = dialogState("ai-choices", MapSerializer(String.serializer(), AiOrderDraft.serializer()))
     internal val aiDrafts = dialogState("ai-draft", AiOrderDraft.serializer())
+    internal val aiOffers = dialogState("ai-quote-offer", AiQuoteOffer.serializer())
     internal val pricing = AiPricing(catalog, priceListProvider, calculatorService, settings.flows)
     internal val aiPrompt = "${consultationPrompt(settings)}\n\n${pricing.guide}" +
-        "\n\nСценарии заявок в меню «Услуги и заявки» (наличие сценария не означает наличие тарифа):\n" +
+        "\n\nСценарии заявок в меню «Услуги и цены → Каталог услуг» (наличие сценария не означает наличие тарифа):\n" +
         settings.flows.groupBy { it.menuCategory }.entries.joinToString("\n") { (category, flows) ->
             "${category.title}: ${flows.joinToString { it.name }}"
         }
     internal val handoffContexts = dialogState("handoff", String.serializer())
     internal val repeatPreviews = dialogState("repeat-preview", PendingOrder.serializer())
     internal val pendingOrders = dialogState("pending-order", PendingOrder.serializer())
+    internal val attachments = com.azarin.typography.desktop.AttachmentArchive(database)
+    internal val editOrder = dialogState("customer-order-edit", Long.serializer())
+    internal val replyFile = dialogState("reply-file", Long.serializer())
     private val editingName = dialogState("edit-customer-name", Boolean.serializer())
     internal val askedName = dialogState("asked-name", Boolean.serializer())
     fun startReminders(bot: Bot) = scope.launch {
@@ -143,7 +148,7 @@ internal class ResponseHandler(
         val UNVERIFIED_MONEY = Regex("""(?iu)\d[\d\s.,\u00a0]*(?:₽|руб\.?|\bр\.)""")
         val HUMAN_REQUEST = Regex("""(?iu)(?:^|[\s,.!?])(?:позов(?:ите|и)|подключ(?:ите|и)|дайте|нужен|нужна|хочу\s+(?:поговорить|пообщаться)\s+с)\s+(?:пожалуйста,?\s+|мне\s+|живого\s+|живым\s+)*(?:менеджер|оператор|человек)\p{L}*""")
         val HUMAN_REQUIRED = Regex("""(?iu)претензи|жалоб|брак|возврат|подтверд\p{L}*.{0,30}оплат|статус.{0,30}заказ|где.{0,20}мой заказ|оплат\p{L}*.{0,20}не прош""")
-        val GENERIC_QUOTE = Regex("""(?iu)уточните.{0,30}изделие\s+и\s+тираж|что.{0,25}напечатать.{0,25}(?:тираж|количество)""")
+        val GENERIC_QUOTE = Regex("""(?isu)уточните.{0,30}изделие\s+и\s+тираж|что.{0,25}напечатать.{0,25}(?:тираж|количество)|(?:что\s+за|какое)\s+изделие.{0,100}(?:тираж|количество)""")
         val NO_HANDOFF = Regex("""(?iu)(?:не|без)\s+(?:надо\s+|нужно\s+)?(?:зов\p{L}*\s+|подключ\p{L}*\s+)?(?:менеджер|оператор|человек)""")
         val ORDER_INTENT = Regex("хочу заказать|мне нужно|нужно напечатать|оформите|сделайте|срочно", RegexOption.IGNORE_CASE)
     }
@@ -218,7 +223,7 @@ internal class ResponseHandler(
         archiveClient(env.message)
         discussion.clear(chatId)
         closeByCustomer(env.bot, chatId)
-        resetConversation(chatId, UserSession(userId = user.id, name = displayName(chatId),
+        resetConversation(chatId, sessionManager.getSession(chatId).copy(userId = user.id, name = displayName(chatId),
             lastClientMessageId = env.message.messageId))
         val welcome = "Здравствуйте! Вы в типографии «${settings.shop}».\n\n${settings.greeting}"
         sendPhotoMessage(env.bot, chatId, ArtworkSlot.WELCOME, welcome, keyboardFactory.buildMainMenu(), markdown = false)
@@ -277,6 +282,7 @@ internal class ResponseHandler(
         editingName.forget(chatId)
         pendingOrders.remove(chatId)
         repeatPreviews.remove(chatId)
+        editOrder.forget(chatId)
         retrievedFacts.remove(chatId)
         handoffContexts.remove(chatId)
         askedName.remove(chatId)
@@ -284,8 +290,10 @@ internal class ResponseHandler(
         customPrices.clear(chatId)
         aiChoices.remove(chatId)
         aiDrafts.remove(chatId)
+        aiOffers.forget(chatId)
+        val history = synchronized(session.conversationHistory) { session.conversationHistory.toMutableList() }
         sessionManager.updateSession(chatId, session.copy(mode = UserMode.MAIN_MENU,
-            conversationHistory = mutableListOf(), currentCalculation = null, quotedTotal = null, creativeOrder = null))
+            conversationHistory = history, currentCalculation = null, quotedTotal = null, creativeOrder = null))
     }
 
     fun clearAiContext(chatId: Long) {
@@ -302,6 +310,7 @@ internal class ResponseHandler(
         when (data) {
             "menu:home", "menu:shop", "menu:talk" -> {
                 editingName.forget(chat)
+                editOrder.forget(chat)
                 flows.clear(chat)
                 customPrices.clear(chat)
                 val current = sessionManager.getSession(chat)
@@ -344,6 +353,11 @@ internal class ResponseHandler(
             lastClientMessageId = maxOf(session.lastClientMessageId, message.messageId)
         ))
         archiveClient(message)
+        replyFile.forget(chatId)
+        message.replyToMessage?.let { reference ->
+            if (reference.from?.id == chatId || reference.from?.id == botId) rememberAttachment(chatId, reference)
+            if (attachments.find(orders.scope, chatId, reference.messageId) != null) replyFile[chatId] = reference.messageId
+        }
         if (editingName[chatId] == true && message.text != null) {
             val name = likelyName(message.text.orEmpty())
             if (name == null) sendOrEditMessage(env.bot, chatId, "Введите имя словами. Например, Анна или Анна Петрова.",
@@ -362,11 +376,58 @@ internal class ResponseHandler(
             return
         }
         if (message.text?.let { care.customerConcern(env.bot, chatId, it, attached) } == true) return
-        if (support.isOpen(chatId) && !care.waiting(chatId) && pendingOrders[chatId] == null) {
+        if (!support.isOpen(chatId) && message.text?.let(::pausesQuote) == true && (aiOffers[chatId] != null || aiDrafts[chatId] != null)) {
+            aiOffers.forget(chatId)
+            aiDrafts.forget(chatId)
+            pendingOrders.forget(chatId)
+            rememberTurn(chatId, session.conversationHistory, message.text.orEmpty(), "Клиент отложил оформление, заявка не отправлена.")
+            sendOrEditMessage(env.bot, chatId, "Хорошо, отложим оформление. Когда захотите вернуться к расчёту или обсудить другой вариант, просто напишите.",
+                keyboardFactory.aiChat(), editPrevious = false)
+            return
+        }
+        if (message.text?.let { requestOrderRevision(env.bot, chatId, it, attached) } == true) return
+        if (message.text != null && editOrder[chatId] != null) {
+            requestAi(env.bot, chatId, message.text.orEmpty(), ModelRole.SMART)
+            return
+        }
+        if (support.isOpen(chatId) && !care.waiting(chatId) && pendingOrders[chatId] == null && (editOrder[chatId] == null || message.text == null)) {
             handleSupportMessage(env)
             return
         }
-        val designBrief = message.text ?: message.caption
+        val cancellation = message.text?.takeIf {
+            Regex("""(?iu)отмен(?:ить|ите|и)\s+(?:(?:этот|мой)\s+)?заказ""").containsMatchIn(it) &&
+                !Regex("""(?iu)не\s+(?:надо\s+|нужно\s+)?отмен""").containsMatchIn(it)
+        }
+        if (cancellation != null && pendingOrders[chatId] == null) {
+            val id = orderCode.find(cancellation)?.groupValues?.get(1)?.toLongOrNull() ?: discussion.current(chatId)?.number
+            val record = id?.let(orders::get)?.takeIf { it.client == chatId && it.isOrder }
+            if (record != null && !record.status.closed) {
+                discussion.select(record)
+                handoff(env.bot, chatId, "Клиент просит отменить ${record.code}. Проверьте стадию заказа.", cancellation)
+            } else clientOrderList(env.bot, chatId, 0)
+            return
+        }
+        val savedFile = if (message.text == null) attachments.find(orders.scope, chatId, message.messageId) else null
+        val pending = pendingOrders[chatId]
+        if (savedFile != null && pending != null) {
+            pendingOrders[chatId] = pending.copy(files = (pending.files + savedFile).distinctBy { it.fileId }.takeLast(8))
+            sendOrEditMessage(env.bot, chatId, "Файл «${savedFile.name}» добавлен к заявке. Для отправки оставьте контакт.",
+                keyboardFactory.orderContact(telegramUsername(chatId)), editPrevious = false)
+            return
+        }
+        if (savedFile != null && session.mode == UserMode.LLM_CHAT) {
+            val draft = aiDrafts[chatId]
+            if (draft != null) aiDrafts[chatId] = draft.copy(files = (draft.files + savedFile.message).distinct().takeLast(8))
+            rememberTurn(chatId, session.conversationHistory,
+                "Клиент прислал файл ${savedFile.message}: ${savedFile.name}. ${savedFile.caption}", "Файл сохранён в консультации.")
+            if (savedFile.caption.isNotBlank()) {
+                replyFile[chatId] = savedFile.message
+                requestAi(env.bot, chatId, savedFile.caption, ModelRole.SMART)
+            } else sendOrEditMessage(env.bot, chatId, "Файл «${savedFile.name}» сохранён. Напишите, для какого изделия он нужен, если это новый проект.",
+                keyboardFactory.aiChat(draft?.id, revision = draft?.revision != null), editPrevious = false)
+            return
+        }
+        val designBrief = message.text
         if (designBrief != null && session.mode != UserMode.AWAITING_IMAGE_GENERATION_PROMPT && requestsDesign(designBrief)) {
             requestDesign(env.bot, chatId, designBrief)
             return
@@ -400,7 +461,6 @@ internal class ResponseHandler(
     fun onTextMessage(env: TextHandlerEnvironment) {
         val chatId = env.message.chat.id
         val text = env.message.text.orEmpty()
-        aiDrafts.remove(chatId)
         if (flows.text(chatId, text) { body, buttons -> showFlow(env.bot, chatId, body, buttons) }) return
         if (customPrices.text(chatId, text, { body, buttons -> showFlow(env.bot, chatId, body, buttons) }) {
             metrics.add(Metric.QUOTES)
@@ -545,6 +605,7 @@ internal class ResponseHandler(
             callbackData.startsWith("order:history:") -> callbackData.substringAfterLast(':').toIntOrNull()?.let { clientOrderList(env.bot, chatId, it) }
             callbackData.startsWith("order:card:") -> callbackData.substringAfterLast(':').toLongOrNull()?.let { showClientOrder(env.bot, chatId, it) }
             callbackData.startsWith("order:manager:") -> callbackData.substringAfterLast(':').toLongOrNull()?.let { contactForOrder(env.bot, chatId, it) }
+            callbackData.startsWith("order:edit:") -> callbackData.substringAfterLast(':').toLongOrNull()?.let { startOrderRevision(env.bot, chatId, it) }
             callbackData.startsWith("order:repeat:") -> callbackData.substringAfterLast(':').toLongOrNull()?.let { repeatOrder(env.bot, chatId, it) }
             callbackData == "order:repeat-confirm" -> repeatPreviews.remove(chatId)?.let { beginOrder(env.bot, chatId, it) }
             callbackData == "order:repeat-ai" -> continueRepeatWithAi(env.bot, chatId)
@@ -552,6 +613,11 @@ internal class ResponseHandler(
             callbackData == KeyboardFactory.ORDER_USE_USERNAME ->
                 telegramUsername(chatId)?.let { submitOrderContact(env.bot, chatId, it) }
             callbackData.startsWith("ai:option:") -> selectPricingOption(env.bot, chatId, callbackData.substringAfterLast(':'))
+            callbackData == "ai:quote:accept" && aiOffers[chatId] != null ->
+                requestAi(env.bot, chatId, "Согласен, оформляем по этой оценке.", ModelRole.SMART, acceptOffer = true)
+            callbackData == "ai:quote:options" && aiOffers[chatId] != null ->
+                sendOrEditMessage(env.bot, chatId, "Что хотите изменить? Например, можно сравнить бумагу и отделку, улучшить внешний вид, изменить тираж или уложиться в определённую сумму.",
+                    keyboardFactory.aiChat(), editPrevious = false)
             callbackData.startsWith(KeyboardFactory.AI_CONFIRM_PREFIX) ->
                 confirmAiOrder(env.bot, chatId, callbackData.removePrefix(KeyboardFactory.AI_CONFIRM_PREFIX))
             callbackData == KeyboardFactory.SUPPORT_CLOSE -> finishCustomerDialog(env.bot, chatId)
@@ -693,12 +759,31 @@ internal class ResponseHandler(
         if (message.chat.type != "private") return
         val user = message.from ?: return
         val name = listOfNotNull(user.firstName, user.lastName).joinToString(" ")
+        rememberAttachment(message.chat.id, message)
         val content = message.text ?: listOfNotNull(
             message.document?.let { "Файл: ${it.fileName ?: "документ"}" }
                 ?: if (message.photo.isNullOrEmpty()) "Вложение Telegram" else "Фото",
             message.caption
         ).joinToString("\n")
         archiveMessage(message.chat.id, ChatAuthor.CLIENT, content, ChatClient(message.chat.id, name, user.username.orEmpty()))
+    }
+
+    private fun rememberAttachment(chat: Long, message: Message) {
+        val caption = message.caption.orEmpty()
+        val prototype = message.from?.id == botId && caption.startsWith("Первый визуальный прототип")
+        if (message.from?.id == botId && !prototype) return
+        val file = message.document?.let {
+            com.azarin.typography.desktop.TelegramAttachment(message.messageId, it.fileId, it.fileName ?: "document", "Файл", message.caption.orEmpty())
+        } ?: message.photo?.lastOrNull()?.let {
+            val name = if (prototype) "prototype" else "photo"
+            com.azarin.typography.desktop.TelegramAttachment(message.messageId, it.fileId, "$name-${message.messageId}.jpg",
+                if (prototype) "Прототип" else "Фото", caption)
+        }
+        if (file != null) runCatching {
+            if (attachments.find(orders.scope, chat, message.messageId) == null)
+                attachments.store(orders.scope, chat, file.copy(at = message.date.toLong() * 1000))
+        }
+            .onFailure { journal.warning("Вложения", "Не удалось записать файл в архив.") }
     }
 
     internal fun archiveMessage(chatId: Long, author: ChatAuthor, body: String, client: ChatClient? = null) {

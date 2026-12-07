@@ -27,6 +27,7 @@ class BotRuntime(private val directory: Path, private val apiAddress: String = "
     internal val database = LocalDatabase(directory)
     internal val customers = CustomerRecords(database)
     internal val usage = UsageLedger(database)
+    internal val aiAudit = AiAudit(database)
     val users = UserRepository(directory.resolve("users.txt").toString())
     internal val journal = DiagnosticJournal(
         directory.resolve(if (headless) "worker-journal.json" else "journal.json"),
@@ -42,6 +43,8 @@ class BotRuntime(private val directory: Path, private val apiAddress: String = "
     }
     private val requestErrors = mutableMapOf<String, Pair<String, Instant>>()
     val chats = ChatArchive(directory.resolve("chats"), database)
+    internal val attachments = AttachmentArchive(database)
+    internal val fileDownloads = TelegramFileDownload(apiAddress, directory)
 
     @Volatile var startedAt: Instant? = null
         private set
@@ -184,6 +187,12 @@ class BotRuntime(private val directory: Path, private val apiAddress: String = "
             val scope = panelBook(token)?.scope ?: throw OperationMessage("Сначала настройте токен Telegram.")
             SessionManager(database, scope).clearAiContext(chat)
         }
+    }
+
+    internal fun resetPanelLimits(token: String, chat: Long) {
+        val scope = panelBook(token)?.scope ?: throw OperationMessage("Сначала настройте токен Telegram.")
+        RequestLimiter(database, scope).reset(chat)
+        journal.info("Лимиты", "Суточные лимиты выбранного клиента сброшены.")
     }
 
     internal fun sendPanelReply(chatId: Long, text: String) {

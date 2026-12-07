@@ -1,6 +1,7 @@
 package com.azarin.typography.bot
 
 import com.azarin.typography.desktop.LocalDatabase
+import com.azarin.typography.desktop.TelegramAttachment
 import com.azarin.typography.desktop.exec
 import com.azarin.typography.desktop.select
 import com.github.kotlintelegrambot.Bot
@@ -150,6 +151,10 @@ internal class ManagerInbox(
         if (thread == null) return bot.sendPhoto(ChatId.fromId(group), TelegramFile.ByFileId(image)).first?.body()?.result != null
         return routed(client, thread, "sendPhoto") { put("photo", image) }.body != null
     }
+
+    fun file(bot: Bot, client: Long, file: TelegramAttachment): Boolean =
+        if (file.message > 0) copy(bot, client, file.message) != null
+        else photo(bot, client, file.fileId)
 
     private fun routed(client: Long, thread: Long, method: String, content: JsonObjectBuilder.() -> Unit): Result {
         fun send(target: Long?) = call(method, buildJsonObject {

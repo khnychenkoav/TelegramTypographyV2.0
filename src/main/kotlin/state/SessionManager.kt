@@ -61,7 +61,8 @@ class SessionManager internal constructor(private val db: LocalDatabase?, privat
             store.transaction {
                 exec("INSERT OR REPLACE INTO sessions VALUES (?,?,?)", scope, chat, AppFiles.json.encodeToString(current))
                 exec("""DELETE FROM dialog_state WHERE scope=? AND chat=? AND kind IN (
-                    'quote-order-parameters','retrieved-facts','handoff','asked-name','ai-choices','ai-draft','repeat-preview'
+                    'quote-order-parameters','retrieved-facts','handoff','asked-name','ai-choices','ai-draft','repeat-preview',
+                    'customer-order-edit','reply-file','ai-quote-offer'
                 )""", scope, chat)
             }
         }
