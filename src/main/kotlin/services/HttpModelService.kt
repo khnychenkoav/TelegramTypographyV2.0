@@ -25,6 +25,7 @@ import javax.net.ssl.TrustManagerFactory
 import javax.net.ssl.X509TrustManager
 
 class ModelHttpException(val status: Int) : IllegalStateException("Сервис модели вернул HTTP $status.")
+private class BuiltInContextExceeded : IllegalStateException("Запрос превышает размер контекста встроенной модели.")
 
 data class ModelAttempt(val operation: String, val provider: Provider, val id: String, val attempt: Int,
                         val durationMs: Long, val failure: Exception? = null, val retry: Boolean = false)
@@ -60,9 +61,15 @@ class HttpModelService(
     override suspend fun generateWithHistory(
         systemPrompt: String, history: List<Pair<String, String>>, newUserPrompt: String, onUsage: (TokenUsage) -> Unit
     ): String = retryModel("Ответ модели") {
-        val messages = listOf("system" to systemPrompt) +
-            history.flatMap { listOf("user" to it.first, "assistant" to it.second) } + ("user" to newUserPrompt)
-        complete(messages, onUsage = onUsage)
+        fun withHistory(turns: List<Pair<String, String>>) = listOf("system" to systemPrompt) +
+            turns.flatMap { listOf("user" to it.first, "assistant" to it.second) } + ("user" to newUserPrompt)
+        try {
+            complete(withHistory(history), onUsage = onUsage)
+        } catch (overflow: BuiltInContextExceeded) {
+            if (history.isEmpty()) throw overflow
+            // Retry once without extra chat turns, never discard pricing instructions or the new question.
+            complete(withHistory(emptyList()), onUsage = onUsage)
+        }
     }
 
     override suspend fun generateImage(prompt: String, onUsage: (TokenUsage) -> Unit): ByteArray? {
@@ -125,6 +132,10 @@ class HttpModelService(
         val payload = buildJsonObject {
             put("model", settings.model)
             put("stream", false)
+            if (settings.builtIn) {
+                put("max_tokens", 512)
+                putJsonObject("chat_template_kwargs") { put("enable_thinking", false) }
+            }
             if (image) put("function_call", "auto")
             putJsonArray("messages") {
                 messages.forEach { (role, message) ->
@@ -191,6 +202,13 @@ class HttpModelService(
 
     private fun sendJson(request: HttpRequest): JsonObject {
         val response = client.send(request, HttpResponse.BodyHandlers.ofString())
+        if (settings.builtIn && response.statusCode() == 400) {
+            val kind = runCatching {
+                Json.parseToJsonElement(response.body()).jsonObject["error"]?.jsonObject
+                    ?.get("type")?.jsonPrimitive?.contentOrNull
+            }.getOrNull()
+            if (kind == "exceed_context_size_error") throw BuiltInContextExceeded()
+        }
         checkStatus(response.statusCode())
         return Json.parseToJsonElement(response.body()).jsonObject
     }
