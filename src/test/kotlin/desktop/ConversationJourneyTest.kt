@@ -403,7 +403,7 @@ class ConversationJourneyTest {
             input(100, posterClient, "Сколько будет стоить мой заказ?")
             val question = next(100).text
             assertContains(question, "Постер · 3 шт.")
-            assertContains(question, "Какого размера")
+            assertContains(question, "Какой формат")
             assertFalse(question.contains("змей"))
             input(100, posterClient, "Квадратные хочу, 50 на 50 размер в сантиметрах")
             val large = next(100).text
@@ -498,7 +498,7 @@ class ConversationJourneyTest {
             input(103, keyringClient, "срочно заказ на 30 брелоков самых дешевых из акрила, макет готовый у меня есть")
             val initialKeyring = next(103).text
             assertContains(initialKeyring, "30 акриловых брелоков")
-            assertContains(initialKeyring, "акрил 3 мм")
+            assertContains(initialKeyring, "3 мм")
             input(103, keyringClient, "самый дешевый но чтоб адекватно выглядело подбери")
             val keyring = next(103).text
             assertContains(keyring, "30 акриловых брелоков")
@@ -509,6 +509,18 @@ class ConversationJourneyTest {
             assertContains(limited, "Бюджет — до 2000 ₽")
             assertContains(limited, "С печатью в указанный бюджет по прайсу не укладываемся")
             assertContains(limited, "нет колец и сборки")
+            val leaflets = person(104, "Ольга")
+            input(104, leaflets, "Оформи новый заказ на 50 цветных листовок А5 с двух сторон по готовому макету.")
+            val leafletDraft = next(104)
+            assertContains(leafletDraft.text, "50 цветных листовок А5")
+            assertContains(leafletDraft.text, "Печать с двух сторон")
+            assertContains(leafletDraft.text, "Ориентировочная стоимость")
+            assertTrue(modelCalls.isEmpty())
+            tap(leafletDraft, leaflets, assertNotNull(Regex("ai:send:[A-Za-z0-9_-]+").find(leafletDraft.markup)).value)
+            assertContains(next(104).text, "Оставьте контакт")
+            input(104, leaflets, "leaflets@example.com")
+            assertContains(next(123).text, "Оценка для клиента")
+            assertContains(next(104).text, "Менеджер проверит параметры")
             runtime.start(settings.copy(image = ModelSettings()), PriceCatalog.defaults())
             val newPolls = polls.get() + 3
             val pollingDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(4)

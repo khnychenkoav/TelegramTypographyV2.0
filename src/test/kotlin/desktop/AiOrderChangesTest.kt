@@ -6,6 +6,10 @@ import com.azarin.typography.bot.OrderOwner
 import com.azarin.typography.bot.OrderStatus
 import com.azarin.typography.bot.draftQuestion
 import com.azarin.typography.bot.requestsDesign
+import com.azarin.typography.bot.ProjectFacts
+import com.azarin.typography.bot.Product
+import com.azarin.typography.bot.paperPrintRequest
+import com.azarin.typography.bot.cuttingBudgetRequest
 import com.azarin.typography.state.LimitType
 import com.azarin.typography.state.RequestLimiter
 import java.nio.file.Files
@@ -39,6 +43,40 @@ class AiOrderChangesTest {
         assertContains(assertNotNull(draftQuestion(poster, listOf("Сделай макет и напечатай 30 плакатов А3 на бумаге"))), "обе услуги")
         val flyers = AiOrderDraft("Листовки", "500 шт.", "А5, односторонняя печать, мелованная бумага")
         assertNull(draftQuestion(flyers, listOf("Сравните 500 и 1000 штук листовок А5, печать с одной стороны на бумаге"), comparison = true))
+    }
+
+    @Test
+    fun readyArtworkUsesTheRequestedFormatAndDoesNotCarryBudgetAcrossProjects() {
+        val old = "Нужны 30 брелоков из акрила, бюджет до двух тысяч."
+        val text = "Оформи новый заказ на 50 цветных листовок А5 с двух сторон по готовому макету."
+        val project = ProjectFacts.read(text, listOf(old))
+        val print = assertNotNull(paperPrintRequest(text, project))
+        assertNull(project.budget)
+        assertEquals(Product.LEAFLETS, print.product)
+        assertEquals(50, print.quantity)
+        assertEquals(2, print.sides)
+        assertEquals(148.0, print.dimensions.widthMm)
+        assertFalse(print.monochrome)
+        val followUp = "Макет у меня уже есть, генерировать не нужно."
+        assertEquals(print, paperPrintRequest(followUp, ProjectFacts.read(followUp, listOf(text))))
+
+        val changes = "Оформи печать плакатов А2, но сначала сделай макет с нуля."
+        assertNull(paperPrintRequest(changes, ProjectFacts.read(changes,
+            listOf("Оформи 5 цветных плакатов А2 по готовому макету."))))
+        val mixed = "Оформи 40 цветных постеров А3 и 50 листовок по готовому макету."
+        assertNull(paperPrintRequest(mixed, ProjectFacts.read(mixed, emptyList())))
+    }
+
+    @Test
+    fun cuttingUsesMaterialAndGeometryFromTheNewProject() {
+        val text = "Подбери способ вырезать 12 табличек из фанеры, размер 20×30 см, только резка."
+        val cut = assertNotNull(cuttingBudgetRequest(text, ProjectFacts.read(text, listOf("30 брелоков из акрила до 2000 ₽"))))
+        assertEquals("plywood_", cut.materialPrefix)
+        assertEquals(12, cut.quantity)
+        assertEquals(200.0, cut.dimensions?.widthMm)
+        assertEquals(300.0, cut.dimensions?.heightMm)
+        assertNull(cut.budget)
+        assertTrue(cut.noPrint)
     }
 
     @Test

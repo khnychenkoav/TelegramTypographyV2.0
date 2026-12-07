@@ -64,31 +64,44 @@ internal fun ResponseHandler.requestAi(bot: Bot, chatId: Long, text: String, rol
     val files = referenceFiles(chatId, session.contextClearedAt)
     val replyTo = replyFile[chatId]
     val recentInputs = recentClientText(chatId).filterNot { it.startsWith("/") }.takeLast(6)
-    val budget = (recentInputs + text).mapNotNull(::customerBudget).lastOrNull()
+    val project = ProjectFacts.read(text, recentInputs)
+    val budget = project.budget
     val delegated = delegatesChoices(text)
-    val keyringQuote = acrylicKeyringRequest(text, recentInputs)?.let(pricing::acrylicKeyringOptions)
-    if (keyringQuote != null) {
+    val cuttingQuote = cuttingBudgetRequest(text, project)?.takeIf { editing == null }?.let(pricing::cuttingOptions)
+    if (cuttingQuote != null) {
         aiOffers.forget(chatId)
         aiDrafts.forget(chatId)
-        metrics.add(Metric.QUOTES)
-        rememberTurn(chatId, history, text, keyringQuote)
-        trace("Сравнение по прайсу", "Запрос: бюджетные акриловые брелоки. Сравнил резку с резкой и печатью. Для комплектующих суммы не подтверждены.")
-        val sent = sendOrEditMessage(bot, chatId, keyringQuote, keyboardFactory.aiChat(), editPrevious = false)
-        trace(if (sent) "Отправлено клиенту" else "Ошибка доставки", keyringQuote)
+        if (cuttingQuote.contains('₽')) metrics.add(Metric.QUOTES)
+        rememberTurn(chatId, history, text, cuttingQuote)
+        trace("Сравнение по прайсу", cuttingQuote.substringBefore("\n\n"))
+        val sent = sendOrEditMessage(bot, chatId, cuttingQuote, keyboardFactory.aiChat(), editPrevious = false)
+        trace(if (sent) "Отправлено клиенту" else "Ошибка доставки", cuttingQuote)
         return
     }
-    val poster = posterRequest(text, recentInputs)
-    if (poster != null) {
-        val (product, amount) = poster
-        val quote = pricing.quotePaperPoster(OrderParametersInChat(0, "Постеры", amount, 297.0, 420.0, "бумага", true))
+    val print = paperPrintRequest(text, project)?.takeIf { editing == null }
+    if (print != null) {
+        val color = if (print.monochrome) "чёрно-белых" else "цветных"
+        val product = "Печать $color ${print.product.title} ${print.format}"
+        val amount = print.quantity
+        val sides = if (print.sides == 1) "с одной стороны" else "с двух сторон"
+        val paper = print.material ?: "мелованная бумага 200–300 г/м² (вариант для оценки)"
+        val quote = pricing.quotePaperPrint(OrderParametersInChat(0, product, amount, print.dimensions.widthMm,
+            print.dimensions.heightMm, paper, true), print.sides)
+        val estimate = quote.completeAmount?.takeIf { !print.monochrome && print.material == null && print.product in
+            setOf(Product.CARDS, Product.POSTCARDS, Product.LEAFLETS, Product.POSTERS) }
         val linked = if (replyTo != null) listOf(replyTo) else activeDraft?.takeIf { it.product == product }?.files.orEmpty()
         val draft = AiOrderDraft(product, "$amount шт.",
-            "А3 (297×420 мм), чёрно-белая печать с одной стороны, простой вариант бумаги, готовый макет клиента.",
-            files = linked)
+            "${print.format}, печать $sides, материал: $paper, готовый макет клиента.",
+            estimate = quote.text.take(1200).takeIf { estimate != null }, estimateRub = estimate,
+            files = linked, estimateDeliveredAt = System.currentTimeMillis().takeIf { estimate != null })
         if (quote.calculated) metrics.add(Metric.QUOTES)
         aiDrafts[chatId] = draft
-        val benchmark = if (quote.calculated) "\n\nВ прайсе есть ориентир по цветной цифровой печати. Он поможет оценить порядок суммы, а цену чёрно-белой печати нужно подтвердить отдельно.\n${quote.text}" else ""
-        val body = "Собрал черновик на печать: $amount чёрно-белых постеров А3 по вашему готовому макету. Для недорогого варианта предложил простую бумагу и печать с одной стороны." +
+        val benchmark = when {
+            !quote.calculated -> ""
+            print.monochrome -> "\n\nПрайс даёт ориентир по обычному тарифу печати. Он поможет оценить порядок суммы. Отдельную цену чёрно-белой печати нужно подтвердить.\n${quote.text}"
+            else -> "\n\nОриентир по прайсу для указанного формата. Перед работой нужно сверить материал и дополнительные операции.\n${quote.text}"
+        }
+        val body = "Собрал черновик на печать: $amount $color ${print.product.title} ${print.format} по вашему готовому макету. Печать $sides, материал: $paper." +
             "$benchmark\n\nПрикрепите макет прямо сюда, если он под рукой. Проверьте параметры перед отправкой."
         rememberTurn(chatId, history, text, body)
         trace("Маршрут печати", "Запрос о печати по готовому макету. Параметры взяты из текущего запроса и недавних сообщений.")
@@ -379,7 +392,7 @@ internal fun ResponseHandler.handleOrderDiscussion(bot: Bot, chatId: Long, text:
         return true
     }
     if (!facts.pricing || !facts.poster || facts.stock !in listOf(null, "бумага")) return false
-    val quote = pricing.quotePaperPoster(facts)
+        val quote = pricing.quotePaperPrint(facts)
     if (quote.calculated) metrics.add(Metric.QUOTES)
     val header = listOfNotNull(order?.code, facts.display()).joinToString(" · ")
     if (sendOrEditMessage(bot, chatId, "$header\n\n${quote.text}", keyboardFactory.aiChat(),

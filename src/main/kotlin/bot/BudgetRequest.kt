@@ -2,9 +2,6 @@ package com.azarin.typography.bot
 
 private val budgetPrompt = Regex("""(?iuU)\b(?:до|бюджет(?:ом)?\s*[:—-]?|не (?:дороже|больше)|максимум|уложиться\s+в|предел)\s+(\d(?:[\d \u00a0]*\d)?|одн[ойау]|дв[ау]х?|тр[еиё]х?|четыр[её]х?|пят[ьи]|шест[ьи]|сем[ьи]|восьм[ьи]|девят[ьи])\s*(тыс\.?|тысяч\p{L}*|₽|руб\p{L}*\.?)?""")
 private val selects = Regex("""(?iuU)\b(?:подбер|подбира|выбер|выбира|предлож|посовет|порекоменду)\p{L}*|сам\p{L}*\s+(?:деш[её]в|бюджет|выбери|подбери)|поэконом|подешевле""")
-private val keyrings = Regex("""(?iuU)\bбрел(?:ок|к)\p{L}*""")
-private val acrylic = Regex("""(?iuU)\bакрил\p{L}*""")
-private val keyringCount = Regex("""(?iuU)(\d{1,5})\s*(?:шт\.?\s*)?брел(?:ок|к)\p{L}*|брел(?:ок|к)\p{L}*.{0,30}?(\d{1,5})\s*(?:шт\b|штук)""")
 
 internal fun customerBudget(text: String): Int? {
     val match = budgetPrompt.findAll(text).lastOrNull() ?: return null
@@ -30,19 +27,40 @@ internal fun customerBudget(text: String): Int? {
 
 internal fun delegatesChoices(text: String) = selects.containsMatchIn(text)
 
-internal data class AcrylicKeyringRequest(val quantity: Int, val budget: Int?, val dimensions: com.azarin.typography.desktop.PrintDimensions?)
+internal data class CuttingBudgetRequest(
+    val product: Product?, val materialPrefix: String, val budget: Int?, val quantity: Int,
+    val dimensions: com.azarin.typography.desktop.PrintDimensions?, val thickness: Double?,
+    val noPrint: Boolean, val needsPrint: Boolean
+)
 
-internal fun acrylicKeyringRequest(text: String, recent: List<String>): AcrylicKeyringRequest? {
-    if (!delegatesChoices(text) && customerBudget(text) == null) return null
-    val source = (recent + text).lastOrNull { keyrings.containsMatchIn(it) && acrylic.containsMatchIn(it) } ?: return null
-    val next = (recent + text).dropWhile { it != source }
-    if (next.any { it != source && Regex("""(?iu)нов\p{L}*\s+(?:проект|заказ)|(?:вместо|не нужны)\s+брел""").containsMatchIn(it) }) return null
-    val count = next.asReversed().firstNotNullOfOrNull {
-        keyringCount.find(it)?.groupValues?.drop(1)?.firstOrNull { part -> part.isNotBlank() }?.toIntOrNull()
-    }?.takeIf { it > 0 } ?: return null
-    val dimensionalTurn = next.lastOrNull {
-        Regex("""(?iu)\d+\s*[xх×]\s*\d+|(?:диаметр|круг)\s*[:—-]?\s*\d+|(?:Ø|⌀)\s*\d+""").containsMatchIn(it)
+private val materialPrefixes = listOf(
+    Regex("двухслойн", RegexOption.IGNORE_CASE) to "plastic_2layer_",
+    Regex("акрил|оргстекл", RegexOption.IGNORE_CASE) to "acrylic_",
+    Regex("фанер", RegexOption.IGNORE_CASE) to "plywood_",
+    Regex("мдф", RegexOption.IGNORE_CASE) to "mdf_",
+    Regex("пвх", RegexOption.IGNORE_CASE) to "pvc_",
+    Regex("композит", RegexOption.IGNORE_CASE) to "composite_",
+    Regex("""(?iuU)\bпэт\b""") to "pet_",
+    Regex("""(?iuU)\bабс\b""") to "abs_"
+)
+
+internal fun cuttingBudgetRequest(text: String, project: ProjectFacts): CuttingBudgetRequest? {
+    if (project.mixedProducts || !delegatesChoices(text) && customerBudget(text) == null) return null
+    val known = project.turns.joinToString("\n")
+    val material = project.turns.asReversed().firstNotNullOfOrNull { turn -> materialPrefixes.firstOrNull { it.first.containsMatchIn(turn) }?.second }
+        ?: return null
+    if (project.product !in setOf(Product.KEYRINGS, Product.SIGNS, Product.SHAPES) &&
+        !Regex("""(?iu)резк|вырез|фрезер""").containsMatchIn(known)) return null
+    val count = project.quantity ?: return null
+    val thickness = Regex("""(?iu)(?:толщин\p{L}*|акрил\p{L}*|фанер\p{L}*|мдф|пвх|композит\p{L}*|пэт|абс)\s*[:—-]?\s*(\d+(?:[.,]\d+)?)\s*мм""")
+        .findAll(known).lastOrNull()?.groupValues?.get(1)?.replace(',', '.')?.toDoubleOrNull()
+    val selectedMaterial = when {
+        material == "acrylic_" && known.contains("молочн", true) -> "acrylic_milky_"
+        material == "acrylic_" && (known.contains("прозрачн", true) || project.product == Product.KEYRINGS) -> "acrylic_transparent_"
+        else -> material
     }
-    val dimensions = dimensionalTurn?.let { com.azarin.typography.desktop.parsePrintDimensions(it, defaultMillimetres = true) }
-    return AcrylicKeyringRequest(count, next.mapNotNull(::customerBudget).lastOrNull(), dimensions)
+    val printIntent = project.turns.lastOrNull { Regex("""(?iu)печать|печати|напечат|печатью|только резк|только вырез""").containsMatchIn(it) }.orEmpty()
+    val noPrint = Regex("""(?iu)без печати|только резк|только вырез""").containsMatchIn(printIntent)
+    return CuttingBudgetRequest(project.product, selectedMaterial, project.budget, count, project.format(allowPaperFormat = false)?.second,
+        thickness, noPrint, printIntent.isNotEmpty() && !noPrint)
 }

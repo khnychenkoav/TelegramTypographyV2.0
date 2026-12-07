@@ -6,12 +6,12 @@ private val drawingVerb = Regex("""(?iuU)\b(?:нарисуй(?:те)?|нарис
 private val designVerb = Regex("""(?iuU)\b(?:созда(?:й(?:те)?|ть|л[аи]?|шь)|придума(?:й(?:те)?|ть|л[аи]?|ешь)|сдела(?:й(?:те)?|ть|л[аи]?|ешь)|наброса(?:й(?:те)?|ть|л[аи]?))\b""")
 private val subject = Regex("""(?iuU)\b(?:картинк|иллюстрац|изображени|рисун|логотип|обложк|постер|эскиз|прототип|концепт|визуал|макет|дизайн)\p{L}*\b""")
 private val excluded = Regex("""(?iuU)^\s*(?:(?:подскажите|скажите)[,\s]+)?(?:как|где|чем|почему|сколько|поч[её]м|что\s+нужно)\s+|(?:не|не надо|не нужно)\s+(?:мне\s+)?(?:генер|сгенер|рисов|нарис|созда)|(?:сгенер|созда)\p{L}*\s+(?:только\s+)?(?:текст|промпт|договор|таблиц|ссылк)|только\s+(?:текст|промпт)""")
-private val production = Regex("""(?iuU)\b(?:напечат|распечат|отпечат|изготов)\p{L}*|(?:созда|сдела|оформ)\p{L}*\s+(?:мне\s+)?(?:заявк|заказ)|(?:готов\p{L}*|уже есть)\s+(?:дизайн|макет)""")
+private val production = Regex("""(?iuU)\b(?:напечат|распечат|отпечат|изготов)\p{L}*|(?:созда|сдела|оформ)\p{L}*\s+(?:мне\s+)?(?:заявк|заказ)""")
 
 internal fun requestsDesign(text: String): Boolean =
     !excluded.containsMatchIn(text) && !production.containsMatchIn(text) &&
         (drawingVerb.containsMatchIn(text) ||
-        designVerb.containsMatchIn(text) && subject.containsMatchIn(text))
+            !suppliedArtwork.containsMatchIn(text) && designVerb.containsMatchIn(text) && subject.containsMatchIn(text))
 
 internal val designBriefInstructions = """
     Ты помогаешь клиенту типографии придумать первый визуальный прототип. Составь один промпт для генератора изображений по текущей просьбе.

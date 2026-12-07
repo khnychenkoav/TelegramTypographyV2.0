@@ -11,7 +11,7 @@ private val forPrint = Regex("""(?iuU)\bдля\s+печати\b""")
 private val designOnly = Regex("""(?iuU)\b(?:только|лишь)\s+(?:дизайн|макет|разработ)|без\s+печати|печатать\s+не\s+(?:надо|нужно)|не\s+нужна\s+печать""")
 private val designing = Regex("""(?iu)макет|дизайн|прототип|эскиз|вариант""")
 private val designService = Regex("""(?iuU)^\s*(?:(?:услуга\s+)?(?:разработ\p{L}*|отрисов\p{L}*|подготов\p{L}*)\s+(?:печатн\p{L}*\s+)?)?(?:макет|дизайн|эскиз|прототип)\p{L}*\b""")
-private val asksForDesign = Regex("""(?iuU)\b(?:сдела|разработ|созда|нарис|придума|подготов)\p{L}*\s+(?:мне\s+)?(?:макет|дизайн|эскиз)\p{L}*\b""")
+internal val asksForDesign = Regex("""(?iuU)\b(?:сдела|разработ|созда|нарис|придума|подготов)\p{L}*\s+(?:мне\s+)?(?:макет|дизайн|эскиз)\p{L}*\b""")
 private val prepareDesign = Regex("""(?iu)разработ|дизайн с нуля|оформление макета|создани\p{L}* макета|подготов\p{L}* макета""")
 private val units = Regex("""(?iuU)(?<!\d)([1-9]\d{0,6})\s*(?:шт\b|штук|экз\p{L}*|комплект\p{L}*)""")
 private val bareQuantity = Regex("""(?iuU)^\s*([1-9]\d{0,6})(?:\s*шт\.?)?[.!]?\s*$""")
@@ -22,39 +22,26 @@ private val sides = Regex("""(?iu)двусторон|двухсторон|одн
 private val stock = Regex("""(?iu)бумаг|картон|мелован|акрил|пвх|баннерн|самокле|винил|холст|пенокартон|\d{2,3}\s*г\s*/""")
 private val quantityUnknown = Regex("""(?iu)(?:уточн|неизвест|не указ|по согласован|по запрос|пока нет)""")
 
-private enum class Product(val aliases: String, val sizeHint: String? = null, val needsSides: Boolean = false) {
-    CARDS("визит(?:к|ок|оч)", "размер, например 90×50 мм", true),
-    POSTERS("постер|плакат", "формат, например А3 или 50×70 см"),
-    POSTCARDS("открытк|открыток", "формат, например А6", true),
-    LEAFLETS("листовк|листовок|флаер", "формат, например А5", true),
-    BOOKLETS("буклет", "формат в развороте", true),
-    STICKERS("наклейк|наклеек|стикер"),
-    BANNERS("баннер"),
-    BADGES("знач(?:к|ок)"),
-    KEYRINGS("брел(?:ок|к)"),
-    MENU("меню");
+internal enum class Product(val title: String, val aliases: String, val sizeHint: String? = null, val needsSides: Boolean = false) {
+    CARDS("визиток", "визит(?:к|ок|оч)", "размер, например 90×50 мм", true),
+    POSTERS("постеров", "постер|плакат", "формат, например А3 или 50×70 см"),
+    POSTCARDS("открыток", "открытк|открыток", "формат, например А6", true),
+    LEAFLETS("листовок", "листовк|листовок|флаер", "формат, например А5", true),
+    BOOKLETS("буклетов", "буклет", "формат в развороте", true),
+    STICKERS("наклеек", "наклейк|наклеек|стикер"),
+    BANNERS("баннеров", "баннер"),
+    BADGES("значков", "знач(?:к|ок)"),
+    KEYRINGS("брелоков", "брел(?:ок|к)"),
+    MENU("меню", "меню"),
+    SIGNS("табличек", "таблич(?:к|ек)|шильд"),
+    SHAPES("деталей", "детал[ьи]|заготов(?:к|ок)|бир(?:к|ок)"),
+    BOXES("коробок", "короб(?:к|ок)|упаковк");
 
     val pattern = Regex(aliases, RegexOption.IGNORE_CASE)
     val amount = Regex("""(?iuU)(?<!\d)([1-9]\d{0,6})\s+(?:(?!руб|копе|дней|час|метр)[\p{L}-]+\s+){0,3}(?:$aliases)""")
 }
 
-private val a3 = Regex("""(?iuU)\b[аa][3з]\b""")
-private val monochrome = Regex("""(?iu)ч[её]рно[\s-]*бел|ч\s*/\s*б""")
-private val poster = Regex("""(?iu)постер|плакат""")
-private val suppliedArtwork = Regex("""(?iu)(?:готов\p{L}*|уже есть)\s+(?:дизайн|макет)""")
-private val posterAmount = Regex("""(?iuU)\b(\d{1,5}|тысяч[ауие])\s*(?:шт\.?\s*)?(?:постер|плакат)""")
-
-internal fun posterRequest(text: String, recent: List<String>): Pair<String, Int>? {
-    val continuation = suppliedArtwork.containsMatchIn(text) && !poster.containsMatchIn(text)
-    val source = if (continuation) recent.lastOrNull { poster.containsMatchIn(it) && suppliedArtwork.containsMatchIn(it) } ?: return null else text
-    if (!Regex("""(?iu)оформ|заявк|закаж""").containsMatchIn(source) || !suppliedArtwork.containsMatchIn(source) ||
-        !a3.containsMatchIn(source) || !monochrome.containsMatchIn(source) ||
-        !Regex("""(?iu)деш[её]в|прост|недорог|эконом""").containsMatchIn(source)) return null
-    val quantity = posterAmount.find(source)?.groupValues?.get(1) ?: return null
-    val count = if (quantity.startsWith("тысяч", true)) 1000 else quantity.toIntOrNull() ?: return null
-    if (count !in 1..100_000) return null
-    return "Печать чёрно-белых постеров А3" to count
-}
+internal val suppliedArtwork = Regex("""(?iu)(?:готов\p{L}*|уже есть)\s+(?:дизайн|макет)|(?:макет|дизайн)\s+(?:уже\s+готов|готов|у меня\s+(?:уже\s+)?есть)""")
 
 internal fun sharesProduct(product: String, caption: String): Boolean =
     Product.entries.any { it.pattern.containsMatchIn(product) && it.pattern.containsMatchIn(caption) }
