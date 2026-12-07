@@ -92,6 +92,9 @@ internal class LocalDatabase(directory: Path) : AutoCloseable {
         migrate("consent-document-url") {
             exec("ALTER TABLE consent_receipts ADD COLUMN consent_url TEXT")
         }
+        migrate("consent-prompt-text") {
+            exec("ALTER TABLE consent_receipts ADD COLUMN prompt_text TEXT")
+        }
     }
 
     @Synchronized

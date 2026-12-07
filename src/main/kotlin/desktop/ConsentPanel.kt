@@ -161,6 +161,10 @@ internal class ConsentPanel(
             appendLine("Telegram ID: ${receipt.user}")
             appendLine("Дата: ${time(receipt.time)}")
             appendLine()
+            receipt.prompt?.takeUnless { it == receipt.text }?.let {
+                appendLine("Сообщение при подтверждении: $it")
+                appendLine()
+            }
             appendLine(receipt.text)
             appendLine()
             appendLine("Политика: ${receipt.policyUrl}")
