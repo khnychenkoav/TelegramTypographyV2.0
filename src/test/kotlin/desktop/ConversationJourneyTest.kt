@@ -126,7 +126,10 @@ class ConversationJourneyTest {
         server.start()
         val base = "http://127.0.0.1:${server.address.port}"
         val folder = Files.createTempDirectory("typography-conversation")
+        val terms = writeTestPrivacy(folder)
         val runtime = BotRuntime(folder, "$base/")
+        val privacy = com.azarin.typography.bot.PrivacyConsent(runtime.database, "12345", terms)
+        for (chat in 99L..104L) assertTrue(privacy.accept(chat, "pd:yes:" + terms.fingerprint, terms.displayedText))
         val originalArt = folder.resolve("custom.png")
         val raster = java.awt.image.BufferedImage(16, 16, java.awt.image.BufferedImage.TYPE_INT_RGB)
         javax.imageio.ImageIO.write(raster, "png", originalArt.toFile())

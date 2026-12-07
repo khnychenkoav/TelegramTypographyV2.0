@@ -1,5 +1,7 @@
 package com.azarin.typography.desktop
 
+import com.azarin.typography.bot.ConsentTerms
+import com.azarin.typography.bot.PrivacyConsent
 import com.azarin.typography.bot.OrderStatus
 import com.azarin.typography.bot.PanelStatusUpdate
 import com.sun.net.httpserver.HttpServer
@@ -39,7 +41,9 @@ class TelegramJourneyTest {
             exchange.responseBody.use { it.write(response) }
         }
         server.start()
-        val runtime = BotRuntime(Files.createTempDirectory("typography-telegram"), "http://127.0.0.1:${server.address.port}/")
+        val folder = Files.createTempDirectory("typography-telegram")
+        val terms = writeTestPrivacy(folder)
+        val runtime = BotRuntime(folder, "http://127.0.0.1:${server.address.port}/")
         val chat = """{"id":99,"type":"private","first_name":"Клиент"}"""
         val customer = """{"id":99,"is_bot":false,"first_name":"Клиент"}"""
         val flow = OrderFlow("Наклейки", listOf(FlowQuestion("Какой тираж?", QuestionType.NUMBER)))
@@ -47,13 +51,28 @@ class TelegramJourneyTest {
         val price = CustomPriceItem("Печать на холсте", PriceUnit.SQUARE_METER, "1200,00")
         fun textUpdate(id: Int, text: String, entities: String = "[]") =
             """{"update_id":$id,"message":{"message_id":$id,"date":1700000000,"chat":$chat,"from":$customer,"text":"$text","entities":$entities}}"""
-        fun buttonUpdate(id: Int, data: String) =
-            """{"update_id":$id,"callback_query":{"id":"$id","from":$customer,"message":$message,"chat_instance":"test","data":"$data"}}"""
+        fun buttonUpdate(id: Int, data: String, origin: String = message) =
+            """{"update_id":$id,"callback_query":{"id":"$id","from":$customer,"message":$origin,"chat_instance":"test","data":"$data"}}"""
         fun nextText() = assertNotNull(sent.poll(5, TimeUnit.SECONDS)).getValue("text")
 
         try {
             runtime.start(settings, PriceCatalog.defaults().withCustomItems(listOf(price)))
             assertEquals("@typography_test_bot", runtime.username)
+            updates.add(textUpdate(90, "/privacy", """[{"type":"bot_command","offset":0,"length":8}]"""))
+            assertContains(nextText(), terms.policyUrl)
+            updates.add(textUpdate(91, "private@example.test"))
+            assertEquals(terms.displayedText, nextText())
+            assertTrue(runtime.chats.clients().isEmpty())
+            assertTrue(runtime.users.getAllUserIds().isEmpty())
+            val consentMessage = JsonObject(Json.parseToJsonElement(message).jsonObject +
+                ("text" to JsonPrimitive(terms.displayedText))).toString()
+            updates.add(buttonUpdate(92, PrivacyConsent.DECLINE, consentMessage))
+            updates.add(buttonUpdate(93, PrivacyConsent.ACCEPT + "obsolete", consentMessage))
+            assertEquals(terms.displayedText, nextText())
+            assertFalse(PrivacyConsent(runtime.database, "12345", terms).accepted(99))
+            updates.add(buttonUpdate(94, PrivacyConsent.ACCEPT + terms.fingerprint, consentMessage))
+            assertContains(nextText(), "Азарин")
+            assertTrue(PrivacyConsent(runtime.database, "12345", terms).accepted(99))
             updates.add(textUpdate(101, "/start", """[{"type":"bot_command","offset":0,"length":6}]"""))
             assertContains(nextText(), "Азарин")
             updates.add(buttonUpdate(102, "flow:menu"))
