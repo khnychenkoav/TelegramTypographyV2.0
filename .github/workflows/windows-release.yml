@@ -2,6 +2,12 @@ name: Windows build
 
 on:
   pull_request:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Stable release version without the v prefix (for example 3.3.6)
+        required: true
+        type: string
   push:
     branches: [master, prepare-v3.3.6-privacy-local-ai]
     tags: ['v*.*.*']
@@ -31,7 +37,9 @@ jobs:
         run: .\scripts\package-windows.ps1 -Version 3.3.6 -WithLocalAi
 
   release:
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    if: >-
+      (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master')
     needs: verify
     runs-on: windows-latest
     permissions:
@@ -46,17 +54,29 @@ jobs:
           java-version: '21'
           architecture: x64
           cache: gradle
+      - name: Validate release version
+        shell: pwsh
+        env:
+          REQUESTED_RELEASE_VERSION: ${{ inputs.version }}
+        run: |
+          $manual = $env:GITHUB_EVENT_NAME -eq 'workflow_dispatch'
+          $version = if ($manual) { $env:REQUESTED_RELEASE_VERSION } else { $env:GITHUB_REF_NAME.Substring(1) }
+          if ($version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$') { throw 'Invalid release version.' }
+          if ($manual -and -not (Select-String -Quiet -LiteralPath 'build.gradle.kts' -SimpleMatch ('getOrElse("' + $version + '")'))) {
+            throw 'The requested release version does not match the project version.'
+          }
+          "RELEASE_VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
       - name: Build installer and portable ZIP
         shell: pwsh
         run: |
-          $version = $env:GITHUB_REF_NAME.Substring(1)
+          $version = $env:RELEASE_VERSION
           .\scripts\package-windows.ps1 -Version $version -WithLocalAi
       - name: Publish binaries
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $version = $env:GITHUB_REF_NAME.Substring(1)
+          $version = $env:RELEASE_VERSION
           $assets = @(Get-ChildItem build/release -File | ForEach-Object FullName)
           if ($assets.Count -ne 3) { throw 'Expected an installer, ZIP and checksum file.' }
           $guide = "docs/AzarinBotGuide-$version.pdf"
@@ -65,5 +85,9 @@ jobs:
             "$hash  $(Split-Path -Leaf $guide)" | Add-Content -LiteralPath "build/release/SHA256SUMS-$version.txt" -Encoding ASCII
             $assets += (Resolve-Path -LiteralPath $guide).Path
           }
-          gh release create $env:GITHUB_REF_NAME @assets --verify-tag --generate-notes --title "TypographyBot $($env:GITHUB_REF_NAME)"
+          $tag = "v$version"
+          $tagMode = if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') { @('--target', $env:GITHUB_SHA) } else { @('--verify-tag') }
+          $notesFile = "docs/release-notes-$version.md"
+          $notes = if (Test-Path -LiteralPath $notesFile -PathType Leaf) { @('--notes-file', $notesFile) } else { @('--generate-notes') }
+          gh release create $tag @assets @tagMode @notes --title "TypographyBot $tag"
           if ($LASTEXITCODE -ne 0) { throw 'GitHub release could not be published.' }
