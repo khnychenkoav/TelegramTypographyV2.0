@@ -46,6 +46,14 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 1
+      - name: Save tested app JAR for a quick local candidate refresh
+        if: github.event_name == 'push' && github.ref == 'refs/heads/prepare-v3.3.6-privacy-local-ai'
+        uses: actions/upload-artifact@v4
+        with:
+          name: TypographyBot-3.3.6-JAR-smoke
+          path: build/install/TypographyBot/lib/TypographyBot-3.3.6.jar
+          if-no-files-found: error
+          retention-days: 1
 
   release:
     if: >-
