@@ -7,6 +7,8 @@ import kotlinx.coroutines.runInterruptible
 import kotlinx.serialization.json.*
 import com.azarin.typography.desktop.ModelSettings
 import com.azarin.typography.desktop.Provider
+import com.azarin.typography.desktop.LocalAiNoProxy
+import com.azarin.typography.desktop.isLocalModelAddress
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
@@ -37,6 +39,7 @@ class HttpModelService(
     private var accessToken = ""
     private var expiresAt = 0L
     private val client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).apply {
+        if (!giga && isLocalModelAddress(base)) proxy(LocalAiNoProxy)
         if (giga && settings.certificate.isNotBlank()) {
             val certs = Files.newInputStream(Path.of(settings.certificate)).use {
                 CertificateFactory.getInstance("X.509").generateCertificates(it)
