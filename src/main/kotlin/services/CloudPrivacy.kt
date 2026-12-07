@@ -193,6 +193,15 @@ internal object CloudRequestFilter {
         }
     }
 
+    /** A veto only permits another attempt if we actually remove the optional lexical question.
+     * The remaining fixed print concepts carry the requested topic; no paraphrase/relabeling. */
+    fun withoutOptionalWording(payload: String): String? {
+        if (!verifiedOutbound(payload, order = false)) return null
+        val body = Json.parseToJsonElement(payload).jsonObject
+        if ("темы" !in body || "вопрос" !in body) return null
+        return JsonObject(body.filterKeys { it != "вопрос" }).toString()
+    }
+
     fun forOrder(message: String, order: WorkOrder, knownPrivate: List<String> = emptyList()): CloudOrderQuestion? {
         val clean = prepareForDetection(message, knownPrivate + listOfNotNull(order.contact, order.owner?.name, order.pickupAddress))
             ?: return null
@@ -357,25 +366,31 @@ internal class ProtectedCloudText(
             decision(if (fallback == null) "Облачный вызов не выполнен." else "Облачный вызов не выполнен; использован локальный резерв.")
             return fallback?.generateWithHistory(systemPrompt, history, newUserPrompt, onUsage) ?: throw CloudPrivacyBlocked()
         }
-        if (!allowed(safe.publicText, order = false)) {
-            decision("Локальная проверка не разрешила облачную отправку.")
-            return fallback?.generateWithHistory(systemPrompt, history, newUserPrompt, onUsage) ?: throw CloudPrivacyBlocked()
+        var outbound = safe.publicText
+        if (!allowed(outbound, order = false)) {
+            // Fixed local pricing need not go through an AI call at all when cloud is vetoed.
+            safe.localQuote?.let {
+                decision("Проверка закрыла облачный маршрут. Стоимость рассчитана на компьютере.")
+                return localPricingReply(it)
+            }
+            val reduced = CloudRequestFilter.withoutOptionalWording(outbound)
+            if (reduced == null || !allowed(reduced, order = false)) {
+                decision("Локальная проверка не разрешила облачную отправку.")
+                return fallback?.generateWithHistory(systemPrompt, history, newUserPrompt, onUsage) ?: throw CloudPrivacyBlocked()
+            }
+            decision("Из запроса убрана необязательная формулировка; оставшиеся параметры заново проверены всеми слоями.")
+            outbound = reduced
         }
         decision("Запрос прошёл проверку формата и локальный вердикт перед облачной отправкой.")
         return try {
             val answer = withTimeoutOrNull(waitMs) {
-                cloud.generateWithHistory(CLOUD_SYSTEM, emptyList(), safe.publicText, onUsage)
+                cloud.generateWithHistory(CLOUD_SYSTEM, emptyList(), outbound, onUsage)
             } ?: error("Облачная модель не ответила вовремя.")
             // Cloud never controls price, drafts, handoffs, file actions, or lookups.
             val harmless = answer.trim().takeIf {
                 it.isNotBlank() && it.length <= 960 && !UNSAFE_REPLY.containsMatchIn(it)
             } ?: error("Облачная модель вернула неподходящий ответ.")
-            safe.localQuote?.let { line ->
-                buildJsonObject {
-                    put("reply", "Расчёт по указанному формату, тиражу и бумаге.")
-                    putJsonObject("pricing") { putJsonArray("lines") { add(line) } }
-                }.toString()
-            } ?: buildJsonObject { put("reply", harmless) }.toString()
+            safe.localQuote?.let(::localPricingReply) ?: buildJsonObject { put("reply", harmless) }.toString()
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
@@ -384,6 +399,11 @@ internal class ProtectedCloudText(
             fallback.generateWithHistory(systemPrompt, history, newUserPrompt, onUsage)
         }
     }
+
+    private fun localPricingReply(line: JsonObject): String = buildJsonObject {
+        put("reply", "Расчёт по указанному формату, тиражу и бумаге.")
+        putJsonObject("pricing") { putJsonArray("lines") { add(line) } }
+    }.toString()
 
     suspend fun answerOrder(question: CloudOrderQuestion, decision: (String) -> Unit = {}, onUsage: (TokenUsage) -> Unit): String? {
         if (!enabled || !allowed(question.publicText, order = true)) {
