@@ -40,7 +40,7 @@ internal data class ConsentTerms(val version: String, val policyUrl: String, val
     }
 
     val fingerprint get() = digest(Json.encodeToString(serializer(), this))
-    val displayedText get() = "Согласие на обработку персональных данных (редакция $version)\n\n$consentText"
+    val displayedText get() = "Согласие на обработку персональных данных\n\n$consentText"
 
     companion object {
         val template = """
@@ -63,7 +63,7 @@ internal data class ConsentTerms(val version: String, val policyUrl: String, val
 
 internal data class ConsentReceipt(
     val user: Long, val version: String, val time: String, val text: String,
-    val policyUrl: String, val consentUrl: String?, val active: Boolean
+    val policyUrl: String, val consentUrl: String?, val active: Boolean, val prompt: String?
 )
 
 internal class PrivacyConsent(
@@ -119,13 +119,16 @@ internal class PrivacyConsent(
         db.transaction {
             val shown = current() ?: return@transaction false
             val key = shown.key(personal(user))
-            if (callback != acceptPrefix + key || message != display(shown.terms) || user <= 0) return@transaction false
+            if (advertising && shown.terms.consentUrl == null) return@transaction false
+            val validText = message == display(shown.terms) || message == notice ||
+                advertising && shown.terms.consentUrl != null && message == DATA_NOTICE
+            if (callback != acceptPrefix + key || !validText || user <= 0) return@transaction false
             exec("""INSERT INTO consent_receipts
-                (scope,telegram_user,fingerprint,version,accepted_at,consent_text,policy_url,consent_url)
-                VALUES (?,?,?,?,?,?,?,?)
+                (scope,telegram_user,fingerprint,version,accepted_at,consent_text,policy_url,consent_url,prompt_text)
+                VALUES (?,?,?,?,?,?,?,?,?)
                 ON CONFLICT(scope,telegram_user,fingerprint) DO NOTHING""",
                 scope, user, key, shown.terms.version, clock.instant().toString(), display(shown.terms),
-                shown.terms.policyUrl, shown.terms.consentUrl)
+                shown.terms.policyUrl, shown.terms.consentUrl, message)
             true
         }
     }.getOrDefault(false)
@@ -145,16 +148,16 @@ internal class PrivacyConsent(
         val shown = current()
         select("""SELECT r.rowid,r.telegram_user,r.version,r.accepted_at,r.consent_text,r.policy_url,r.consent_url,r.fingerprint,
             (SELECT w.generation FROM consent_withdrawals w WHERE w.scope=r.scope AND w.telegram_user=r.telegram_user
-                ORDER BY w.id DESC LIMIT 1)
-            FROM consent_receipts r WHERE r.scope=? AND r.rowid < ? ORDER BY r.rowid DESC LIMIT ?""",
+                ORDER BY w.id DESC LIMIT 1),
+            r.prompt_text FROM consent_receipts r WHERE r.scope=? AND r.rowid < ? ORDER BY r.rowid DESC LIMIT ?""",
             scope, beforeRow, limit.coerceIn(1, 200)) {
             getLong(1) to ConsentReceipt(getLong(2), getString(3), getString(4), getString(5), getString(6),
-                getString(7), shown?.key(getString(9)) == getString(8))
+                getString(7), shown?.key(getString(9)) == getString(8), getString(10))
         }
     }
 
     private fun display(shown: ConsentTerms): String = if (advertising)
-        "Согласие на получение рекламы (редакция ${shown.version})\n\n${shown.consentText}" else shown.displayedText
+        "Согласие на получение рекламы\n\n${shown.consentText}" else shown.displayedText
 
     fun activeRecipients(): List<Long> = db.snapshot {
         val shown = current() ?: return@snapshot emptyList()
@@ -172,8 +175,23 @@ internal class PrivacyConsent(
         } ?: UNAVAILABLE)
     }
 
+    fun advertisingOptions(chat: Long): List<InlineKeyboardButton> = runCatching {
+        db.snapshot {
+            val current = current() ?: return@snapshot emptyList()
+            val link = current.terms.consentUrl ?: return@snapshot emptyList()
+            val key = current.key(personal(chat))
+            val checkbox = if (hasReceipt(chat, key))
+                InlineKeyboardButton.CallbackData("☑ Получать рекламу", AD_WITHDRAW + key)
+            else InlineKeyboardButton.CallbackData("☐ Получать рекламу", AD_ACCEPT + key)
+            listOf(checkbox, InlineKeyboardButton.Url("Условия рассылки", link))
+        }
+    }.getOrDefault(emptyList())
+
+    private val notice get() = if (advertising) AD_NOTICE else DATA_NOTICE
+
     fun prompt(bot: Bot, chat: Long, settings: Boolean = false,
-               marketingLink: String? = null, marketingSelected: Boolean = false) {
+               marketing: List<InlineKeyboardButton> = emptyList(), fullDocument: Boolean = false,
+               editNotice: Long? = null) {
         val state = runCatching {
             db.snapshot {
                 current()?.let {
@@ -183,33 +201,42 @@ internal class PrivacyConsent(
             }
         }.getOrNull()
         if (state == null) {
-            bot.sendMessage(ChatId.fromId(chat), if (advertising) "Рекламная подписка пока не настроена." else UNAVAILABLE)
+            if (editNotice == null)
+                bot.sendMessage(ChatId.fromId(chat), if (advertising) "Рекламная подписка пока недоступна." else UNAVAILABLE)
             return
         }
         val (shown, key, active) = state
-        if (!advertising && !active && settings) {
-            bot.sendMessage(ChatId.fromId(chat), "Чтобы пользоваться ботом, подтвердите согласие на обработку данных.")
-        }
+        val showFull = fullDocument || active
         val buttons = buildList {
-            add(listOf(InlineKeyboardButton.Url("Политика обработки данных", shown.policyUrl)))
-            shown.consentUrl?.let { add(listOf(InlineKeyboardButton.Url("Открыть текст согласия на сайте", it))) }
+            if (!showFull) {
+                val read = shown.consentUrl?.let {
+                    InlineKeyboardButton.Url(if (advertising) "Условия рассылки" else "Читать согласие", it)
+                } ?: InlineKeyboardButton.CallbackData("Читать согласие", if (advertising) AD_READ else READ)
+                add(listOf(read))
+            }
             if (active) {
                 add(listOf(InlineKeyboardButton.CallbackData(
                     if (advertising) "Отписаться от рекламы" else "Отозвать согласие", withdrawAsk)))
-                add(listOf(InlineKeyboardButton.CallbackData("‹ Согласие и настройки", if (advertising) VIEW else "menu:settings")))
             } else {
-                add(listOf(InlineKeyboardButton.CallbackData(
-                    if (advertising) "☑ Хочу получать рекламу" else "Согласен на обработку данных", acceptPrefix + key)))
-                add(listOf(InlineKeyboardButton.CallbackData(
-                    if (advertising) "Не подписываться" else "Не согласен", if (advertising) AD_DECLINE else DECLINE)))
+                add(listOf(
+                    InlineKeyboardButton.CallbackData(if (advertising) "Подписаться" else "Согласен", acceptPrefix + key),
+                    InlineKeyboardButton.CallbackData(
+                        if (advertising) "Не подписываться" else "Не согласен", if (advertising) AD_DECLINE else DECLINE)
+                ))
             }
-            if (!advertising && marketingLink != null) {
-                val marker = if (marketingSelected) "☑" else "☐"
-                add(listOf(InlineKeyboardButton.CallbackData("$marker Рекламная рассылка (необязательно)", AD_VIEW)))
-                add(listOf(InlineKeyboardButton.Url("Документ о рекламной подписке", marketingLink)))
+            if (!advertising && marketing.isNotEmpty()) {
+                if (active) add(listOf(InlineKeyboardButton.CallbackData("Рекламная рассылка", AD_VIEW)))
+                else add(marketing)
             }
+            if (active || advertising) add(listOf(InlineKeyboardButton.CallbackData(
+                "‹ Назад", if (advertising) VIEW else "menu:settings")))
         }
-        bot.sendMessage(ChatId.fromId(chat), display(shown), replyMarkup = InlineKeyboardMarkup.create(buttons))
+        val markup = InlineKeyboardMarkup.create(buttons)
+        if (editNotice == null) {
+            bot.sendMessage(ChatId.fromId(chat), if (showFull) display(shown) else notice, replyMarkup = markup)
+        } else {
+            bot.editMessageReplyMarkup(chatId = ChatId.fromId(chat), messageId = editNotice, replyMarkup = markup)
+        }
     }
 
     fun confirmWithdrawal(bot: Bot, chat: Long) {
@@ -236,6 +263,7 @@ internal class PrivacyConsent(
     companion object {
         const val AD_PREFIX = "ad:"
         const val AD_VIEW = "ad:view"
+        const val AD_READ = "ad:read"
         const val AD_ACCEPT = "ad:yes:"
         const val AD_DECLINE = "ad:no"
         const val AD_WITHDRAW = "ad:out:"
@@ -246,9 +274,11 @@ internal class PrivacyConsent(
         const val ACCEPT = "pd:yes:"
         const val DECLINE = "pd:no"
         const val VIEW = "pd:view"
+        const val READ = "pd:read"
         const val WITHDRAW_ASK = "pd:withdraw"
         const val WITHDRAW = "pd:out:"
-        private const val UNAVAILABLE =
-            "Приём заявок временно недоступен: не настроены документы об обработке данных. Не присылайте контакты или файлы."
+        const val DATA_NOTICE = "Чтобы пользоваться ботом, подтвердите согласие на обработку персональных данных."
+        const val AD_NOTICE = "Хотите получать предложения и акции типографии в Telegram? Подписка необязательна."
+        private const val UNAVAILABLE = "Бот пока не принимает заявки. Попробуйте позже."
     }
 }

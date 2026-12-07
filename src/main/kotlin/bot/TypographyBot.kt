@@ -44,9 +44,9 @@ class TypographyBot internal constructor(
 
     private fun Chat.customer() = type == "private" && id != operatorChat
 
-    private fun showPrivacy(bot: Bot, chat: Long, settings: Boolean = false) = privacy.prompt(bot, chat, settings,
-        marketingLink = runCatching { advertising.currentTerms()?.consentUrl }.getOrNull(),
-        marketingSelected = advertising.accepted(chat))
+    private fun showPrivacy(bot: Bot, chat: Long, settings: Boolean = false,
+                            fullDocument: Boolean = false, editNotice: Long? = null) =
+        privacy.prompt(bot, chat, settings, advertising.advertisingOptions(chat), fullDocument, editNotice)
 
     private fun canProcess(bot: Bot, chat: Chat): Boolean {
         if (!chat.accepted()) return false
@@ -121,6 +121,10 @@ class TypographyBot internal constructor(
                             bot.answerCallbackQuery(callbackQuery.id)
                             advertising.prompt(bot, chat.id, settings = true)
                         }
+                        data == PrivacyConsent.AD_READ -> {
+                            bot.answerCallbackQuery(callbackQuery.id)
+                            advertising.prompt(bot, chat.id, settings = true, fullDocument = true)
+                        }
                         data == PrivacyConsent.AD_DECLINE ->
                             bot.answerCallbackQuery(callbackQuery.id, text = "Вы не подписались. Бот продолжит работать как обычно.")
                         data == PrivacyConsent.AD_WITHDRAW_ASK -> {
@@ -131,9 +135,16 @@ class TypographyBot internal constructor(
                             val changed = advertising.withdraw(chat.id, data)
                             bot.answerCallbackQuery(callbackQuery.id, text =
                                 if (changed) "Вы отписались от рекламы." else "Подписка не изменилась.")
+                            val origin = callbackQuery.message
+                            if (changed && origin != null && origin.text == PrivacyConsent.DATA_NOTICE)
+                                showPrivacy(bot, chat.id, editNotice = origin.messageId)
                         }
-                        advertising.accept(chat.id, data, callbackQuery.message?.text) ->
+                        advertising.accept(chat.id, data, callbackQuery.message?.text) -> {
                             bot.answerCallbackQuery(callbackQuery.id, text = "Рекламная подписка включена.")
+                            val origin = callbackQuery.message
+                            if (origin != null && origin.text == PrivacyConsent.DATA_NOTICE)
+                                showPrivacy(bot, chat.id, editNotice = origin.messageId)
+                        }
                         else -> {
                             bot.answerCallbackQuery(callbackQuery.id, text = "Рекламная подписка не включена.")
                             advertising.prompt(bot, chat.id, settings = true)
@@ -145,6 +156,9 @@ class TypographyBot internal constructor(
                     } else if (data == PrivacyConsent.VIEW) {
                         bot.answerCallbackQuery(callbackQuery.id)
                         showPrivacy(bot, chat.id, settings = true)
+                    } else if (data == PrivacyConsent.READ) {
+                        bot.answerCallbackQuery(callbackQuery.id)
+                        showPrivacy(bot, chat.id, settings = true, fullDocument = true)
                     } else if (data == PrivacyConsent.WITHDRAW_ASK) {
                         bot.answerCallbackQuery(callbackQuery.id)
                         privacy.confirmWithdrawal(bot, chat.id)
@@ -155,7 +169,7 @@ class TypographyBot internal constructor(
                             "Согласие отозвано. Для следующего обращения потребуется подтвердить его заново. Политика: /privacy.")
                         else showPrivacy(bot, chat.id, settings = true)
                     } else if (data == PrivacyConsent.DECLINE) {
-                        bot.answerCallbackQuery(callbackQuery.id, text = "Без согласия бот не принимает заявки. Политика: /privacy.")
+                        bot.answerCallbackQuery(callbackQuery.id, text = "Без согласия бот не сможет принять заявку.")
                     } else {
                         val alreadyAccepted = privacy.accepted(chat.id)
                         if (privacy.accept(chat.id, data, callbackQuery.message?.text)) {
