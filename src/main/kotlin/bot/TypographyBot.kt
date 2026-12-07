@@ -45,7 +45,8 @@ class TypographyBot internal constructor(
     private fun Chat.customer() = type == "private" && id != operatorChat
 
     private fun showPrivacy(bot: Bot, chat: Long, settings: Boolean = false) = privacy.prompt(bot, chat, settings,
-        marketingOption = runCatching { advertising.currentTerms()?.consentUrl != null }.getOrDefault(false))
+        marketingLink = runCatching { advertising.currentTerms()?.consentUrl }.getOrNull(),
+        marketingSelected = advertising.accepted(chat))
 
     private fun canProcess(bot: Bot, chat: Chat): Boolean {
         if (!chat.accepted()) return false
@@ -118,10 +119,7 @@ class TypographyBot internal constructor(
                     } else when {
                         data == PrivacyConsent.AD_VIEW -> {
                             bot.answerCallbackQuery(callbackQuery.id)
-                            val canOptIn = privacy.accepted(chat.id)
-                            if (!canOptIn && !advertising.accepted(chat.id)) bot.sendMessage(ChatId.fromId(chat.id),
-                                "Рекламная подписка необязательна. Подключить её можно после согласия на обработку данных.")
-                            advertising.prompt(bot, chat.id, settings = true, canOptIn = canOptIn)
+                            advertising.prompt(bot, chat.id, settings = true)
                         }
                         data == PrivacyConsent.AD_DECLINE ->
                             bot.answerCallbackQuery(callbackQuery.id, text = "Вы не подписались. Бот продолжит работать как обычно.")
@@ -134,11 +132,11 @@ class TypographyBot internal constructor(
                             bot.answerCallbackQuery(callbackQuery.id, text =
                                 if (changed) "Вы отписались от рекламы." else "Подписка не изменилась.")
                         }
-                        privacy.accepted(chat.id) && advertising.accept(chat.id, data, callbackQuery.message?.text) ->
+                        advertising.accept(chat.id, data, callbackQuery.message?.text) ->
                             bot.answerCallbackQuery(callbackQuery.id, text = "Рекламная подписка включена.")
                         else -> {
                             bot.answerCallbackQuery(callbackQuery.id, text = "Рекламная подписка не включена.")
-                            advertising.prompt(bot, chat.id, settings = true, canOptIn = privacy.accepted(chat.id))
+                            advertising.prompt(bot, chat.id, settings = true)
                         }
                     }
                 } else if (data.startsWith(PrivacyConsent.PREFIX)) {

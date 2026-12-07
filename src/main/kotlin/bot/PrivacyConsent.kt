@@ -173,7 +173,7 @@ internal class PrivacyConsent(
     }
 
     fun prompt(bot: Bot, chat: Long, settings: Boolean = false,
-               marketingOption: Boolean = false, canOptIn: Boolean = true) {
+               marketingLink: String? = null, marketingSelected: Boolean = false) {
         val state = runCatching {
             db.snapshot {
                 current()?.let {
@@ -197,14 +197,16 @@ internal class PrivacyConsent(
                 add(listOf(InlineKeyboardButton.CallbackData(
                     if (advertising) "Отписаться от рекламы" else "Отозвать согласие", withdrawAsk)))
                 add(listOf(InlineKeyboardButton.CallbackData("‹ Согласие и настройки", if (advertising) VIEW else "menu:settings")))
-            } else if (canOptIn) {
+            } else {
                 add(listOf(InlineKeyboardButton.CallbackData(
                     if (advertising) "☑ Хочу получать рекламу" else "Согласен на обработку данных", acceptPrefix + key)))
                 add(listOf(InlineKeyboardButton.CallbackData(
                     if (advertising) "Не подписываться" else "Не согласен", if (advertising) AD_DECLINE else DECLINE)))
             }
-            if (marketingOption && !advertising) {
-                add(listOf(InlineKeyboardButton.CallbackData("Рекламная рассылка (необязательно)", AD_VIEW)))
+            if (!advertising && marketingLink != null) {
+                val marker = if (marketingSelected) "☑" else "☐"
+                add(listOf(InlineKeyboardButton.CallbackData("$marker Рекламная рассылка (необязательно)", AD_VIEW)))
+                add(listOf(InlineKeyboardButton.Url("Документ о рекламной подписке", marketingLink)))
             }
         }
         bot.sendMessage(ChatId.fromId(chat), display(shown), replyMarkup = InlineKeyboardMarkup.create(buttons))
