@@ -96,11 +96,7 @@ internal class ResponseHandler(
     internal val aiDrafts = dialogState("ai-draft", AiOrderDraft.serializer())
     internal val aiOffers = dialogState("ai-quote-offer", AiQuoteOffer.serializer())
     internal val pricing = AiPricing(catalog, priceListProvider, calculatorService, settings.flows)
-    internal val aiPrompt = "${consultationPrompt(settings)}\n\n${pricing.guide}" +
-        "\n\nСценарии заявок в меню «Услуги и цены → Каталог услуг» (наличие сценария не означает наличие тарифа):\n" +
-        settings.flows.groupBy { it.menuCategory }.entries.joinToString("\n") { (category, flows) ->
-            "${category.title}: ${flows.joinToString { it.name }}"
-        }
+    internal val aiPrompt = consultationSystemPrompt(settings, pricing.guide)
     internal val handoffContexts = dialogState("handoff", String.serializer())
     internal val repeatPreviews = dialogState("repeat-preview", PendingOrder.serializer())
     internal val pendingOrders = dialogState("pending-order", PendingOrder.serializer())
