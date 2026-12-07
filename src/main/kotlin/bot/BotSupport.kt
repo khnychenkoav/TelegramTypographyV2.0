@@ -61,7 +61,7 @@ internal fun ResponseHandler.handleManagerMessage(env: MessageHandlerEnvironment
         return true
     }
     if (session.mode == UserMode.AWAITING_NEWS_MESSAGE) {
-        broadcastService.startBroadcast(message, env.bot)
+        env.bot.sendMessage(ChatId.fromId(message.chat.id), "Рассылка отключена: нет отдельного согласия на рассылку.")
         sessionManager.updateSession(message.chat.id, session.copy(mode = UserMode.MAIN_MENU))
         return true
     }

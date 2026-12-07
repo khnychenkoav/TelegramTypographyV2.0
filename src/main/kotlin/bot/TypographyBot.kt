@@ -29,6 +29,7 @@ class TypographyBot internal constructor(
     botToken: String,
     private val operatorChat: Long,
     private val username: String,
+    private val privacy: PrivacyConsent,
     onIssue: (String) -> Unit,
     onHealthy: () -> Unit,
     onUpdate: () -> Unit,
@@ -37,6 +38,15 @@ class TypographyBot internal constructor(
     onRequestFailure: (String, Int?, java.io.IOException?) -> Unit = { _, _, _ -> }
 ) {
     private fun Chat.accepted() = type == "private" || id == operatorChat
+
+    private fun Chat.customer() = type == "private" && id != operatorChat
+
+    private fun canProcess(bot: Bot, chat: Chat): Boolean {
+        if (!chat.accepted()) return false
+        if (!chat.customer() || privacy.accepted(chat.id)) return true
+        privacy.prompt(bot, chat.id)
+        return false
+    }
 
     private fun Message.addressedHere(): Boolean {
         val target = text.orEmpty().takeWhile { !it.isWhitespace() }.substringAfter('@', "")
@@ -51,31 +61,64 @@ class TypographyBot internal constructor(
         httpClientInterceptors = listOf(PollingTransport(onHealthy, onRequestFailure))
         dispatch {
             telegramError { onIssue(describePollingError(error.getErrorMessage())) }
-            command("start") { if (message.chat.type == "private" && message.addressedHere()) { onUpdate(); handler.onStartCommand(this) } }
-            command("settings") {
-                if (message.chat.type == "private" && message.addressedHere()) handler.showPreferences(bot, message.chat.id)
+            command("start") {
+                if (message.chat.type == "private" && message.addressedHere() && canProcess(bot, message.chat)) {
+                    onUpdate()
+                    handler.onStartCommand(this)
+                }
             }
-            command("important") { if (message.addressedHere()) handler.configureImportant(bot, message) }
+            command("privacy") {
+                if (message.chat.type == "private" && message.addressedHere()) privacy.policy(bot, message.chat.id)
+            }
+            command("settings") {
+                if (message.chat.type == "private" && message.addressedHere() && canProcess(bot, message.chat))
+                    handler.showPreferences(bot, message.chat.id)
+            }
+            command("important") { if (message.addressedHere() && canProcess(bot, message.chat)) handler.configureImportant(bot, message) }
             command("orders") {
-                if (message.chat.accepted() && message.addressedHere()) { onUpdate(); handler.onOrdersCommand(this) }
+                if (message.addressedHere() && canProcess(bot, message.chat)) { onUpdate(); handler.onOrdersCommand(this) }
             }
             command("chatid") {
+                // A setup probe: do not archive the sender or add them to the customer list.
                 if (message.addressedHere()) {
                     onUpdate()
                     onChatDetected(message.chat)
-                    handler.onChatIdCommand(this)
+                    bot.sendMessage(ChatId.fromId(message.chat.id), "ID этого чата: ${message.chat.id}")
                 }
             }
-            command("news_message") { if (message.chat.accepted() && message.addressedHere()) handler.onNewsMessageCommand(this) }
-            command("cancel") { if (message.chat.accepted() && message.addressedHere()) handler.onCancelCommand(this) }
+            command("news_message") {
+                if (message.chat.id == operatorChat && message.addressedHere())
+                    bot.sendMessage(ChatId.fromId(operatorChat), "Рассылка отключена: согласие на обработку данных не является согласием на рассылку.")
+            }
+            command("cancel") { if (message.addressedHere() && canProcess(bot, message.chat)) handler.onCancelCommand(this) }
             callbackQuery {
-                if (callbackQuery.message?.chat?.accepted() == true) {
+                val chat = callbackQuery.message?.chat ?: return@callbackQuery
+                if (!chat.accepted()) return@callbackQuery
+                val data = callbackQuery.data
+                if (data.startsWith(PrivacyConsent.PREFIX)) {
+                    if (!chat.customer() || callbackQuery.from.id != chat.id) {
+                        bot.answerCallbackQuery(callbackQuery.id)
+                    } else if (data == PrivacyConsent.DECLINE) {
+                        bot.answerCallbackQuery(callbackQuery.id, text = "Без согласия бот не принимает заявки. Политика: /privacy.")
+                    } else {
+                        val alreadyAccepted = privacy.accepted(chat.id)
+                        if (privacy.accept(chat.id, data, callbackQuery.message?.text)) {
+                            bot.answerCallbackQuery(callbackQuery.id, text = "Согласие сохранено.")
+                            if (!alreadyAccepted) handler.showMainMenu(bot, chat.id, editPrevious = false)
+                        } else {
+                            bot.answerCallbackQuery(callbackQuery.id, text = "Согласие не сохранено.")
+                            privacy.prompt(bot, chat.id)
+                        }
+                    }
+                } else if (canProcess(bot, chat)) {
                     onUpdate()
                     handler.onCallbackQuery(this)
+                } else {
+                    bot.answerCallbackQuery(callbackQuery.id)
                 }
             }
             message(Filter.All) {
-                if (message.chat.accepted() && message.text?.startsWith("/") != true) {
+                if (message.text?.startsWith("/") != true && canProcess(bot, message.chat)) {
                     onUpdate()
                     handler.handleAnyMessage(this)
                 }
@@ -119,7 +162,7 @@ class TypographyBot internal constructor(
                 apiError == 429 || response.statusCode() == 429 -> throw OperationMessage("Telegram ограничил число проверок. Повторите немного позже.")
                 response.statusCode() !in 200..299 || body == null -> throw OperationMessage("Сервер Telegram ответил HTTP ${response.statusCode()}. Проверьте сетевое подключение и прокси.")
             }
-            val identity = body["result"] as? JsonObject ?: throw OperationMessage("Telegram не прислал данные бота.")
+            val identity = body?.get("result") as? JsonObject ?: throw OperationMessage("Telegram не прислал данные бота.")
             return identity["username"]?.jsonPrimitive?.contentOrNull?.let { "@$it" }
                 ?: identity["first_name"]?.jsonPrimitive?.contentOrNull ?: "Бот Telegram"
         }
