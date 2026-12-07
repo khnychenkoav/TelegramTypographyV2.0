@@ -9,6 +9,8 @@ version = providers.gradleProperty("releaseVersion").getOrElse("3.3.6")
 
 
 dependencies {
+    implementation("com.microsoft.onnxruntime:onnxruntime:1.22.0")
+    implementation("ai.djl.huggingface:tokenizers:0.33.0")
     implementation("org.xerial:sqlite-jdbc:3.51.3.0")
     implementation("net.java.dev.jna:jna-platform:5.17.0")
     implementation("com.github.rholder:snowball-stemmer:1.3.0.581.1")
