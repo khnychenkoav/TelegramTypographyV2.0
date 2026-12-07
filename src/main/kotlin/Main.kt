@@ -9,6 +9,10 @@ import com.azarin.typography.desktop.LocalAiProfile
 import com.azarin.typography.services.HttpModelService
 import com.azarin.typography.services.LocalPrivacyJudge
 import com.azarin.typography.services.PrivacyVerdict
+import com.azarin.typography.services.HorizonPrivacy
+import com.azarin.typography.services.TDecisionPrivacy
+import com.azarin.typography.desktop.PrivacyModelPack
+import java.nio.file.Path
 import com.azarin.typography.desktop.AppSettings
 import com.azarin.typography.desktop.PriceCatalog
 import com.azarin.typography.calculation.PriceListProvider
@@ -25,6 +29,24 @@ import javax.swing.JOptionPane
 import javax.swing.SwingUtilities
 
 fun main(args: Array<String>) {
+    if ("--privacy-pack-smoke" in args) {
+        val ok = runCatching {
+            val pack = PrivacyModelPack(Path.of(requireNotNull(args.getOrNull(args.indexOf("--privacy-pack-smoke") + 1))))
+            check(pack.verified())
+            val clean = """{"задача":"подготовка макета","изделие":"листовки","формат":"A6","тираж":250}"""
+            val sensitive = "Контакт получателя: Иван Соколов, +7 901 234 56 78"
+            HorizonPrivacy(pack.directory).use { horizon ->
+                val cleaned = requireNotNull(horizon.redact("Как подготовить PDF? Контакт получателя: Иван Соколов, +7 901 234 56 78"))
+                check("Иван" !in cleaned && "234" !in cleaned && "PDF" in cleaned)
+                check(horizon.hasPrivateSpans(clean) == false && horizon.hasPrivateSpans(sensitive) == true)
+                BundledAi.openPrivacyDecision(pack.decisionWeights).use { engine ->
+                    val decision = TDecisionPrivacy(engine.settings.url, engine.settings.key)
+                    runBlocking { decision.allows(clean) && !decision.allows(sensitive) }
+                }
+            }
+        }.getOrDefault(false)
+        exitProcess(if (ok) 0 else 1)
+    }
     if ("--local-ai-smoke" in args || "--local-ai-smoke-compact" in args) {
         val compact = "--local-ai-smoke-compact" in args
         val profile = if (compact) LocalAiProfile.COMPACT else LocalAiProfile.CPU
