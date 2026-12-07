@@ -133,7 +133,7 @@ internal object CloudRequestFilter {
 
     private val properNamePhrase = Regex("""(?U)\b\p{Lu}\p{Ll}{1,30}(?:\s+\p{Lu}\p{Ll}{1,30}){1,3}\b""")
     private fun cleanup(normalized: String, knownPrivate: List<String>): String {
-        val prefiltered = (privateFields + secrets + secondaryRedactions + detailedRedactions).fold(normalized) { s, rule -> rule.replace(s, " ") }
+        val prefiltered = (detailedRedactions + privateFields + secrets + secondaryRedactions).fold(normalized) { s, rule -> rule.replace(s, " ") }
         val denied = knownPrivate.flatMap { value ->
             wordTokens.findAll(Normalizer.normalize(value, Normalizer.Form.NFKC).lowercase(Locale.ROOT))
                 .map { it.value }.filter { it.length >= 2 }.take(30).toList()
