@@ -3,6 +3,7 @@ package com.azarin.typography.desktop
 import com.azarin.typography.analysis.ComplexityAnalyzer
 import com.azarin.typography.bot.ResponseHandler
 import com.azarin.typography.bot.OrderBook
+import com.azarin.typography.bot.PanelStatusUpdate
 import com.azarin.typography.bot.SupportInbox
 import com.azarin.typography.bot.TypographyBot
 import com.azarin.typography.calculation.CalculatorService
@@ -202,6 +203,12 @@ class BotRuntime(private val directory: Path, private val apiAddress: String = "
         if (!active.send(chatId, text)) throw OperationMessage("Telegram не доставил сообщение. Подробности смотрите в журнале.")
     }
 
+    @Synchronized
+    internal fun changePanelOrderStatus(update: PanelStatusUpdate): String {
+        val active = running ?: throw OperationMessage("Сначала запустите бота.")
+        return active.changeOrderStatus(update).also { journal.info("Заказы · панель", it) }
+    }
+
     fun flushData() {
         try {
             metrics.flush()
@@ -219,6 +226,7 @@ class BotRuntime(private val directory: Path, private val apiAddress: String = "
         fun clearContext(chat: Long) = handler.clearAiContext(chat)
 
         fun send(chatId: Long, text: String) = telegram.replyFromPanel(chatId, text)
+        fun changeOrderStatus(update: PanelStatusUpdate) = telegram.changeOrderStatus(update)
 
         override fun close() {
             telegram.stop()

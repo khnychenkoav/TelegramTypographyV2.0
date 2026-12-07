@@ -1,5 +1,6 @@
 package com.azarin.typography.desktop
 
+import com.azarin.typography.bot.PanelStatusUpdate
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import java.nio.channels.FileChannel
@@ -39,6 +40,17 @@ internal class LocalWorker(private val directory: Path, private val db: LocalDat
         .getOrNull()?.takeIf { System.currentTimeMillis() - it.time in 0..5_000 }
 
     fun request(chat: Long?, text: String) {
+        val result = exchange(chat, text)
+        check(result == "OK") { result }
+    }
+
+    fun changeOrderStatus(update: PanelStatusUpdate): String {
+        val result = exchange(null, "order-status:" + AppFiles.json.encodeToString(update))
+        check(result.startsWith("OK:")) { result }
+        return result.substringAfter("OK:")
+    }
+
+    private fun exchange(chat: Long?, text: String): String {
         check(status() != null) { "Фоновый бот недоступен." }
         val created = System.currentTimeMillis()
         val id = db.transaction {
@@ -50,8 +62,7 @@ internal class LocalWorker(private val directory: Path, private val db: LocalDat
             val result = db.read { select("SELECT result FROM worker_requests WHERE id=?", id) { getString(1) }.singleOrNull() }
             if (result != null && result != "BUSY") {
                 db.read { exec("DELETE FROM worker_requests WHERE id=?", id) }
-                check(result == "OK") { result }
-                return
+                return result
             }
             Thread.sleep(100)
         }
@@ -111,11 +122,17 @@ internal class LocalWorker(private val directory: Path, private val db: LocalDat
                                 else when (body) {
                                     "reload" -> { reload(); startupIssue.set("") }
                                     "stop" -> { bot.stop(); startupIssue.set("") }
-                                    else -> {
-                                        val target = body.takeIf { it.startsWith("clear-context:") }
-                                            ?.substringAfter(':')?.toLongOrNull()?.takeIf { it > 0 }
-                                            ?: throw OperationMessage("Команда фонового бота не распознана.")
-                                        bot.clearPanelContext(files.readSettings().token, target)
+                                    else -> when {
+                                        body.startsWith("order-status:") -> {
+                                            val update = AppFiles.json.decodeFromString<PanelStatusUpdate>(body.substringAfter(':'))
+                                            return@runCatching "OK:" + bot.changePanelOrderStatus(update)
+                                        }
+                                        body.startsWith("clear-context:") -> {
+                                            val target = body.substringAfter(':').toLongOrNull()?.takeIf { it > 0 }
+                                                ?: throw OperationMessage("Клиент не указан.")
+                                            bot.clearPanelContext(files.readSettings().token, target)
+                                        }
+                                        else -> throw OperationMessage("Команда фонового бота не распознана.")
                                     }
                                 }
                                 "OK"

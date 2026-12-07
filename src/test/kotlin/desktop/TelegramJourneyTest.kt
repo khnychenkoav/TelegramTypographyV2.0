@@ -1,5 +1,7 @@
 package com.azarin.typography.desktop
 
+import com.azarin.typography.bot.OrderStatus
+import com.azarin.typography.bot.PanelStatusUpdate
 import com.sun.net.httpserver.HttpServer
 import kotlinx.serialization.json.*
 import java.net.InetSocketAddress
@@ -130,6 +132,39 @@ class TelegramJourneyTest {
             assertTrue(history.any { it.author == ChatAuthor.OPERATOR && it.text == "Ответ через панель" })
             assertTrue(history.any { it.author == ChatAuthor.CLIENT && it.text == "1,5" })
             assertTrue(history.any { it.author == ChatAuthor.BOT && it.text.contains("1800,00 ₽") })
+
+            val book = assertNotNull(runtime.panelBook(settings.token))
+            val noQuote = book.allOrders().single { it.communicatedEstimate == null }
+            val priced = book.allOrders().single { it.communicatedEstimate == "1800" }
+            fun command(order: com.azarin.typography.bot.WorkOrder, to: OrderStatus) =
+                PanelStatusUpdate(book.scope, order.number, order.updatedAt, order.status, to)
+            assertFailsWith<OperationMessage> { runtime.changePanelOrderStatus(command(noQuote, OrderStatus.IN_WORK)) }
+            assertFailsWith<OperationMessage> {
+                runtime.changePanelOrderStatus(command(priced, OrderStatus.IN_WORK).copy(scope = "another-bot"))
+            }
+            assertFailsWith<OperationMessage> { runtime.changePanelOrderStatus(command(priced, OrderStatus.READY)) }
+            assertTrue(sent.isEmpty())
+            assertContains(runtime.changePanelOrderStatus(command(noQuote, OrderStatus.CANCELLED)), "Клиент уведомлён")
+            assertContains(nextText(), "обновлён из панели")
+            assertContains(nextText(), "Статус: Отменён")
+
+            val start = command(priced, OrderStatus.IN_WORK)
+            assertContains(runtime.changePanelOrderStatus(start), "В работе")
+            assertContains(nextText(), "обновлён из панели")
+            assertTrue(sent.isEmpty(), "Служебный статус не отправляется клиенту")
+            assertFailsWith<OperationMessage> { runtime.changePanelOrderStatus(start) }
+            for (status in listOf(OrderStatus.CONFIRMED, OrderStatus.PRODUCTION, OrderStatus.READY)) {
+                val current = assertNotNull(book.get(priced.number))
+                assertContains(runtime.changePanelOrderStatus(command(current, status)), "Клиент уведомлён")
+                assertContains(nextText(), "обновлён из панели")
+                val notice = nextText()
+                assertContains(notice, "Статус: ${status.label}")
+                if (status == OrderStatus.READY) assertContains(notice, "Адрес и время выдачи")
+            }
+            val updated = assertNotNull(book.get(priced.number))
+            assertEquals(OrderStatus.READY, updated.status)
+            assertEquals(priced.owner, updated.owner)
+            assertTrue(runtime.chats.read(99, 300).first.any { it.orderNumber == priced.number && it.text.contains("Готов к выдаче") })
         } finally {
             runtime.stop()
             server.stop(0)

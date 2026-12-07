@@ -1,7 +1,9 @@
 package com.azarin.typography.desktop
 
 import com.azarin.typography.bot.OrderStatus
+import com.azarin.typography.bot.PanelStatusUpdate
 import com.azarin.typography.bot.WorkOrder
+import com.azarin.typography.bot.panelOrderStatuses
 import com.azarin.typography.bot.productName
 import java.awt.BorderLayout
 import java.awt.Dimension
@@ -12,8 +14,11 @@ import javax.swing.*
 import javax.swing.table.AbstractTableModel
 
 internal class OrdersPanel(
-    private val loadOrders: () -> List<WorkOrder>,
+    private val loadOrders: () -> Pair<String, List<WorkOrder>>?,
     private val openFiles: (JComponent, List<TelegramAttachment>) -> Unit,
+    private val canChangeStatus: () -> Boolean,
+    private val changeStatus: (PanelStatusUpdate) -> String,
+    private val feedback: (String) -> Unit,
     private val openChat: (Long) -> Unit
 ) : JPanel(BorderLayout(0, 12)) {
     private val search = field().apply {
@@ -28,9 +33,12 @@ internal class OrdersPanel(
     private var data = emptyList<WorkOrder>()
     private var loading = false
     private var initialized = false
+    private var orderScope: String? = null
+    private var savingStatus = false
     private val date = DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm").withZone(ZoneId.systemDefault())
     private val open = action("Открыть чат клиента", true) { selected()?.let { openChat(it.client) } }
     private val files = action("Вложения") { selected()?.let { openFiles(this, it.attachments()) } }
+    private val editStatus = action("Изменить статус") { chooseStatus() }
     private val state = label("Выберите заказ", 17f, true)
 
     init {
@@ -41,7 +49,11 @@ internal class OrdersPanel(
             border = BorderFactory.createEmptyBorder(0, 8, 0, 0)
             add(state, BorderLayout.NORTH)
             add(framedScroll(detail), BorderLayout.CENTER)
-            add(row(open, files), BorderLayout.SOUTH)
+            add(column().apply {
+                add(row(editStatus))
+                space(6)
+                add(row(open, files))
+            }, BorderLayout.SOUTH)
         }
         add(JSplitPane(JSplitPane.HORIZONTAL_SPLIT, framedScroll(table), sidebar).apply {
             resizeWeight = 0.63
@@ -70,9 +82,10 @@ internal class OrdersPanel(
     }
 
     fun refresh() {
-        if (loading) return
+        refreshStatusButton()
+        if (loading || savingStatus) return
         loading = true
-        object : SwingWorker<List<WorkOrder>, Unit>() {
+        object : SwingWorker<Pair<String, List<WorkOrder>>?, Unit>() {
             override fun doInBackground() = loadOrders()
             override fun done() {
                 loading = false
@@ -80,9 +93,12 @@ internal class OrdersPanel(
                     count.text = "Не удалось открыть карточки. См. журнал."
                     return
                 }
-                if (!initialized || result != data) {
+                val scope = result?.first
+                val current = result?.second.orEmpty()
+                if (!initialized || current != data || scope != orderScope) {
                     initialized = true
-                    data = result
+                    orderScope = scope
+                    data = current
                     render()
                 }
             }
@@ -117,6 +133,55 @@ internal class OrdersPanel(
         open.isEnabled = order != null
         files.isEnabled = !order?.attachments().isNullOrEmpty()
         files.text = order?.attachments()?.size?.takeIf { it > 0 }?.let { "Вложения ($it)" } ?: "Вложения"
+        refreshStatusButton()
+    }
+
+    private fun refreshStatusButton() {
+        val order = selected()
+        editStatus.isEnabled = !savingStatus && orderScope != null && canChangeStatus() &&
+            order?.let { panelOrderStatuses(it).isNotEmpty() } == true
+        editStatus.toolTipText = when {
+            !canChangeStatus() -> "Запустите бота, чтобы менять статусы и уведомлять клиентов."
+            order?.awaitingEstimate == true -> "Для взятия в работу сначала сообщите клиенту ориентировочную стоимость."
+            order?.status?.closed == true -> "Карточка закрыта."
+            else -> null
+        }
+    }
+
+    private data class StatusChoice(val status: OrderStatus) {
+        override fun toString() = status.label
+    }
+
+    private fun chooseStatus() {
+        val order = selected() ?: return
+        val scope = orderScope ?: return
+        if (!canChangeStatus() || savingStatus) return
+        val choices = panelOrderStatuses(order).map(::StatusChoice).toTypedArray()
+        if (choices.isEmpty()) return
+        val hint = if (order.awaitingEstimate) "\nДля взятия в работу сначала сообщите клиенту оценку." else ""
+        val choice = JOptionPane.showInputDialog(this,
+            "${order.code} · ${order.productName()}\nТекущий статус — ${order.status.label}.$hint",
+            "Изменить статус заказа", JOptionPane.PLAIN_MESSAGE, null, choices, choices.first()) as? StatusChoice ?: return
+        val status = choice.status
+        if (status.closed && JOptionPane.showConfirmDialog(this,
+                "Закрыть ${order.code} со статусом «${status.label}»? Клиент получит уведомление.",
+                "Подтвердите закрытие заказа", JOptionPane.OK_CANCEL_OPTION) != JOptionPane.OK_OPTION) return
+        val update = PanelStatusUpdate(scope, order.number, order.updatedAt, order.status, status)
+        savingStatus = true
+        feedback("Сохраняю статус ${order.code}…")
+        refreshStatusButton()
+        object : SwingWorker<String, Unit>() {
+            override fun doInBackground() = changeStatus(update)
+            override fun done() {
+                savingStatus = false
+                runCatching { get() }.onSuccess(feedback).onFailure {
+                    val message = it.cause?.message ?: "Не удалось изменить статус заказа."
+                    feedback(message)
+                    warn(this@OrdersPanel, message)
+                }
+                refresh()
+            }
+        }.execute()
     }
 
     private class Rows : AbstractTableModel() {

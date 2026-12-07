@@ -117,7 +117,15 @@ internal class DesktopWindow(private val files: AppFiles) {
         addTab("Решения ИИ", modelJournal)
         addChangeListener { if (selectedComponent == modelJournal) modelJournal.refresh() }
     }
-    private val orders = OrdersPanel({ runtime.panelOrders(String(token.password)) }, attachments::show) { chat ->
+    private val orders = OrdersPanel(
+        { runtime.panelBook(files.readSettings().token)?.let { it.scope to it.allOrders() } },
+        attachments::show,
+        { runtime.startedAt != null || worker?.started != null },
+        { update ->
+            if (runtime.startedAt != null) runtime.changePanelOrderStatus(update) else localWorker.changeOrderStatus(update)
+        },
+        ::status
+    ) { chat ->
         navigationButtons["Диалоги"]?.doClick(0)
         chats.openChat(chat)
     }

@@ -8,6 +8,7 @@ import com.github.kotlintelegrambot.entities.User
 import com.github.kotlintelegrambot.entities.keyboard.InlineKeyboardButton
 import com.github.kotlintelegrambot.network.fold
 import com.azarin.typography.desktop.ChatArchive
+import com.azarin.typography.desktop.OperationMessage
 
 internal fun managerIdentity(user: User) =
     OrderOwner(user.id, listOfNotNull(user.firstName, user.lastName).joinToString(" ").take(80))
@@ -187,30 +188,57 @@ internal class OrderDesk(
         delivered
     }
 
-    private fun updateStatusMessage(env: CallbackQueryHandlerEnvironment, record: WorkOrder) {
-        val text = "${record.code} · ${record.status.label}\nСтатус ${if (record.isOrder) "заказа" else "обращения"} обновлён."
+    fun changeFromPanel(bot: Bot, update: PanelStatusUpdate): String {
+        if (update.scope != book.scope) throw OperationMessage("В панели открыт другой бот. Обновите список заказов.")
+        val updated = book.setPanelStatus(update.number, update.revision, update.from, update.to)
+            ?: throw OperationMessage("Карточка изменилась или переход недоступен. Обновите список заказов.")
+        if (updated.status == OrderStatus.IN_WORK || updated.status.closed) inbox.handled(updated.client)
+        val (text, buttons) = statusMessage(updated, "Статус заказа обновлён из панели.")
+        val teamNotified = managerChat == 0L || runCatching { inbox.post(bot, updated.client, text, buttons) }.getOrDefault(false)
+        if (!teamNotified) onDeliveryError()
+        val clientNotified = notifyCustomer(bot, updated)
+        val delivery = when {
+            !clientNotified && !teamNotified -> "Уведомления клиенту и менеджерам не доставлены."
+            !clientNotified -> "Уведомление клиенту не доставлено."
+            !teamNotified -> "Уведомление менеджерам не доставлено."
+            updated.status.clientVisible -> "Клиент уведомлён."
+            else -> ""
+        }
+        return listOf("${updated.code} · ${updated.status.label}.", delivery).filter(String::isNotBlank).joinToString(" ")
+    }
+
+    private fun statusMessage(record: WorkOrder, detail: String): Pair<String, InlineKeyboardMarkup> {
         val buttons = buildList {
             add(listOf(orderButton("Карточка", "$PREFIX:view:${record.number}"), orderButton("Очередь", "$PREFIX:list:0")))
             if (nextStatuses(record).isNotEmpty()) add(listOf(orderButton("Изменить статус", "$PREFIX:status:${record.number}")))
         }
-        val markup = InlineKeyboardMarkup.create(buttons)
+        return "${record.code} · ${record.status.label}\n$detail" to InlineKeyboardMarkup.create(buttons)
+    }
+
+    private fun updateStatusMessage(env: CallbackQueryHandlerEnvironment, record: WorkOrder) {
+        val (text, markup) = statusMessage(record, "Статус ${if (record.isOrder) "заказа" else "обращения"} обновлён.")
         val message = env.callbackQuery.message
         if (message?.text?.contains("Выберите новый статус.") == true) {
             env.bot.editMessageText(ChatId.fromId(managerChat), message.messageId, text = text, replyMarkup = markup)
                 .fold({}, { post(env.bot, text, markup, record.client) })
         } else post(env.bot, text, markup, record.client)
-        if (record.isOrder && record.status.clientVisible) {
-            val pickup = if (record.status == OrderStatus.READY && record.pickupAddress == null && record.pickupTime == null)
-                "\nАдрес и время выдачи можно уточнить у менеджера." else ""
-            val notification = "${record.clientSummary()}$pickup"
-            if (onStatus(env.bot, record, notification)) {
-                runCatching { archive.append(record.client, com.azarin.typography.desktop.ChatAuthor.BOT, notification,
-                    orderNumber = record.number, orderScope = book.scope) }.onFailure { onDeliveryError() }
-            } else {
-                onDeliveryError()
-                post(env.bot, "${record.code}. Статус сохранён, но Telegram не доставил уведомление клиенту.", client = record.client)
-            }
+        if (!notifyCustomer(env.bot, record)) {
+            post(env.bot, "${record.code}. Статус сохранён, но Telegram не доставил уведомление клиенту.", client = record.client)
         }
+    }
+
+    private fun notifyCustomer(bot: Bot, record: WorkOrder): Boolean {
+        if (!record.isOrder || !record.status.clientVisible) return true
+        val pickup = if (record.status == OrderStatus.READY && record.pickupAddress == null && record.pickupTime == null)
+            "\nАдрес и время выдачи можно уточнить у менеджера." else ""
+        val notification = "${record.clientSummary()}$pickup"
+        val sent = runCatching { onStatus(bot, record, notification) }.getOrDefault(false)
+        if (sent) runCatching {
+            archive.append(record.client, com.azarin.typography.desktop.ChatAuthor.BOT, notification,
+                orderNumber = record.number, orderScope = book.scope)
+        }.onFailure { onDeliveryError() }
+        else onDeliveryError()
+        return sent
     }
 
     private fun showStatuses(bot: Bot, record: WorkOrder) {

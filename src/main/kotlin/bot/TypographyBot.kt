@@ -89,6 +89,7 @@ class TypographyBot internal constructor(
     }
     fun stop() = client.stopPolling()
     internal fun replyFromPanel(chatId: Long, text: String) = handler.replyFromPanel(client, chatId, text)
+    internal fun changeOrderStatus(update: PanelStatusUpdate) = handler.orderDesk.changeFromPanel(client, update)
 
     companion object {
         private fun probe(value: String, apiAddress: String = TELEGRAM_API): Bot = bot {

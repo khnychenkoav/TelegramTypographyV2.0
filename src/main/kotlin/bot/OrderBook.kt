@@ -26,6 +26,9 @@ internal enum class OrderStatus(val label: String) {
 internal data class OrderOwner(val id: Long, val name: String)
 
 @Serializable
+internal data class PanelStatusUpdate(val scope: String, val number: Long, val revision: Long, val from: OrderStatus, val to: OrderStatus)
+
+@Serializable
 internal data class WorkOrder(
     val number: Long,
     val client: Long,
@@ -187,6 +190,11 @@ internal class OrderBook(file: Path, private val db: LocalDatabase = LocalDataba
         it.copy(status = status, closedBy = it.owner.takeIf { status.closed })
     }
 
+    fun setPanelStatus(number: Long, updatedAt: Long, current: OrderStatus, status: OrderStatus): WorkOrder? = change(number) {
+        if (it.updatedAt != updatedAt || it.status != current || status !in panelOrderStatuses(it)) return@change null
+        it.copy(status = status, closedBy = it.owner.takeIf { status.closed })
+    }
+
     @Synchronized
     fun updateDetails(number: Long, manager: Long, price: String?, artwork: String?, note: String?, confirmedDetails: String?,
                       pickupAddress: String? = null, pickupTime: String? = null): WorkOrder? = change(number) {
@@ -223,7 +231,7 @@ internal class OrderBook(file: Path, private val db: LocalDatabase = LocalDataba
     private fun change(number: Long, transform: (WorkOrder) -> WorkOrder?): WorkOrder? = db.transaction {
         val existing = findOrders("number=?", number).singleOrNull() ?: return@transaction null
         val changed = transform(existing) ?: return@transaction null
-        if (changed == existing) existing else write(changed.copy(updatedAt = Instant.now().toEpochMilli()))
+        if (changed == existing) existing else write(changed.copy(updatedAt = maxOf(Instant.now().toEpochMilli(), existing.updatedAt + 1)))
     }
 
     private fun Connection.findOrders(filter: String, vararg args: Any?) =
@@ -241,6 +249,13 @@ internal class OrderBook(file: Path, private val db: LocalDatabase = LocalDataba
         order.owner?.let { writeManager(it) }
         return order
     }
+}
+
+internal fun panelOrderStatuses(order: WorkOrder): List<OrderStatus> = when {
+    !order.isOrder -> emptyList()
+    order.status == OrderStatus.NEW && order.awaitingEstimate -> listOf(OrderStatus.CANCELLED)
+    order.status == OrderStatus.NEW -> listOf(OrderStatus.IN_WORK, OrderStatus.CANCELLED)
+    else -> nextStatuses(order)
 }
 
 internal fun nextStatuses(order: WorkOrder): List<OrderStatus> {
