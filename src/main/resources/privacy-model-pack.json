@@ -1,0 +1,6 @@
+[
+  {"file":"model_quantized.onnx","bytes":268496006,"sha256":"0866ce86f352b1a1149049e87511aa68b1cb87958a3a4fa5ef5f63536d94ffa0","url":"https://huggingface.co/Horizon-Labs/pii-redactor-small/resolve/d68e6d89698de9bd91c1dadc49d16479024b7213/onnx/model_quantized.onnx"},
+  {"file":"tokenizer.json","bytes":34363288,"sha256":"ac6fc8196d1db9ef82e68f6088e8d77d711b8c6f07589cec7d9d59c4adfc9a1e","url":"https://huggingface.co/Horizon-Labs/pii-redactor-small/resolve/d68e6d89698de9bd91c1dadc49d16479024b7213/tokenizer.json"},
+  {"file":"config.json","bytes":4758,"sha256":"9dcc63e7feee779caf79932f9e400b22aab11dcbd4d173453071a139b2603a62","url":"https://huggingface.co/Horizon-Labs/pii-redactor-small/resolve/d68e6d89698de9bd91c1dadc49d16479024b7213/config.json"},
+  {"file":"T-Decision-1-0.8B-Q4_K_M.gguf","bytes":977704832,"sha256":"728c15b52446c314fa93dd1af28d94ad6aefd163499afaf0749be8d7111f0e49","url":"https://huggingface.co/t-tech/T-Decision-1-0.8B-GGUF/resolve/03bbed48a65b0df9afcba4e767935ca888fa46e3/T-Decision-1-0.8B-Q4_K_M.gguf"}
+]
