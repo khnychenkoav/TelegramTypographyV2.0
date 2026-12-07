@@ -15,7 +15,7 @@ internal class BundledModelSelector(initial: String, private val library: LocalM
 
     fun refresh(prefer: String = value()) {
         val installed = LocalAiProfile.entries.map { LocalModelOption(it.name, it.title) } +
-            library?.models().orEmpty().map { LocalModelOption(it.id, it.title) }
+            runCatching { library?.models().orEmpty() }.getOrDefault(emptyList()).map { LocalModelOption(it.id, it.title) }
         val candidates = if (installed.none { it.id == prefer } && LocalModelLibrary.isRegisteredId(prefer))
             installed + LocalModelOption(prefer, "Файл GGUF недоступен") else installed
         choices.model = DefaultComboBoxModel(candidates.toTypedArray())
