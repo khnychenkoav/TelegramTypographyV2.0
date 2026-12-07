@@ -94,6 +94,11 @@ try {
         --app-image $bundle --vendor 'TypographyBot' --win-per-user-install --win-menu --win-shortcut `
         --win-upgrade-uuid '7d496d92-511f-470b-a530-909b1b2ce31c'
     if ($LASTEXITCODE -ne 0) { throw 'Failed to build the Windows installer.' }
+    # jpackage can exit successfully even if the native launcher failed to embed the MSI.
+    $minimumInstallerSize = if ($WithLocalAi) { 1GB } else { 1MB }
+    if ((Get-Item -LiteralPath $generatedInstaller).Length -lt $minimumInstallerSize) {
+        throw 'The Windows installer is missing its embedded MSI payload.'
+    }
 
     $portable = Join-Path $output "TypographyBot-$Version-windows-x64.zip"
     $installer = Join-Path $output "TypographyBot-$Version-windows-x64-setup.exe"

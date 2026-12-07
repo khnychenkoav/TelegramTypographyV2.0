@@ -96,8 +96,8 @@ jobs:
             $assets += (Resolve-Path -LiteralPath $guide).Path
           }
           $tag = "v$version"
-          $tagMode = if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') { @('--target', $env:GITHUB_SHA) } else { @('--verify-tag') }
+          $tagMode = @(if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') { '--target'; $env:GITHUB_SHA } else { '--verify-tag' })
           $notesFile = "docs/release-notes-$version.md"
-          $notes = if (Test-Path -LiteralPath $notesFile -PathType Leaf) { @('--notes-file', $notesFile) } else { @('--generate-notes') }
-          gh release create $tag @assets @tagMode @notes --title "TypographyBot $tag"
+          $notes = @(if (Test-Path -LiteralPath $notesFile -PathType Leaf) { '--notes-file'; $notesFile } else { '--generate-notes' })
+          gh release create $tag @tagMode @notes --title "TypographyBot $tag" @assets
           if ($LASTEXITCODE -ne 0) { throw 'GitHub release could not be published.' }
