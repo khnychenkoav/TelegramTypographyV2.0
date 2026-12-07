@@ -413,7 +413,8 @@ internal class ResponseHandler(
         if (pendingOrders[chatId] == null &&
             session.mode in listOf(UserMode.MAIN_MENU, UserMode.LLM_CHAT) &&
             message.text?.let {
-                !refersToPrice(it) && showRequestedOrder(env.bot, chatId, it) || handleOrderDiscussion(env.bot, chatId, it)
+                tryCloudOrderConsultation(env.bot, chatId, it) ||
+                    (!refersToPrice(it) && showRequestedOrder(env.bot, chatId, it)) || handleOrderDiscussion(env.bot, chatId, it)
             } == true) return
         if ((pendingOrders[chatId] != null) && introduced != null) {
             sendOrEditMessage(env.bot, chatId, "Спасибо, $introduced. Теперь пришлите контакт для заявки.",

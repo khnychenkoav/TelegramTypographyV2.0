@@ -18,6 +18,8 @@ import com.azarin.typography.desktop.ArtworkSlot
 import com.azarin.typography.desktop.ChatAuthor
 import com.azarin.typography.desktop.Metric
 import com.azarin.typography.services.ModelRole
+import com.azarin.typography.services.ProtectedCloudText
+import com.azarin.typography.services.CloudRequestFilter
 import com.azarin.typography.bot.ResponseHandler.Companion.MIN_WORDS_FOR_EXPERT
 import com.azarin.typography.bot.ResponseHandler.Companion.EXPERT_COMPLEXITY_THRESHOLD
 import com.azarin.typography.bot.ResponseHandler.Companion.ORDER_HISTORY
@@ -149,6 +151,7 @@ internal fun ResponseHandler.requestAi(bot: Bot, chatId: Long, text: String, rol
         trace = trace,
         cloudConsultation = editing == null && activeDraft == null && !acceptOffer && !wasAskedForName &&
             files.isEmpty() && budget == null && knownFacts.isEmpty() && selected.isEmpty(),
+        cloudPrivateTerms = listOfNotNull(clientName, telegramUsername(chatId)),
         lookup = { answer ->
             val decoded = AiReply.read(answer)
             val draftIssue = decoded.order?.let { draftQuestion(it, customerTurns(), editing?.brief) }
@@ -404,6 +407,42 @@ internal fun ResponseHandler.handleOrderDiscussion(bot: Bot, chatId: Long, text:
     return true
 }
 
+internal fun ResponseHandler.tryCloudOrderConsultation(bot: Bot, chatId: Long, text: String): Boolean {
+    val role = roleFor(chatId, text)
+    if (models.select(role)?.second !is ProtectedCloudText) return false
+    val numericReference = Regex("""(?iuU)\b(?:заказ\p{L}*|заявк\p{L}*)\s*(?:№|номер\s+)\s*0*([1-9]\d{0,11})(?!\d)""")
+    val codes = sequenceOf(orderCode, numericReference).flatMap { it.findAll(text) }
+        .mapNotNull { it.groupValues[1].toLongOrNull() }.distinct().toList()
+    if (codes.size > 1 || orderCode.matchEntire(text.trim().trimEnd('.', '?', '!')) != null) return false
+    val namedProduct = Product.entries.filter { it.pattern.containsMatchIn(text) }.singleOrNull()
+    val orderWording = Regex("""(?iuU)\b(?:мо[йяе]|моего|этот|этого|по)\s+заказ\p{L}*""").containsMatchIn(text)
+    val pickup = PICKUP.containsMatchIn(text)
+    val completion = ORDER_COMPLETION.containsMatchIn(text)
+    val status = ORDER_STATUS.containsMatchIn(text)
+    val history = ORDER_HISTORY.containsMatchIn(text)
+    val number = codes.singleOrNull()
+    val selected = discussion.current(chatId)?.number?.takeIf { it > 0 }
+    val followUp = selected != null && Regex("""(?iu)^(?:а |и )?(?:он |его |там |у него |когда |уже |готов)""").containsMatchIn(text.trim())
+    if (history && number == null || number == null && !orderWording && !status && !followUp &&
+        (!pickup && !completion)) return false
+    val order = lookup.orderForCloud(chatId, number, selected.takeIf { followUp || status || pickup }, namedProduct) ?: return false
+    val question = CloudRequestFilter.forOrder(text, order, listOfNotNull(displayName(chatId), telegramUsername(chatId))) ?: return false
+    val trace = audit.request(orders.scope, chatId, "Вопрос о заказе", "Локальный поиск и проверка владельца выполнены.")
+    val current = sessionManager.getSession(chatId)
+    val requestId = current.lastClientMessageId
+    val sent = jobQueue.submit(LlmJob(chatId, "", emptyList(), "", role,
+        isCurrent = {
+            val now = sessionManager.getSession(chatId)
+            now.lastClientMessageId == requestId && now.mode == current.mode && now.contextClearedAt == current.contextClearedAt
+        }, trace = trace, cloudOrder = question,
+        onResult = { answer ->
+            val same = orders.get(order.number)?.takeIf { it.isOrder && it.client == chatId }
+            showClientOrder(bot, chatId, order.number, pickup, completion, advice = answer?.takeIf { same?.updatedAt == order.updatedAt })
+        }))
+    if (sent) trace("Маршрут модели", "В облако переданы только очищенный вопрос и разрешённые поля заказа.")
+    return sent
+}
+
 internal fun ResponseHandler.showRequestedOrder(bot: Bot, chatId: Long, text: String): Boolean {
     val history = ORDER_HISTORY.containsMatchIn(text)
     val completion = ORDER_COMPLETION.containsMatchIn(text)
@@ -456,7 +495,7 @@ internal fun ResponseHandler.clientOrderList(bot: Bot, chatId: Long, page: Int) 
     sendOrEditMessage(bot, chatId, text, InlineKeyboardMarkup.create(markup), markdown = false)
 }
 
-internal fun ResponseHandler.showClientOrder(bot: Bot, chatId: Long, number: Long, pickup: Boolean = false, completion: Boolean = false) {
+internal fun ResponseHandler.showClientOrder(bot: Bot, chatId: Long, number: Long, pickup: Boolean = false, completion: Boolean = false, advice: String? = null) {
     val record = orders.get(number)?.takeIf { it.client == chatId && it.isOrder }
     if (record != null) discussion.select(record)
     var text = record?.clientSummary() ?: "Карточка с таким номером недоступна. Проверьте раздел «Мои заказы»."
@@ -466,6 +505,7 @@ internal fun ResponseHandler.showClientOrder(bot: Bot, chatId: Long, number: Lon
             "время".takeIf { record.pickupTime.isNullOrBlank() })
         if (missing.isNotEmpty()) text += "\n\nУ менеджера по этой карточке можно уточнить ${missing.joinToString(" и ")} выдачи."
     }
+    if (record != null && !advice.isNullOrBlank()) text += "\n\nПояснение консультанта:\n$advice"
     val buttons = buildList {
         if (record != null) {
             if (!record.status.closed) add(listOf(orderButton("Обсудить с менеджером", "order:manager:${record.number}")))

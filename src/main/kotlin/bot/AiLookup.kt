@@ -7,6 +7,18 @@ import java.time.Instant
 internal data class LookupRequest(val type: String, val query: String, val number: Long?)
 
 internal class AiLookup(private val archive: ChatArchive, private val orders: OrderBook) {
+    /** Reuses the same chat-scoped order store as the model's existing lookup tool.
+     * An explicit number never falls back to a different order. No history is read here. */
+    fun orderForCloud(chat: Long, number: Long?, selected: Long?, namedProduct: Product?): WorkOrder? {
+        val owned = orders.clientOrders(chat)
+        if (number != null) return owned.firstOrNull { it.number == number }
+        if (selected != null && namedProduct == null) return owned.firstOrNull { it.number == selected }
+        val candidates = if (namedProduct == null) owned else owned.filter {
+            namedProduct.pattern.containsMatchIn(it.productName())
+        }
+        return candidates.singleOrNull { !it.status.closed } ?: candidates.singleOrNull()
+    }
+
     fun retrieve(chat: Long, input: LookupRequest, currentText: String, since: Long = 0): String = buildJsonObject {
         put("source", input.type)
         when (input.type) {
