@@ -241,6 +241,24 @@ class CloudPrivacyTest {
     }
 
     @Test
+    fun afterAVetoOnlyAStrictlyReducedQuestionCanBeTriedAgain() = runBlocking {
+        val cloud = Probe()
+        val checks = mutableListOf<String>()
+        val gate = stack(cloud, null, true, decision = { input -> checks.add(input); "\"вопрос\"" !in input })
+        val result = gate.generate("system", emptyList(),
+            "Как подготовить PDF и сделать вылеты? Контакт: Иван Петров; СНИЛС 123-456-789 00", true) {}
+        assertContains(AiReply.read(result).text, "бумагу")
+        assertContains(checks[0], "\"вопрос\"")
+        assertContains(checks[1], "\"темы\"")
+        assertFalse("вопрос" in cloud.calls.single().message)
+        assertEquals(checks[1], cloud.calls.single().message)
+        val localPrice = stack(cloud, null, true, decision = { false })
+            .generate("system", emptyList(), quote, true) {}
+        assertNotNull(AiReply.read(localPrice).pricing)
+        assertEquals(1, cloud.calls.size)
+    }
+
+    @Test
     fun independentSchemaBlocksUnexpectedFieldsEvenIfLocalModelWouldAllow() = runBlocking {
         val cloud = Probe()
         val checker = Probe { "NO" }
