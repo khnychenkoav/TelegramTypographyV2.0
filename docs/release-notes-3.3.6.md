@@ -9,3 +9,5 @@
 
 - [Установка и локальный ИИ](https://github.com/khnychenkoav/TelegramTypographyV2.0/blob/v3.3.6/docs/local-ai-windows.md)
 - [Настройка согласия и проверка перед выпуском](https://github.com/khnychenkoav/TelegramTypographyV2.0/blob/v3.3.6/docs/privacy-rollout.md)
+
+- В «Моделях» две отдельные роли, библиотека GGUF, два предустановленных CPU-профиля и локальный резерв. Внешние текстовые модели получают только параметры печати после локальной фильтрации; для них требуется отдельное включение.
