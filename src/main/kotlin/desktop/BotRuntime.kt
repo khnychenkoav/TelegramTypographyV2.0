@@ -13,6 +13,8 @@ import com.azarin.typography.calculation.PriceListProvider
 import com.azarin.typography.processing.BroadcastService
 import com.azarin.typography.processing.JobQueue
 import com.azarin.typography.services.ModelRouter
+import com.azarin.typography.services.HorizonPrivacy
+import com.azarin.typography.services.TDecisionPrivacy
 import com.azarin.typography.state.SessionManager
 import com.azarin.typography.state.RequestLimiter
 import com.azarin.typography.state.UserRepository
@@ -77,6 +79,7 @@ class BotRuntime(private val directory: Path, private val apiAddress: String = "
 
         val lock = localLock(directory.resolve("bot.lock")) ?: throw OperationMessage("Бот уже запущен в другом процессе.")
         val runningModels = linkedMapOf<String, BundledAi>()
+        val privacyEngines = mutableListOf<AutoCloseable>()
         try {
             users.reload()
             metrics.reload()
@@ -89,7 +92,7 @@ class BotRuntime(private val directory: Path, private val apiAddress: String = "
                 .distinctBy { it.model }
             val library = LocalModelLibrary(directory)
             if (remoteConfigured) journal.info("Персональные данные",
-                if (settings.allowCloudText) "Перед каждым облачным запросом обязательны фильтры и вердикт встроенной модели 0.6B."
+                if (settings.allowCloudText) "Перед облачной отправкой обязательны Horizon, Qwen3 0.6B и T-Decision."
                 else "Облачный режим не включён в панели. Переписка и файлы не отправляются.")
             if (clientModel(settings.image) != settings.image) journal.warning("Персональные данные",
                 "Изображения для клиентов требуют локального API. Кнопка проверки генерации использует только демонстрационное описание.")
@@ -103,23 +106,42 @@ class BotRuntime(private val directory: Path, private val apiAddress: String = "
                     journal.warning("Локальная модель", "Один из выбранных локальных профилей не запустился. Проверьте файл модели и память.")
                 }
             }
+            val pack = PrivacyModelPack(directory)
+            var horizon: HorizonPrivacy? = null
+            var privacyDecision: TDecisionPrivacy? = null
+            if (verifier != null && runningModels[verifier.model] != null && pack.verified()) {
+                try {
+                    horizon = HorizonPrivacy(pack.directory).also { privacyEngines.add(it) }
+                    val llama = BundledAi.openPrivacyDecision(pack.decisionWeights).also { privacyEngines.add(it) }
+                    privacyDecision = TDecisionPrivacy(llama.settings.url, llama.settings.key)
+                } catch (interrupted: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    throw interrupted
+                } catch (_: Exception) {
+                    journal.warning("Персональные данные", "Один из дополнительных локальных проверяющих не запустился.")
+                } catch (_: LinkageError) {
+                    journal.warning("Персональные данные", "Локальный проверяющий не загрузил необходимые библиотеки.")
+                }
+            }
             val effective = configured.map { if (it.provider == Provider.BUNDLED) runningModels[it.model]?.settings ?: ModelSettings() else it }
             val models = ModelRouter(effective[0], effective[1], settings.image, allowCloudText = settings.allowCloudText,
                 localFallback = fallback?.let { runningModels[it.model]?.settings },
-                localPrivacyVerifier = verifier?.let { runningModels[it.model]?.settings }, onAttempt = journal::modelAttempt)
-            if (verifier != null && runningModels[verifier.model] == null) journal.warning("Персональные данные",
-                "Локальный проверяющий не запустился: отправка клиентских запросов в облако заблокирована.")
-            startLocked(settings, catalog, prices, models, messages, account, runningModels.values.toList())
+                localPrivacyVerifier = verifier?.let { runningModels[it.model]?.settings },
+                redactPrivate = { horizon?.redact(it) }, hasPrivateSpans = { horizon?.hasPrivateSpans(it) },
+                decisionApproves = { privacyDecision?.allows(it) == true }, onAttempt = journal::modelAttempt)
+            if (verifier != null && (runningModels[verifier.model] == null || horizon == null || privacyDecision == null)) journal.warning("Персональные данные",
+                "Пакет моделей защиты не установлен или не прошёл запуск. Облачные запросы закрыты; проверьте раздел «Модели».")
+            startLocked(settings, catalog, prices, models, messages, account, runningModels.values.toList() + privacyEngines)
             runningLock = lock
         } catch (error: Exception) {
-            runningModels.values.forEach { runCatching { it.close() } }
+            (runningModels.values + privacyEngines).forEach { runCatching { it.close() } }
             lock.close()
             throw error
         }
     }
 
     private fun startLocked(settings: AppSettings, catalog: PriceCatalog, prices: PriceListProvider, models: ModelRouter,
-                            messages: TextProvider, account: String, localAi: List<BundledAi>) {
+                            messages: TextProvider, account: String, localAi: List<AutoCloseable>) {
         val id = requireNotNull(telegramToken(settings.token)).substringBefore(':')
         val privacy = PrivacyConsent(database, id, ConsentTerms.read(directory, id))
         if (runCatching { privacy.currentTerms() }.getOrNull() == null) journal.warning("Персональные данные",
@@ -256,7 +278,7 @@ class BotRuntime(private val directory: Path, private val apiAddress: String = "
         private val handler: ResponseHandler,
         private val queue: JobQueue,
         private val broadcast: BroadcastService,
-        private val localAi: List<BundledAi>
+        private val localAi: List<AutoCloseable>
     ) : AutoCloseable {
         fun clearContext(chat: Long) = handler.clearAiContext(chat)
 

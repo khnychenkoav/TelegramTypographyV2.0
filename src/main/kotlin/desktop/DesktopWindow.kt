@@ -162,10 +162,31 @@ internal class DesktopWindow(private val files: AppFiles) {
         setEnabled(localFallback.isSelected)
         localFallback.addActionListener { setEnabled(localFallback.isSelected) }
     }
+    private val privacyPack = PrivacyModelPack(files.directory)
+    private val privacyPackStatus = JLabel(if (privacyPack.hasFiles()) "Пакет защиты на диске (проверится при запуске)"
+        else "Пакет защиты не установлен. Облачные обращения закрыты.")
+    private val installPrivacyPack = action("Скачать пакет защиты · около 1,3 ГБ") {
+        background("Скачиваю и проверяю пакет защиты…", "Пакет установлен. Примените настройки, чтобы использовать облако.") {
+            privacyPack.download()
+            SwingUtilities.invokeLater { privacyPackStatus.text = "Пакет защиты установлен. Примените настройки." }
+        }
+    }
+    private val importPrivacyPack = action("Установить из ZIP") {
+        val chooser = JFileChooser()
+        chooser.fileFilter = javax.swing.filechooser.FileNameExtensionFilter("Пакет защиты ZIP", "zip")
+        if (chooser.showOpenDialog(frame) == JFileChooser.APPROVE_OPTION) {
+            val path = chooser.selectedFile.toPath()
+            background("Проверяю пакет защиты…", "Пакет установлен. Примените настройки для облачных моделей.") {
+                privacyPack.importZip(path)
+                SwingUtilities.invokeLater { privacyPackStatus.text = "Пакет защиты установлен. Примените настройки." }
+            }
+        }
+    }
     private val modelPage = JTabbedPane().apply {
         addTab("Роли и резерв", pageScroll(pageBody(
             split(fast.panel, smart.panel),
-            card(row(cloud), note("Перед отправкой очищенный запрос проверяет встроенная модель 0.6B. Без её разрешения бот не обращается к облаку."),
+            card(row(cloud), note("Исходный текст очищается на этом компьютере. Для облака нужны все три локальные проверки: Horizon, Qwen и T-Decision."),
+                row(privacyPackStatus), row(installPrivacyPack, importPrivacyPack),
                 row(localFallback), fields("Локальная модель для резерва" to fallbackProfile.field))
         )))
         addTab("Локальная библиотека", LocalModelLibraryPanel(modelLibrary) {

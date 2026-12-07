@@ -88,15 +88,25 @@ internal class BundledAi private constructor(private val process: Process, val s
             }
         }
 
-        private fun launch(root: Path, weights: Path, profile: LocalAiProfile?, config: ModelSettings, layers: Int): BundledAi {
+        fun openPrivacyDecision(weights: Path): BundledAi {
+            val root = home() ?: throw OperationMessage("В этой сборке нет встроенного llama.cpp.")
+            if (!Files.isRegularFile(weights)) throw OperationMessage("Пакет моделей защиты не установлен.")
+            return launch(root, weights, null, ModelSettings(), 0, privacyDecision = true)
+        }
+
+        private fun launch(root: Path, weights: Path, profile: LocalAiProfile?, config: ModelSettings, layers: Int, privacyDecision: Boolean = false): BundledAi {
             val exe = root.resolve(if (layers == 0) "cpu/llama-server.exe" else "cuda/llama-server.exe")
             if (!Files.isRegularFile(exe)) throw OperationMessage("В сборке нет выбранного движка llama.cpp.")
             val port = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { it.localPort }
             val key = UUID.randomUUID().toString()
-            val alias = "azarin-${profile?.name?.lowercase() ?: "custom"}"
-            val process = ProcessBuilder(exe.toString(), "--model", weights.toString(), "--host", "127.0.0.1",
-                "--port", port.toString(), "--alias", alias, "--api-key", key, "--ctx-size", BUNDLED_CONTEXT_TOKENS.toString(),
+            val alias = if (privacyDecision) "azarin-privacy-decision" else "azarin-${profile?.name?.lowercase() ?: "custom"}"
+            val flags = mutableListOf(exe.toString(), "--model", weights.toString(), "--host", "127.0.0.1",
+                "--port", port.toString(), "--alias", alias, "--api-key", key, "--ctx-size",
+                if (privacyDecision) "4096" else BUNDLED_CONTEXT_TOKENS.toString(),
                 "--threads", "4", "--parallel", "1", "--n-gpu-layers", layers.toString(), "--no-webui")
+            if (privacyDecision) flags += listOf("--batch-size", "4096", "--ubatch-size", "4096",
+                "--no-cache-prompt", "--no-context-shift")
+            val process = ProcessBuilder(flags)
                 .directory(exe.parent.toFile()).redirectInput(ProcessBuilder.Redirect.PIPE)
                 .redirectOutput(ProcessBuilder.Redirect.DISCARD).redirectError(ProcessBuilder.Redirect.DISCARD).start()
             val local = BundledAi(process, ModelSettings(Provider.LLAMA_CPP, "http://127.0.0.1:$port/v1", alias,
