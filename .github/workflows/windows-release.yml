@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: Stable release version without the v prefix (for example 3.3.9)
+        description: Stable release version without the v prefix (for example 3.3.10)
         required: true
         type: string
   push:

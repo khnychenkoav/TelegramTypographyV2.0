@@ -43,6 +43,21 @@ private fun ResponseHandler.roleFor(chatId: Long, text: String): ModelRole {
     return if (complex && requestLimiter.isAllowed(chatId, LimitType.COMPLEX_LLM_REQUEST)) ModelRole.SMART else ModelRole.FAST
 }
 
+private fun moneyValue(text: String): java.math.BigDecimal? =
+    Regex("""\d[\d\s\u00a0.,]*""").find(text)?.value
+        ?.replace(Regex("""[\s\u00a0]"""), "")
+        ?.replace(',', '.')
+        ?.toBigDecimalOrNull()
+
+/** A cloud reply may repeat a price that the local calculator already confirmed. */
+internal fun containsUnverifiedMoney(text: String, knownAmounts: Collection<String?>): Boolean {
+    val known = knownAmounts.filterNotNull().mapNotNull(::moneyValue).map { it.stripTrailingZeros() }.toSet()
+    return UNVERIFIED_MONEY.findAll(text).any { match ->
+        val value = moneyValue(match.value)?.stripTrailingZeros() ?: return@any true
+        value !in known
+    }
+}
+
 internal fun ResponseHandler.requestAi(bot: Bot, chatId: Long, text: String, role: ModelRole, acceptOffer: Boolean = false) {
     val trace = audit.request(orders.scope, chatId, "Вопрос клиента", redactLookupData(text.take(2600)))
     if (models.select(role) == null) {
@@ -175,7 +190,8 @@ internal fun ResponseHandler.requestAi(bot: Bot, chatId: Long, text: String, rol
                 lookup.retrieve(chatId, decoded.lookup, text, session.contextClearedAt).also { result -> if (isCurrent()) retrievedFacts[chatId] = result }
             } else if (decoded.pricing == null && decoded.options.isEmpty() && decoded.order == null &&
                 decoded.handoff == null && (GENERIC_QUOTE.containsMatchIn(decoded.text) ||
-                    UNVERIFIED_MONEY.containsMatchIn(decoded.text) && (PRICE_INTENT.containsMatchIn(text) || budget != null || delegated))) {
+                    containsUnverifiedMoney(decoded.text, listOf(previousOffer?.amount, budget?.toString(), accepted?.amount)) &&
+                    (PRICE_INTENT.containsMatchIn(text) || budget != null || delegated))) {
                 """{"quote_repair":true,"hint":"Разберите исходный вопрос вместе с предыдущими сообщениями клиента. Если данные есть — передайте pricing. Если не хватает одного поля, спросите только его и назовите уже известную часть заказа. Если ставки нет, предложите допустимый аналог или объясните конкретное ограничение."}"""
             } else null
             if (followUp != null) trace("Первый ответ модели", redactLookupData(decoded.auditDetails()))
@@ -236,7 +252,8 @@ internal fun ResponseHandler.requestAi(bot: Bot, chatId: Long, text: String, rol
             AiQuoteOffer(amount, quote.text.take(1600), numericQuantity(quantity), lines)
         }
         val prose = reply?.text.orEmpty().let {
-            if (UNVERIFIED_MONEY.containsMatchIn(it) || GENERIC_QUOTE.containsMatchIn(it) || mentionsDiscount(it) ||
+            if (containsUnverifiedMoney(it, listOf(previousOffer?.amount, budget?.toString(), accepted?.amount, quote?.completeAmount)) ||
+                GENERIC_QUOTE.containsMatchIn(it) || mentionsDiscount(it) ||
                 reply?.handoff != null && Regex("""(?iu)подключ|переда[мю]|менеджер|оператор""").containsMatchIn(it)) "" else it
         }
         val missing = reply?.order?.let { draftQuestion(it, customerTurns(), editing?.brief, knownProducts = knownProductNames) }

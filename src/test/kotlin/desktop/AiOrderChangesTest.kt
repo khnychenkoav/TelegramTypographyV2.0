@@ -10,6 +10,8 @@ import com.azarin.typography.bot.ProjectFacts
 import com.azarin.typography.bot.Product
 import com.azarin.typography.bot.paperPrintRequest
 import com.azarin.typography.bot.cuttingBudgetRequest
+import com.azarin.typography.bot.containsUnverifiedMoney
+import com.azarin.typography.calculation.digitalLayout
 import com.azarin.typography.state.LimitType
 import com.azarin.typography.state.RequestLimiter
 import java.nio.file.Files
@@ -33,6 +35,20 @@ class AiOrderChangesTest {
         val custom = AiOrderDraft("Ламинация", "100 шт.", "глянцевая")
         assertNull(draftQuestion(custom, listOf("Нужна ламинация 100 штук"), knownProducts = listOf("Ламинация")))
         assertNotNull(draftQuestion(custom, listOf("Нужна ламинация 100 штук")))
+    }
+
+    @Test
+    fun knownQuoteMoneyIsNotTreatedAsUnverified() {
+        assertFalse(containsUnverifiedMoney(
+            "В расчёте уже учтено 100 штук. Стоимость 3100 ₽, это в пределах бюджета до 10 000 ₽.",
+            listOf("3100", "10000")))
+        assertTrue(containsUnverifiedMoney("Итого около 8 500 ₽.", listOf("3100", "10000")))
+        assertFalse(containsUnverifiedMoney("Без суммы.", listOf("3100")))
+
+        val layout = assertNotNull(digitalLayout(100, 210.0, 297.0))
+        assertEquals(50, layout.sheets)
+        assertContains(layout.description, "100 изделий по 210×297 мм")
+        assertContains(layout.description, "50 листов SRA3")
     }
 
     @Test
