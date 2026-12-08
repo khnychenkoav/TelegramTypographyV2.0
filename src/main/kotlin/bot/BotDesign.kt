@@ -53,8 +53,9 @@ internal fun ResponseHandler.requestDesign(bot: Bot, chatId: Long, text: String)
     val context = (archived + synchronized(session.conversationHistory) { session.conversationHistory.map { it.first } })
         .distinct()
     val request = redactLookupData(text.take(1200))
-    val earlier = context.filterNot { it.startsWith("/") }.map { redactLookupData(it).take(450) }.takeLast(8)
-    val project = ProjectFacts.read(text, context.takeLast(8))
+    val earlier = (context.take(2) + context.takeLast(10)).distinct()
+        .filterNot { it.startsWith("/") }.map { redactLookupData(it).take(450) }
+    val project = ProjectFacts.read(text, context.takeLast(16))
     val material = when (project.material) {
         MaterialChoice.FILM -> "самоклеящаяся пленка"
         MaterialChoice.BANNER -> "баннерная ткань"
