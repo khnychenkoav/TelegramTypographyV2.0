@@ -28,7 +28,7 @@ class ModelRouter(
             return HttpModelService(settings) { event -> onAttempt(label, event) }
         if (!allowCloudText || !https(settings)) return fallback
         return MaskedCloudText(HttpModelService(settings) { event -> onAttempt(label, event) }, fallback, true,
-            waitMs = settings.timeoutSeconds.takeIf { it > 0 }?.times(1_000L)?.plus(15_000L) ?: 75_000L,
+            waitMs = settings.timeoutSeconds.takeIf { it > 0 }?.times(1_000L)?.plus(30_000L) ?: 150_000L,
             redact = redactPrivate)
     }
 

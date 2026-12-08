@@ -21,6 +21,15 @@ private val dimensions = Regex("""(?iuU)\d+(?:[.,]\d+)?\s*(?:[×xх*]|\sна\s)\
 private val sides = Regex("""(?iu)двусторон|двухсторон|односторон|с двух сторон|с одной стороны|с обеих сторон|4\s*[+/]\s*[04]|лицев\p{L}*.*оборот""", RegexOption.DOT_MATCHES_ALL)
 private val stock = Regex("""(?iu)бумаг|картон|мелован|акрил|пвх|баннерн|самокле|винил|холст|пенокартон|\d{2,3}\s*г\s*/""")
 private val quantityUnknown = Regex("""(?iu)(?:уточн|неизвест|не указ|по согласован|по запрос|пока нет)""")
+private val genericProduct = Regex("""(?iuU)^\s*(?:изделие|изделия|продукт|продукция|товар|товары|услуга|услуги|печать|полиграфия|заказ|работа|вариант|материал)\s*$""")
+private val productWord = Regex("""[\p{L}\p{N}]{3,}""")
+
+private fun productNameMatches(value: String, candidate: String): Boolean {
+    fun stems(text: String) = productWord.findAll(text.lowercase()).map { it.value.take(5) }.filter { it.length >= 3 }.toSet()
+    val left = stems(value)
+    val right = stems(candidate)
+    return left.isNotEmpty() && right.isNotEmpty() && left.any { it in right }
+}
 
 internal enum class Product(val title: String, val aliases: String, val sizeHint: String? = null, val needsSides: Boolean = false) {
     CARDS("визиток", "визит(?:к|ок|оч)", "размер, например 90×50 мм", true),
@@ -28,7 +37,7 @@ internal enum class Product(val title: String, val aliases: String, val sizeHint
     POSTCARDS("открыток", "открытк|открыток", "формат, например А6", true),
     LEAFLETS("листовок", "листовк|листовок|флаер", "формат, например А5", true),
     BOOKLETS("буклетов", "буклет", "формат в развороте", true),
-    STICKERS("наклеек", "наклейк|наклеек|стикер"),
+    STICKERS("наклеек", "наклейк|наклеек|стикер|этикет"),
     BANNERS("баннеров", "баннер"),
     BADGES("значков", "знач(?:к|ок)"),
     KEYRINGS("брелоков", "брел(?:ок|к)"),
@@ -46,7 +55,8 @@ internal val suppliedArtwork = Regex("""(?iu)(?:готов\p{L}*|уже есть
 internal fun sharesProduct(product: String, caption: String): Boolean =
     Product.entries.any { it.pattern.containsMatchIn(product) && it.pattern.containsMatchIn(caption) }
 
-internal fun draftQuestion(draft: AiOrderDraft, customerTurns: List<String>, orderBrief: String? = null, comparison: Boolean = false): String? {
+internal fun draftQuestion(draft: AiOrderDraft, customerTurns: List<String>, orderBrief: String? = null,
+                           comparison: Boolean = false, knownProducts: List<String> = emptyList()): String? {
     val original = orderBrief.orEmpty()
     val recent = customerTurns.takeLast(24)
     val subject = "${draft.product}\n${draft.details}"
@@ -74,6 +84,21 @@ internal fun draftQuestion(draft: AiOrderDraft, customerTurns: List<String>, ord
         }
     }
     if (onlyDesign) return "Правильно понял, что нужен только макет? Подтвердите, и соберу заявку на дизайн."
+    val customProduct = knownProducts.any { productNameMatches(draft.product, it) }
+    if (!customProduct && (draft.product.isBlank() || genericProduct.matches(draft.product.trim()))) {
+        return "Уточните, пожалуйста, что именно нужно изготовить: этикетки, наклейки, упаковку, меню или другое? " +
+            "Без конкретного изделия не смогу собрать корректную заявку."
+    }
+    val mentioned = current.any { it == product } ||
+        Product.entries.any { it == product && it.pattern.containsMatchIn(known) }
+    if (product != null && !mentioned) {
+        return "Уточните, пожалуйста, что именно нужно изготовить: этикетки, наклейки, упаковку, меню или другое? " +
+            "В переписке не было названия изделия, поэтому не буду подставлять его в заявку."
+    }
+    if (product == null && !customProduct) {
+        return "Уточните, пожалуйста, что именно нужно изготовить: этикетки, наклейки, упаковку, меню или другое? " +
+            "Без конкретного изделия не смогу собрать корректную заявку."
+    }
     val supplied = project.indexOfLast(suppliedArtwork::containsMatchIn)
     if (asksForDesign.containsMatchIn(project.drop(supplied + 1).joinToString("\n")) && !prepareDesign.containsMatchIn(subject)) {
         return "Вы просили подготовить макет и изготовить тираж. Нужно учесть обе услуги в заявке."
@@ -90,9 +115,9 @@ internal fun draftQuestion(draft: AiOrderDraft, customerTurns: List<String>, ord
     if (!comparing && requestedQuantity != null && orderedQuantity != null && requestedQuantity != orderedQuantity) {
         return "Вы указали $requestedQuantity шт., а в черновике получилось $orderedQuantity шт. Какой тираж оставить?"
     }
-    val template = product?.takeIf { it.sizeHint != null } ?: return null
     if (requestedQuantity == null && units.find(original) == null)
         return "Какой тираж нужен для печати? Если пока выбираете, могу помочь сравнить варианты."
+    val template = product?.takeIf { it.sizeHint != null } ?: return null
     val unknown = listOfNotNull(
         template.sizeHint.takeUnless { dimensions.containsMatchIn(known) },
         "печать с одной или двух сторон".takeIf { template.needsSides && !sides.containsMatchIn(known) },

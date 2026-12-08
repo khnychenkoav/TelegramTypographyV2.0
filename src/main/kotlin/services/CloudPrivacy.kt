@@ -140,14 +140,15 @@ internal class MaskedCloudText(
 
     suspend fun generate(systemPrompt: String, history: List<Pair<String, String>>, newUserPrompt: String,
                          allowCloud: Boolean, decision: (String) -> Unit = {},
-                         knownPrivate: List<String> = emptyList(), onUsage: (TokenUsage) -> Unit): String {
-        if (!enabled || !allowCloud) return fallback?.generateWithHistory(systemPrompt, history, newUserPrompt, onUsage)
-            ?: throw CloudPrivacyBlocked()
+                         knownPrivate: List<String> = emptyList(), allowFallback: Boolean = true,
+                         onUsage: (TokenUsage) -> Unit): String {
+        if (!enabled || !allowCloud) return if (allowFallback) fallback?.generateWithHistory(systemPrompt, history, newUserPrompt, onUsage)
+            ?: throw CloudPrivacyBlocked() else throw CloudPrivacyBlocked()
         val user = mask(newUserPrompt, knownPrivate)
         if (user.isBlank()) {
             decision("В запросе не осталось содержательного текста после маскировки; использован локальный резерв.")
-            return fallback?.generateWithHistory(systemPrompt, history, newUserPrompt, onUsage)
-                ?: throw CloudPrivacyBlocked()
+            return if (allowFallback) fallback?.generateWithHistory(systemPrompt, history, newUserPrompt, onUsage)
+                ?: throw CloudPrivacyBlocked() else throw CloudPrivacyBlocked()
         }
         val turns = history.map { (question, answer) -> mask(question, knownPrivate) to mask(answer, knownPrivate) }
         decision("История и текущий вопрос очищены на этом компьютере; системные правила отправлены без изменений.")
@@ -157,7 +158,7 @@ internal class MaskedCloudText(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
-            if (fallback == null) throw failure
+            if (!allowFallback || fallback == null) throw CloudPrivacyBlocked()
             decision("Облако недоступно; использован локальный резерв.")
             fallback.generateWithHistory(systemPrompt, history, newUserPrompt, onUsage)
         }

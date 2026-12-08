@@ -140,6 +140,17 @@ class CloudPrivacyTest {
     }
 
     @Test
+    fun fallbackCanBeDisabledForDrafting(): Unit = runBlocking {
+        val local = Probe { """{"order":{"product":"изделие","quantity":"100 шт."}}""" }
+        val failing = Probe { error("network down") }
+        assertFailsWith<CloudPrivacyBlocked> {
+            MaskedCloudText(failing, local, enabled = true)
+                .generate("s", emptyList(), "q", allowCloud = true, allowFallback = false) {}
+        }
+        assertTrue(local.calls.isEmpty())
+    }
+
+    @Test
     fun russianProviderIsTrustedAndForeignOneIsNot() {
         assertTrue(isTrustedCloudProvider(ModelSettings(Provider.GIGA, "https://api.giga.chat/v1", "GigaChat-2")))
         assertTrue(isTrustedCloudProvider(ModelSettings(Provider.COMPATIBLE, "https://giga.chat/v1", "model")))

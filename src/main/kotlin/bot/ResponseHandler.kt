@@ -95,6 +95,7 @@ internal class ResponseHandler(
     internal val aiDrafts = dialogState("ai-draft", AiOrderDraft.serializer())
     internal val aiOffers = dialogState("ai-quote-offer", AiQuoteOffer.serializer())
     internal val pricing = AiPricing(catalog, priceListProvider, calculatorService, settings.flows)
+    internal val knownProductNames = (catalog.customItems.map { it.name } + settings.flows.map { it.name }).distinct()
     internal val aiPrompt = consultationSystemPrompt(settings, pricing.guide)
     internal val handoffContexts = dialogState("handoff", String.serializer())
     internal val repeatPreviews = dialogState("repeat-preview", PendingOrder.serializer())

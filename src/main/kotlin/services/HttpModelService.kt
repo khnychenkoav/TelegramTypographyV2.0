@@ -146,6 +146,10 @@ class HttpModelService(
                 put("max_tokens", if (privacyVerdict) 8 else 512)
                 if (privacyVerdict) put("temperature", 0)
                 putJsonObject("chat_template_kwargs") { put("enable_thinking", false) }
+            } else if (settings.provider == Provider.OPENAI && settings.model.startsWith("o")) {
+                put("max_completion_tokens", 700)
+            } else {
+                put("max_tokens", 700)
             }
             if (image) put("function_call", "auto")
             putJsonArray("messages") {
@@ -155,7 +159,7 @@ class HttpModelService(
             }
         }
         val response = withBearer { token ->
-            val request = request("$base/chat/completions", token, if (image) 150 else 60)
+            val request = request("$base/chat/completions", token, if (image) 150 else 120)
                 .header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(payload.toString())).build()
             sendJson(request)

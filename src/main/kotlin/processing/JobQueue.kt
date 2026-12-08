@@ -23,6 +23,7 @@ data class LlmJob(
     val trace: (String, String) -> Unit = { _, _ -> },
     val cloudConsultation: Boolean = true,
     val cloudPrivateTerms: List<String> = emptyList(),
+    val allowFallback: Boolean = true,
     val onResult: (String?) -> Unit
 )
 
@@ -91,7 +92,7 @@ class JobQueue(
             val reportUsage: (com.azarin.typography.services.TokenUsage) -> Unit = { onUsage(job.chatId, it) }
             val first = if (model is MaskedCloudText) model.generate(job.systemPrompt, history, job.newUserPrompt,
                 job.cloudConsultation, decision = { job.trace("Маршрут модели", it) }, knownPrivate = job.cloudPrivateTerms,
-                onUsage = reportUsage) else model.generateWithHistory(job.systemPrompt, history, job.newUserPrompt, reportUsage)
+                allowFallback = job.allowFallback, onUsage = reportUsage) else model.generateWithHistory(job.systemPrompt, history, job.newUserPrompt, reportUsage)
             val retrieved = if (job.isCurrent()) job.lookup(first) else null
             val answer = if (retrieved == null || !job.isCurrent()) first else {
                 val formatError = "\"format_error\":true" in retrieved
@@ -109,7 +110,8 @@ class JobQueue(
                 try {
                     val corrected = if (consulting is MaskedCloudText) {
                         consulting.generate(prompt, history, job.newUserPrompt, job.cloudConsultation,
-                            decision = { job.trace("Маршрут модели", it) }, knownPrivate = job.cloudPrivateTerms, onUsage = reportUsage)
+                            decision = { job.trace("Маршрут модели", it) }, knownPrivate = job.cloudPrivateTerms,
+                            allowFallback = job.allowFallback, onUsage = reportUsage)
                     } else consulting.generateWithHistory(prompt, history, job.newUserPrompt, reportUsage)
                     responseRole = consultingRole
                     corrected

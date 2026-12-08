@@ -159,9 +159,10 @@ internal fun ResponseHandler.requestAi(bot: Bot, chatId: Long, text: String, rol
         trace = trace,
         cloudConsultation = true,
         cloudPrivateTerms = listOfNotNull(clientName, telegramUsername(chatId)),
+        allowFallback = false,
         lookup = { answer ->
             val decoded = AiReply.read(answer)
-            val draftIssue = decoded.order?.let { draftQuestion(it, customerTurns(), editing?.brief) }
+            val draftIssue = decoded.order?.let { draftQuestion(it, customerTurns(), editing?.brief, knownProducts = knownProductNames) }
             val followUp = if (decoded.malformed) {
                 journal.warning("Консультация", "Модель вернула некорректный формат ответа. Запрашиваю исправление.")
                 """{"format_error":true}"""
@@ -202,7 +203,7 @@ internal fun ResponseHandler.requestAi(bot: Bot, chatId: Long, text: String, rol
                 ?: "Вариант ${index + 1}"
             val result = pricing.quote(option.lines)
             val optionDraft = option.order?.takeIf { editing == null && result.calculated &&
-                !mentionsDiscount(it.product + " " + it.quantity) && draftQuestion(it, customerTurns(), comparison = true) == null }?.let {
+                !mentionsDiscount(it.product + " " + it.quantity) && draftQuestion(it, customerTurns(), comparison = true, knownProducts = knownProductNames) == null }?.let {
                 val details = it.details.lineSequence().filterNot { UNVERIFIED_MONEY.containsMatchIn(it) || mentionsDiscount(it) }.joinToString("\n")
                 it.copy(details = "$label\n$details".trim(), estimate = result.text.take(1700), estimateRub = result.completeAmount)
             }
@@ -238,7 +239,7 @@ internal fun ResponseHandler.requestAi(bot: Bot, chatId: Long, text: String, rol
             if (UNVERIFIED_MONEY.containsMatchIn(it) || GENERIC_QUOTE.containsMatchIn(it) || mentionsDiscount(it) ||
                 reply?.handoff != null && Regex("""(?iu)подключ|переда[мю]|менеджер|оператор""").containsMatchIn(it)) "" else it
         }
-        val missing = reply?.order?.let { draftQuestion(it, customerTurns(), editing?.brief) }
+        val missing = reply?.order?.let { draftQuestion(it, customerTurns(), editing?.brief, knownProducts = knownProductNames) }
         if (missing != null) trace("Нужны параметры", missing)
         if (quote?.calculated == true) trace("Расчёт по прайсу", quote.text)
         val draft = reply?.order?.takeIf {

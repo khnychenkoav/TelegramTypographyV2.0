@@ -17,6 +17,25 @@ import kotlin.test.*
 
 class AiOrderChangesTest {
     @Test
+    fun unknownOrGenericProductAsksForClarificationInsteadOfDrafting() {
+        val turns = listOf(
+            "У меня рыбный магазин, и мне нужно поострелению сделать к Новому году икру красную и так далее. " +
+                "Посоветуй, что можешь и сколько это будет стоить примерно, желательно в пределах до 10 тысяч тиражом 100 штук."
+        )
+        val bad = AiOrderDraft("изделие", "100 шт.", "200×100 мм, бумага, поостреление")
+        val question = assertNotNull(draftQuestion(bad, turns))
+        assertContains(question, "что именно")
+        assertContains(question, "этикетки")
+        assertNotNull(draftQuestion(AiOrderDraft("икра красная", "100 шт.", "200×100 мм"), turns))
+
+        val valid = AiOrderDraft("Визитки", "100 шт.", "90×50 мм, бумага 300 г/м², печать с двух сторон")
+        assertNull(draftQuestion(valid, listOf("100 визиток 90×50 на бумаге 300 г/м² с двух сторон")))
+        val custom = AiOrderDraft("Ламинация", "100 шт.", "глянцевая")
+        assertNull(draftQuestion(custom, listOf("Нужна ламинация 100 штук"), knownProducts = listOf("Ламинация")))
+        assertNotNull(draftQuestion(custom, listOf("Нужна ламинация 100 штук")))
+    }
+
+    @Test
     fun prototypeApprovalDoesNotAssumeDesignOnlyOrInventPrintParameters() {
         val prototype = AiOrderDraft("Разработка макета визиток", "1 макет", "Клуб, согласованный прототип")
         val print = AiOrderDraft("Печать визиток", "100 шт.", "90×50 мм, печать с двух сторон, бумага 300 г/м²")
@@ -24,7 +43,7 @@ class AiOrderChangesTest {
         assertContains(assertNotNull(draftQuestion(prototype, listOf("Нужно напечатать визитки и сделать макет"))), "макет и печать")
         assertContains(assertNotNull(draftQuestion(print, listOf("Распечатайте визитки"))), "тираж")
         assertNull(draftQuestion(prototype, listOf("Нужен только макет визиток")))
-        assertNull(draftQuestion(print, listOf("100 штук, 90×50, с двух сторон, мелованная бумага")))
+        assertNull(draftQuestion(print, listOf("100 визиток, 90×50, с двух сторон, мелованная бумага")))
         assertTrue(requestsDesign("Нарисуй прототип для заказа"))
         assertFalse(requestsDesign("Создай заявку на изготовление постеров по готовому дизайну"))
     }
