@@ -7,6 +7,7 @@ import com.azarin.typography.calculation.PriceListProvider
 import com.azarin.typography.calculation.digitalLayout
 import com.azarin.typography.calculation.models.OrderParameters
 import com.azarin.typography.desktop.OrderFlow
+import com.azarin.typography.desktop.CustomPriceItem
 import com.azarin.typography.desktop.PriceCatalog
 import com.azarin.typography.desktop.PriceUnit
 import java.math.BigDecimal
@@ -116,8 +117,28 @@ internal class AiPricing(
             "\n$included$comparison\n\n$next"
     }
 
-    fun quotePaperPrint(details: OrderParametersInChat, sides: Int = 1): PricingResult {
-        val count = details.count ?: return PricingResult("Сколько экземпляров нужно?", false)
+    fun materialRate(material: String): Double? = lists.allMaterials[material]
+
+    fun materialArea(widthMm: Double, heightMm: Double, count: Int): BigDecimal =
+        BigDecimal.valueOf(widthMm).multiply(BigDecimal.valueOf(heightMm))
+            .multiply(BigDecimal.valueOf(count.toLong())).movePointLeft(6)
+
+    fun materialCost(material: String, widthMm: Double, heightMm: Double, count: Int): String? {
+        val rate = materialRate(material) ?: return null
+        return money(materialArea(widthMm, heightMm, count).multiply(BigDecimal.valueOf(rate)))
+    }
+
+    fun customAreaItem(pattern: Regex): CustomPriceItem? = catalog.customItems.firstOrNull {
+        it.customUnit == null && it.unit == PriceUnit.SQUARE_METER && pattern.containsMatchIn(it.name)
+    }
+
+    fun quoteArea(item: CustomPriceItem, widthMm: Double, heightMm: Double, count: Int): PricingResult {
+        val area = materialArea(widthMm, heightMm, count).setScale(3, RoundingMode.CEILING).stripTrailingZeros()
+        return quote(listOf(PricingLine("custom", item.id, area.toPlainString(), reference = true,
+            basis = "Расчёт по площади для позиции «${item.name}». Отделка и минимальный заказ уточняются отдельно.")))
+    }
+
+    fun quotePaperPrint(details: OrderParametersInChat, sides: Int = 1): PricingResult {        val count = details.count ?: return PricingResult("Сколько экземпляров нужно?", false)
         val width = details.width ?: return PricingResult("Какой формат готового изделия нужен?", false)
         val height = details.height ?: return PricingResult("Какой формат готового изделия нужен?", false)
         if (fitsDigitalSheet(width, height)) {

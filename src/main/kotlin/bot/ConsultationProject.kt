@@ -3,8 +3,18 @@ package com.azarin.typography.bot
 import com.azarin.typography.desktop.PrintDimensions
 import com.azarin.typography.desktop.parsePrintDimensions
 
+internal enum class MaterialChoice { PAPER, FILM, BANNER }
+
 internal data class ProjectFacts(val product: Product?, val turns: List<String>) {
     val budget get() = turns.asReversed().firstNotNullOfOrNull(::customerBudget)
+    val material get() = turns.asReversed().firstNotNullOfOrNull { turn ->
+        when {
+            filmMaterial.containsMatchIn(turn) -> MaterialChoice.FILM
+            bannerMaterial.containsMatchIn(turn) -> MaterialChoice.BANNER
+            paperMaterial.containsMatchIn(turn) -> MaterialChoice.PAPER
+            else -> null
+        }
+    }
     val mixedProducts get() = turns.any { turn -> Product.entries.count { it.pattern.containsMatchIn(turn) } > 1 }
     val quantity get() = turns.asReversed().firstNotNullOfOrNull { turn ->
         explicitQuantity.find(turn)?.groupValues?.drop(1)?.firstOrNull(String::isNotBlank)?.toIntOrNull()
@@ -22,6 +32,9 @@ internal data class ProjectFacts(val product: Product?, val turns: List<String>)
 
     companion object {
         private val reset = Regex("""(?iuU)\b(?:новый|другой|отдельный)\s+(?:заказ|проект)|(?:передумал|вместо)\p{L}*\s+(?:и\s+)?(?:заказ|хочу|нуж)""")
+        private val filmMaterial = Regex("""(?iu)пленк|плёнк|самокл|orajet|винил""")
+        private val bannerMaterial = Regex("""(?iu)баннер|ткан""")
+        private val paperMaterial = Regex("""(?iu)бумаг|мелован|офсет|картон|фотобумаг""")
         private val explicitQuantity = Regex("""(?iuU)\b(?:тираж|количество)\s*(?:на\s+|до\s+|[:—-]\s*)?([1-9]\d{0,6})\b|\b([1-9]\d{0,6})\s*(?:шт\b|штук|экз)""")
         private val thousands = Regex("""(?iuU)\bтысяч(?:а|у|и|е)\s+(?:шт\.?\s*)?(?:постер|плакат|визит|открыт|листов|буклет)""")
         private val rectangle = """\d{1,5}(?:[.,]\d+)?\s*[xх×*]\s*\d{1,5}(?:[.,]\d+)?(?:\s*(?:см|мм|cm|mm))?"""

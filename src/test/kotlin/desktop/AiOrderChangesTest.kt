@@ -10,9 +10,12 @@ import com.azarin.typography.bot.draftQuestion
 import com.azarin.typography.bot.requestsDesign
 import com.azarin.typography.bot.ProjectFacts
 import com.azarin.typography.bot.Product
+import com.azarin.typography.bot.MaterialChoice
+import com.azarin.typography.bot.delegatesChoices
 import com.azarin.typography.bot.paperPrintRequest
 import com.azarin.typography.bot.cuttingBudgetRequest
 import com.azarin.typography.bot.containsUnverifiedMoney
+import com.azarin.typography.bot.stripUnverifiedMoney
 import com.azarin.typography.calculation.CalculatorService
 import com.azarin.typography.calculation.PriceListProvider
 import com.azarin.typography.calculation.digitalLayout
@@ -40,6 +43,29 @@ class AiOrderChangesTest {
         val custom = AiOrderDraft("Ламинация", "100 шт.", "глянцевая")
         assertNull(draftQuestion(custom, listOf("Нужна ламинация 100 штук"), knownProducts = listOf("Ламинация")))
         assertNotNull(draftQuestion(custom, listOf("Нужна ламинация 100 штук")))
+    }
+
+    @Test
+    fun filmMaterialAndDelegationAreDetected() {
+        val project = ProjectFacts.read("Любой норм, главное красиво и в бюджете",
+            listOf("Ой, не открытка, постеры для магазина", "Блин, а давай на пленке"))
+        assertEquals(MaterialChoice.FILM, project.material)
+        assertTrue(delegatesChoices("Любой норм, главное красиво и в бюджете"))
+        assertTrue(delegatesChoices("Нет, ничего конкретного"))
+
+        val catalog = PriceCatalog.defaults()
+        val prices = PriceListProvider(catalog.documents)
+        val pricing = AiPricing(catalog, prices, CalculatorService(prices, TextProvider("messages_ru.properties")), emptyList())
+        assertEquals("12.474", pricing.materialArea(297.0, 420.0, 100).stripTrailingZeros().toPlainString())
+        assertEquals("3742,2", pricing.materialCost("film_orajet", 297.0, 420.0, 100))
+
+        val text = "Вы правы, самоклеящуюся пленку можно. Материал 300 ₽/м², итого 3750 ₽. " +
+            "Печать на пленке отдельно не тарифицируется. Вам подходит?"
+        val stripped = stripUnverifiedMoney(text, listOf("10000"))
+        assertContains(stripped, "пленку")
+        assertContains(stripped, "не тарифицируется")
+        assertFalse("3750" in stripped)
+        assertFalse("300" in stripped)
     }
 
     @Test

@@ -59,7 +59,18 @@ internal fun containsUnverifiedMoney(text: String, knownAmounts: Collection<Stri
     }
 }
 
-private val noPreference = Regex("""(?iuU)(?:ничего конкретного|без разницы|на (?:ваше|тво[её]|твой) усмотрение|как (?:лучше|скажешь|хочешь))""")
+/** Keeps useful advice but removes sentences with a price that the price list did not confirm. */
+internal fun stripUnverifiedMoney(text: String, knownAmounts: Collection<String?>): String =
+    text.split(Regex("""(?<=[.!?])\s+|\n+"""))
+        .filterNot { containsUnverifiedMoney(it, knownAmounts) }
+        .joinToString(" ")
+        .replace(Regex("""\s{2,}"""), " ")
+        .trim()
+
+private val noPreference = Regex("""(?iuU)(?:ничего конкретного|без разницы|любой(?:\s+норм)?|главное[^.]{0,40}(?:красиво|бюджет)|на (?:ваше|тво[её]|твой) усмотрение|на ваш выбор|как (?:лучше|скажешь|хочешь)|что (?:посоветуешь|предложишь))""")
+private val filmMaterialPattern = Regex("""(?iu)пленк|плёнк|самокл|orajet|винил""")
+private val bannerMaterialPattern = Regex("""(?iu)баннер|ткан""")
+private val filmFollowUp = Regex("""(?iu)сказал|можно|бюджет|подходит|давай|хочу""")
 private val recommendationSizes = mapOf(
     Product.POSTERS to listOf(PrintDimensions(297.0, 420.0, null), PrintDimensions(210.0, 297.0, null)),
     Product.LEAFLETS to listOf(PrintDimensions(210.0, 297.0, null), PrintDimensions(148.0, 210.0, null),
@@ -83,16 +94,33 @@ private fun formatLabel(dimensions: PrintDimensions): String {
 private fun mmText(value: Double?): String =
     value?.let { if (it % 1.0 == 0.0) it.toInt().toString() else String.format(java.util.Locale.ROOT, "%.1f", it) } ?: "?"
 
-private fun ResponseHandler.delegatedBudgetRecommendation(
-    bot: Bot, chatId: Long, text: String, project: ProjectFacts, budget: Int?, editing: WorkOrder?,
+private fun ResponseHandler.localPrintAdvice(
+    bot: Bot, chatId: Long, text: String, project: ProjectFacts, editing: WorkOrder?,
     activeDraft: AiOrderDraft?, files: List<com.azarin.typography.desktop.TelegramAttachment>,
     history: MutableList<Pair<String, String>>
 ): Boolean {
-    if (budget == null || editing != null || activeDraft != null || files.isNotEmpty()) return false
-    if (!delegatesChoices(text) && !noPreference.containsMatchIn(text)) return false
+    if (editing != null || activeDraft != null || files.isNotEmpty()) return false
     val product = project.product ?: return false
     val quantity = project.quantity ?: return false
     if (project.format() != null) return false
+    val budget = project.budget
+    val delegated = delegatesChoices(text) || noPreference.containsMatchIn(text)
+    return when (project.material) {
+        MaterialChoice.FILM -> {
+            if (!delegated && !filmMaterialPattern.containsMatchIn(text) && !filmFollowUp.containsMatchIn(text)) false
+            else filmAdvice(bot, chatId, text, product, quantity, budget, history)
+        }
+        MaterialChoice.BANNER -> if (delegated) bannerAdvice(bot, chatId, text, product, quantity, budget, history) else false
+        else -> if (delegated && budget != null) paperBudgetAdvice(bot, chatId, text, project, budget, history) else false
+    }
+}
+
+private fun ResponseHandler.paperBudgetAdvice(
+    bot: Bot, chatId: Long, text: String, project: ProjectFacts, budget: Int,
+    history: MutableList<Pair<String, String>>
+): Boolean {
+    val product = project.product ?: return false
+    val quantity = project.quantity ?: return false
     val sizes = recommendationSizes[product] ?: return false
     val options = sizes.mapNotNull { dimensions ->
         val result = pricing.quotePaperPrint(OrderParametersInChat(0, product.title, quantity,
@@ -117,6 +145,94 @@ private fun ResponseHandler.delegatedBudgetRecommendation(
         chosen.second.text.take(1600), quantity.toString())
     rememberTurn(chatId, history, text, body)
     audit.request(orders.scope, chatId, "Рекомендация по бюджету", body.take(2600))("Рекомендация отправлена", body.take(1200))
+    sendOrEditMessage(bot, chatId, body, keyboardFactory.aiChat(), editPrevious = false, markdown = false)
+    return true
+}
+
+private fun ResponseHandler.filmAdvice(
+    bot: Bot, chatId: Long, text: String, product: Product, quantity: Int, budget: Int?,
+    history: MutableList<Pair<String, String>>
+): Boolean {
+    val sizes = recommendationSizes[product].orEmpty().ifEmpty {
+        listOf(PrintDimensions(297.0, 420.0, null), PrintDimensions(210.0, 297.0, null))
+    }
+    val custom = pricing.customAreaItem(filmMaterialPattern)
+    val cap = budget?.let { java.math.BigDecimal.valueOf(it.toLong()) }
+    val options = if (custom == null) emptyList() else sizes.mapNotNull { dimensions ->
+        val width = dimensions.widthMm ?: return@mapNotNull null
+        val height = dimensions.heightMm ?: return@mapNotNull null
+        val quote = pricing.quoteArea(custom, width, height, quantity)
+        val amount = quote.completeAmount?.replace(',', '.')?.toBigDecimalOrNull()
+        if (quote.calculated && amount != null) Triple(dimensions, quote, amount) else null
+    }
+    if (options.isNotEmpty()) {
+        val fitting = cap?.let { limit -> options.filter { it.third <= limit } } ?: options
+        val chosen = (fitting.maxByOrNull { (it.first.widthMm ?: 0.0) * (it.first.heightMm ?: 0.0) }
+            ?: options.minByOrNull { it.third }) ?: return false
+        val body = "Для $quantity ${product.title} на самоклеящейся пленке предлагаю ${formatLabel(chosen.first)} " +
+            "(${mmText(chosen.first.widthMm)}×${mmText(chosen.first.heightMm)} мм).\n\n${chosen.second.text}\n\n" +
+            "Макет уже есть или нужен дизайн?"
+        aiOffers[chatId] = AiQuoteOffer(chosen.third.stripTrailingZeros().toPlainString(),
+            chosen.second.text.take(1600), quantity.toString())
+        rememberTurn(chatId, history, text, body)
+        audit.request(orders.scope, chatId, "Рекомендация по пленке", body.take(2600))("Рекомендация отправлена", body.take(1200))
+        sendOrEditMessage(bot, chatId, body, keyboardFactory.aiChat(), editPrevious = false, markdown = false)
+        return true
+    }
+    val dimensions = sizes.firstOrNull() ?: return false
+    val width = dimensions.widthMm ?: return false
+    val height = dimensions.heightMm ?: return false
+    val area = pricing.materialArea(width, height, quantity).setScale(2, java.math.RoundingMode.HALF_UP)
+        .stripTrailingZeros().toPlainString().replace('.', ',')
+    val rate = pricing.materialRate("film_orajet")
+    val cost = pricing.materialCost("film_orajet", width, height, quantity)
+    val paper = pricing.quotePaperPrint(OrderParametersInChat(0, product.title, quantity, width, height,
+        "мелованная бумага 200–300 г/м²", true), 1)
+    val body = buildString {
+        append("Самоклеящуюся пленку можно. Для $quantity ${product.title} ${formatLabel(dimensions)} ")
+        append("(${mmText(width)}×${mmText(height)} мм) нужно около $area м² пленки Orajet.")
+        if (rate != null && cost != null) {
+            append(" Материал по прайсу — ${mmText(rate)} ₽/м², то есть около $cost ₽ только за пленку.")
+        }
+        append(" Ставки печати по пленке в прайсе нет, поэтому итоговую сумму подтвердит менеджер.")
+        if (budget != null && paper.calculated && paper.completeAmount != null) {
+            append("\n\nДля сравнения: на мелованной бумаге ${formatLabel(dimensions)} $quantity шт. — ")
+            append("${paper.completeAmount} ₽, это в бюджете.")
+        }
+        append("\n\nМогу передать заявку менеджеру на пленку или оформить бумажный вариант. Какой выбрать?")
+    }
+    aiOffers.forget(chatId)
+    rememberTurn(chatId, history, text, body)
+    audit.request(orders.scope, chatId, "Рекомендация по пленке", body.take(2600))("Рекомендация отправлена", body.take(1200))
+    sendOrEditMessage(bot, chatId, body, keyboardFactory.aiChat(), editPrevious = false, markdown = false)
+    return true
+}
+
+private fun ResponseHandler.bannerAdvice(
+    bot: Bot, chatId: Long, text: String, product: Product, quantity: Int, budget: Int?,
+    history: MutableList<Pair<String, String>>
+): Boolean {
+    val custom = pricing.customAreaItem(bannerMaterialPattern)
+    if (custom != null) {
+        val quote = pricing.quoteArea(custom, 297.0, 420.0, quantity)
+        if (quote.calculated) {
+            val body = "Для $quantity ${product.title} на баннерной ткани предлагаю A3 (297×420 мм).\n\n${quote.text}\n\n" +
+                "Макет уже есть или нужен дизайн?"
+            rememberTurn(chatId, history, text, body)
+            audit.request(orders.scope, chatId, "Рекомендация по баннеру", body.take(2600))("Рекомендация отправлена", body.take(1200))
+            sendOrEditMessage(bot, chatId, body, keyboardFactory.aiChat(), editPrevious = false, markdown = false)
+            return true
+        }
+    }
+    val paper = pricing.quotePaperPrint(OrderParametersInChat(0, product.title, quantity, 297.0, 420.0,
+        "мелованная бумага 200–300 г/м²", true), 1)
+    val comparison = if (paper.calculated && paper.completeAmount != null)
+        " Для сравнения, на мелованной бумаге A3 $quantity шт. — ${paper.completeAmount} ₽."
+    else ""
+    val body = "Баннерную ткань можно обсудить, но в прайсе нет ставки за м² для этого материала. " +
+        "Могу передать параметры менеджеру для расчёта.$comparison"
+    rememberTurn(chatId, history, text, body)
+    audit.request(orders.scope, chatId, "Рекомендация по баннеру", body.take(2600))("Рекомендация отправлена", body.take(1200))
     sendOrEditMessage(bot, chatId, body, keyboardFactory.aiChat(), editPrevious = false, markdown = false)
     return true
 }
@@ -188,7 +304,7 @@ internal fun ResponseHandler.requestAi(bot: Bot, chatId: Long, text: String, rol
         trace(if (sent) "Отправлено клиенту" else "Ошибка доставки", redactLookupData(body))
         return
     }
-    if (delegatedBudgetRecommendation(bot, chatId, text, project, budget, editing, activeDraft, files, history)) return
+    if (localPrintAdvice(bot, chatId, text, project, editing, activeDraft, files, history)) return
     val attachmentContext = files.takeIf(List<com.azarin.typography.desktop.TelegramAttachment>::isNotEmpty)?.joinToString(
         "\n", "\n\nВложения (данные клиента):\n"
     ) { "${it.message}: ${it.kind}, ${it.name}, ${it.caption.take(120)}" }.orEmpty()
@@ -316,9 +432,13 @@ internal fun ResponseHandler.requestAi(bot: Bot, chatId: Long, text: String, rol
             AiQuoteOffer(amount, quote.text.take(1600), numericQuantity(quantity), lines)
         }
         val prose = reply?.text.orEmpty().let {
-            if (containsUnverifiedMoney(it, listOf(previousOffer?.amount, budget?.toString(), accepted?.amount, quote?.completeAmount)) ||
+            val knownAmounts = listOf(previousOffer?.amount, budget?.toString(), accepted?.amount, quote?.completeAmount)
+            when {
                 GENERIC_QUOTE.containsMatchIn(it) || mentionsDiscount(it) ||
-                reply?.handoff != null && Regex("""(?iu)подключ|переда[мю]|менеджер|оператор""").containsMatchIn(it)) "" else it
+                    reply?.handoff != null && Regex("""(?iu)подключ|переда[мю]|менеджер|оператор""").containsMatchIn(it) -> ""
+                containsUnverifiedMoney(it, knownAmounts) -> stripUnverifiedMoney(it, knownAmounts)
+                else -> it
+            }
         }
         val missing = reply?.order?.let { draftQuestion(it, customerTurns(), editing?.brief, knownProducts = knownProductNames) }
         if (missing != null) trace("Нужны параметры", missing)
@@ -363,9 +483,11 @@ internal fun ResponseHandler.requestAi(bot: Bot, chatId: Long, text: String, rol
                 mentionsDiscount(reply?.text.orEmpty()) ->
                     "Могу предложить варианты по прайсу. Если нужно уложиться в бюджет, сравним тираж, материал или отделку."
                 UNVERIFIED_MONEY.containsMatchIn(reply?.text.orEmpty()) && budget != null ->
-                    "Бюджет до $budget ₽ учёл. Могу ориентироваться на простой материал и отказаться от необязательной отделки. Точную комплектацию и сумму сверю по прайсу; если нужен конкретный материал или эффект, напишите."
+                    "Точную сумму по этому варианту не могу подтвердить: в прайсе нет подходящей ставки. " +
+                        "Могу передать запрос менеджеру или посчитать другой материал или формат."
                 UNVERIFIED_MONEY.containsMatchIn(reply?.text.orEmpty()) ->
-                    "Пока не могу подтвердить полную сумму. Могу сравнить базовый вариант и вариант с отделкой по прайсу. Если есть предел по цене или обязательное требование, учту его."
+                    "Пока не могу подтвердить полную сумму по этому варианту: в прайсе нет подходящей ставки. " +
+                        "Могу передать запрос менеджеру или сравнить другой материал или формат."
                 reply?.malformed == true || reply != null ->
                     "Не удалось разобрать ответ консультанта. Можно переформулировать вопрос или написать менеджеру."
                 else -> "Ответ задержался или сервис временно недоступен. Попробуйте отправить вопрос ещё раз."
