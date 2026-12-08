@@ -17,6 +17,7 @@ import com.azarin.typography.state.UserMode
 import com.azarin.typography.desktop.ArtworkSlot
 import com.azarin.typography.desktop.ChatAuthor
 import com.azarin.typography.desktop.Metric
+import com.azarin.typography.desktop.PrintDimensions
 import com.azarin.typography.services.ModelRole
 import com.azarin.typography.services.MaskedCloudText
 import com.azarin.typography.bot.ResponseHandler.Companion.MIN_WORDS_FOR_EXPERT
@@ -56,6 +57,68 @@ internal fun containsUnverifiedMoney(text: String, knownAmounts: Collection<Stri
         val value = moneyValue(match.value)?.stripTrailingZeros() ?: return@any true
         value !in known
     }
+}
+
+private val noPreference = Regex("""(?iuU)(?:ничего конкретного|без разницы|на (?:ваше|тво[её]|твой) усмотрение|как (?:лучше|скажешь|хочешь))""")
+private val recommendationSizes = mapOf(
+    Product.POSTERS to listOf(PrintDimensions(297.0, 420.0, null), PrintDimensions(210.0, 297.0, null)),
+    Product.LEAFLETS to listOf(PrintDimensions(210.0, 297.0, null), PrintDimensions(148.0, 210.0, null),
+        PrintDimensions(105.0, 148.0, null)),
+    Product.POSTCARDS to listOf(PrintDimensions(105.0, 148.0, null), PrintDimensions(148.0, 210.0, null)),
+    Product.CARDS to listOf(PrintDimensions(90.0, 50.0, null))
+)
+
+private fun formatLabel(dimensions: PrintDimensions): String {
+    val width = dimensions.widthMm ?: return "выбранный формат"
+    val height = dimensions.heightMm ?: return "выбранный формат"
+    return when {
+        width == 297.0 && height == 420.0 -> "A3"
+        width == 210.0 && height == 297.0 -> "A4"
+        width == 148.0 && height == 210.0 -> "A5"
+        width == 105.0 && height == 148.0 -> "A6"
+        else -> "${width.toInt()}×${height.toInt()} мм"
+    }
+}
+
+private fun mmText(value: Double?): String =
+    value?.let { if (it % 1.0 == 0.0) it.toInt().toString() else String.format(java.util.Locale.ROOT, "%.1f", it) } ?: "?"
+
+private fun ResponseHandler.delegatedBudgetRecommendation(
+    bot: Bot, chatId: Long, text: String, project: ProjectFacts, budget: Int?, editing: WorkOrder?,
+    activeDraft: AiOrderDraft?, files: List<com.azarin.typography.desktop.TelegramAttachment>,
+    history: MutableList<Pair<String, String>>
+): Boolean {
+    if (budget == null || editing != null || activeDraft != null || files.isNotEmpty()) return false
+    if (!delegatesChoices(text) && !noPreference.containsMatchIn(text)) return false
+    val product = project.product ?: return false
+    val quantity = project.quantity ?: return false
+    if (project.format() != null) return false
+    val sizes = recommendationSizes[product] ?: return false
+    val options = sizes.mapNotNull { dimensions ->
+        val result = pricing.quotePaperPrint(OrderParametersInChat(0, product.title, quantity,
+            dimensions.widthMm, dimensions.heightMm, "мелованная бумага 200–300 г/м²", true), 1)
+        val amount = result.completeAmount?.replace(',', '.')?.toBigDecimalOrNull()
+        if (result.calculated && amount != null) Triple(dimensions, result, amount) else null
+    }
+    if (options.isEmpty()) return false
+    val cap = java.math.BigDecimal.valueOf(budget.toLong())
+    val fitting = options.filter { it.third <= cap }
+    val chosen = fitting.maxByOrNull { (it.first.widthMm ?: 0.0) * (it.first.heightMm ?: 0.0) }
+        ?: options.minByOrNull { it.third } ?: return false
+    val label = formatLabel(chosen.first)
+    val intro = if (chosen.third <= cap)
+        "Для $quantity ${product.title} предлагаю $label (${mmText(chosen.first.widthMm)}×${mmText(chosen.first.heightMm)} мм), " +
+            "мелованная бумага 200–300 г/м², полноцветная печать с одной стороны. Это укладывается в бюджет $budget ₽."
+    else
+        "В бюджет $budget ₽ самый близкий вариант — $label (${mmText(chosen.first.widthMm)}×${mmText(chosen.first.heightMm)} мм). " +
+            "Он немного дороже; можно уменьшить формат или отказаться от отделки."
+    val body = "$intro\n\n${chosen.second.text}\n\nМакет уже есть или нужен дизайн? Если формат не подходит, предложу другой."
+    aiOffers[chatId] = AiQuoteOffer(chosen.third.stripTrailingZeros().toPlainString(),
+        chosen.second.text.take(1600), quantity.toString())
+    rememberTurn(chatId, history, text, body)
+    audit.request(orders.scope, chatId, "Рекомендация по бюджету", body.take(2600))("Рекомендация отправлена", body.take(1200))
+    sendOrEditMessage(bot, chatId, body, keyboardFactory.aiChat(), editPrevious = false, markdown = false)
+    return true
 }
 
 internal fun ResponseHandler.requestAi(bot: Bot, chatId: Long, text: String, role: ModelRole, acceptOffer: Boolean = false) {
@@ -125,6 +188,7 @@ internal fun ResponseHandler.requestAi(bot: Bot, chatId: Long, text: String, rol
         trace(if (sent) "Отправлено клиенту" else "Ошибка доставки", redactLookupData(body))
         return
     }
+    if (delegatedBudgetRecommendation(bot, chatId, text, project, budget, editing, activeDraft, files, history)) return
     val attachmentContext = files.takeIf(List<com.azarin.typography.desktop.TelegramAttachment>::isNotEmpty)?.joinToString(
         "\n", "\n\nВложения (данные клиента):\n"
     ) { "${it.message}: ${it.kind}, ${it.name}, ${it.caption.take(120)}" }.orEmpty()

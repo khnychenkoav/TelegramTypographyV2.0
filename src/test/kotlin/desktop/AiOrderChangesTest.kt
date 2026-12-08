@@ -1,8 +1,10 @@
 package com.azarin.typography.desktop
 
 import com.azarin.typography.bot.AiOrderDraft
+import com.azarin.typography.bot.AiPricing
 import com.azarin.typography.bot.OrderBook
 import com.azarin.typography.bot.OrderOwner
+import com.azarin.typography.bot.OrderParametersInChat
 import com.azarin.typography.bot.OrderStatus
 import com.azarin.typography.bot.draftQuestion
 import com.azarin.typography.bot.requestsDesign
@@ -11,9 +13,12 @@ import com.azarin.typography.bot.Product
 import com.azarin.typography.bot.paperPrintRequest
 import com.azarin.typography.bot.cuttingBudgetRequest
 import com.azarin.typography.bot.containsUnverifiedMoney
+import com.azarin.typography.calculation.CalculatorService
+import com.azarin.typography.calculation.PriceListProvider
 import com.azarin.typography.calculation.digitalLayout
 import com.azarin.typography.state.LimitType
 import com.azarin.typography.state.RequestLimiter
+import com.azarin.typography.utils.TextProvider
 import java.nio.file.Files
 import kotlin.test.*
 
@@ -35,6 +40,24 @@ class AiOrderChangesTest {
         val custom = AiOrderDraft("Ламинация", "100 шт.", "глянцевая")
         assertNull(draftQuestion(custom, listOf("Нужна ламинация 100 штук"), knownProducts = listOf("Ламинация")))
         assertNotNull(draftQuestion(custom, listOf("Нужна ламинация 100 штук")))
+    }
+
+    @Test
+    fun delegatedPosterChoiceFitsBudgetWithA3() {
+        val catalog = PriceCatalog.defaults()
+        val prices = PriceListProvider(catalog.documents)
+        val pricing = AiPricing(catalog, prices, CalculatorService(prices, TextProvider("messages_ru.properties")), emptyList())
+        fun quote(width: Double, height: Double) = pricing.quotePaperPrint(
+            OrderParametersInChat(0, Product.POSTERS.title, 100, width, height,
+                "мелованная бумага 200–300 г/м²", true), 1)
+        val a3 = quote(297.0, 420.0)
+        val a4 = quote(210.0, 297.0)
+        assertTrue(a3.calculated)
+        assertEquals("6200", a3.completeAmount)
+        assertEquals("3100", a4.completeAmount)
+        assertContains(a3.text, "100 изделий по 297×420 мм")
+        assertContains(a3.text, "100 листов SRA3")
+        assertContains(a4.text, "50 листов SRA3")
     }
 
     @Test
