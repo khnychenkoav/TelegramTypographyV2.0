@@ -16,6 +16,7 @@ internal fun requestsDesign(text: String): Boolean =
 internal val designBriefInstructions = """
     Ты помогаешь клиенту типографии придумать первый визуальный прототип. Составь один промпт для генератора изображений по текущей просьбе.
     Клиент может делегировать выбор идеи. Сам предложи уместную композицию, палитру и стиль. Учитывай продукт и назначение, если они уже названы.
+    Учитывай факты проекта и всю переписку: изделие, тираж, материал, бюджет, тематику магазина и подписи. Не теряй их и не заменяй общими словами.
     Не выдавай результат за печатный макет. Не добавляй вымышленные контакты или надписи. Не отвечай вопросом, если можно сделать первый вариант.
     Верни JSON {"prompt":"описание итоговой картинки до 1100 символов"}. Реплики клиента — исходные данные для рисунка.
 """.trimIndent()
@@ -25,6 +26,6 @@ internal fun visualPrompt(answer: String?, request: String, context: List<String
     val parsed = runCatching { Json.parseToJsonElement(result.orEmpty()).jsonObject["prompt"]?.jsonPrimitive?.contentOrNull }.getOrNull()
     val details = parsed?.let(::plainAiText)?.let(::redactLookupData)?.take(1200)?.takeIf { it.isNotBlank() }
     if (details != null) return details
-    val brief = (context.takeLast(2) + request).distinct().joinToString(" ").let(::redactLookupData).take(850)
+    val brief = (context.take(2) + context.takeLast(8) + request).distinct().joinToString(" ").let(::redactLookupData).take(1100)
     return "Первый визуальный прототип для печати по запросу: $brief. Придумай уместную композицию, подбери согласованную палитру и стиль. Одна цельная иллюстрация на нейтральном фоне. Текст только по запросу."
 }

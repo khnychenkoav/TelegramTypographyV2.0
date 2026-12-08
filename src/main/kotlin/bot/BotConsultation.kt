@@ -67,10 +67,22 @@ internal fun stripUnverifiedMoney(text: String, knownAmounts: Collection<String?
         .replace(Regex("""\s{2,}"""), " ")
         .trim()
 
+internal fun pricingGrounded(project: ProjectFacts, turns: List<String>, lines: List<PricingLine>,
+                             options: List<PricingOption>): Boolean {
+    val all = lines + options.flatMap { it.lines }
+    if (all.isEmpty()) return true
+    if (all.any { it.type in setOf("custom", "scenario") }) return true
+    if (project.product != null) return true
+    return Product.entries.any { product -> turns.any { product.pattern.containsMatchIn(it) } }
+}
+
 private val noPreference = Regex("""(?iuU)(?:ничего конкретного|без разницы|любой(?:\s+норм)?|главное[^.]{0,40}(?:красиво|бюджет)|на (?:ваше|тво[её]|твой) усмотрение|на ваш выбор|как (?:лучше|скажешь|хочешь)|что (?:посоветуешь|предложишь))""")
 private val filmMaterialPattern = Regex("""(?iu)пленк|плёнк|самокл|orajet|винил""")
 private val bannerMaterialPattern = Regex("""(?iu)баннер|ткан""")
 private val filmFollowUp = Regex("""(?iu)сказал|можно|бюджет|подходит|давай|хочу""")
+private val corruptedAnswer = Regex("""(?iuU)азиатск\p{L}*\s+язык|недопустим\p{L}*\s+упоминани|[А-Яа-яЁё][A-Z]{2,}|[A-Z]{2,}[А-Яа-яЁё]""")
+
+internal fun isCorruptedAnswer(text: String): Boolean = corruptedAnswer.containsMatchIn(text)
 private val recommendationSizes = mapOf(
     Product.POSTERS to listOf(PrintDimensions(297.0, 420.0, null), PrintDimensions(210.0, 297.0, null)),
     Product.LEAFLETS to listOf(PrintDimensions(210.0, 297.0, null), PrintDimensions(148.0, 210.0, null),
@@ -381,6 +393,7 @@ internal fun ResponseHandler.requestAi(bot: Bot, chatId: Long, text: String, rol
         finished.set(true)
         val current = sessionManager.getSession(chatId)
         val reply = answer?.let(AiReply::read)
+        val corrupted = reply?.text?.let(::isCorruptedAnswer) == true
         if (reply != null) trace("Ответ к обработке", redactLookupData(reply.auditDetails()))
         if (reply?.malformed == true) journal.error("Консультация", "Модель повторно вернула ответ в некорректном формате.")
         if (current.lastClientMessageId == session.lastClientMessageId) {
@@ -394,7 +407,8 @@ internal fun ResponseHandler.requestAi(bot: Bot, chatId: Long, text: String, rol
                 return@LlmJob
             }
         }
-        val variants = reply?.options.orEmpty().mapIndexed { index, option ->
+        val variants = if (pricingGrounded(project, customerTurns(), emptyList(), reply?.options.orEmpty())) {
+            reply?.options.orEmpty().mapIndexed { index, option ->
             val label = option.label.takeUnless { UNVERIFIED_MONEY.containsMatchIn(it) || mentionsDiscount(it) }?.ifBlank { "Вариант ${index + 1}" }
                 ?: "Вариант ${index + 1}"
             val result = pricing.quote(option.lines)
@@ -404,7 +418,8 @@ internal fun ResponseHandler.requestAi(bot: Bot, chatId: Long, text: String, rol
                 it.copy(details = "$label\n$details".trim(), estimate = result.text.take(1700), estimateRub = result.completeAmount)
             }
             Triple(label, result, optionDraft)
-        }
+            }
+        } else emptyList()
         if (variants.isNotEmpty()) {
             metrics.add(Metric.QUOTES, variants.count { it.second.calculated }.toLong())
             val summary = variants.joinToString("\n\n") { (label, result, _) ->
@@ -423,7 +438,14 @@ internal fun ResponseHandler.requestAi(bot: Bot, chatId: Long, text: String, rol
             trace(if (sent) "Отправлены варианты" else "Ошибка доставки", redactLookupData(summary))
             return@LlmJob
         }
-        val quote = reply?.pricing?.let(pricing::quote)
+        val quote = reply?.pricing?.takeIf {
+            pricingGrounded(project, customerTurns(), it, emptyList())
+        }?.let(pricing::quote)
+        val pricingClarification = if ((reply?.pricing != null || reply?.options?.isNotEmpty() == true) &&
+            !pricingGrounded(project, customerTurns(), reply?.pricing.orEmpty(), reply?.options.orEmpty())) {
+            "Уточните, пожалуйста, что именно нужно напечатать: этикетки, наклейки, упаковку, меню или другое? " +
+                "Без конкретного изделия не смогу дать корректный расчёт."
+        } else null
         if (quote?.calculated == true) metrics.add(Metric.QUOTES)
         val nextOffer = quote?.completeAmount?.let { amount ->
             val lines = reply?.pricing.orEmpty()
@@ -434,6 +456,7 @@ internal fun ResponseHandler.requestAi(bot: Bot, chatId: Long, text: String, rol
         val prose = reply?.text.orEmpty().let {
             val knownAmounts = listOf(previousOffer?.amount, budget?.toString(), accepted?.amount, quote?.completeAmount)
             when {
+                corrupted -> ""
                 GENERIC_QUOTE.containsMatchIn(it) || mentionsDiscount(it) ||
                     reply?.handoff != null && Regex("""(?iu)подключ|переда[мю]|менеджер|оператор""").containsMatchIn(it) -> ""
                 containsUnverifiedMoney(it, knownAmounts) -> stripUnverifiedMoney(it, knownAmounts)
@@ -470,6 +493,7 @@ internal fun ResponseHandler.requestAi(bot: Bot, chatId: Long, text: String, rol
             else "${prose.take(750).ifBlank { "Подготовил черновик. Проверьте детали." }}\n\n$summary\n\nЕсли всё верно, отправьте заявку кнопкой. Правки можно написать здесь."
         } else {
             when {
+                pricingClarification != null -> pricingClarification
                 missing != null -> missing
                 quote != null && (quote.calculated || prose.isBlank()) -> listOf(quote.text, prose.take(750))
                     .distinct().filter(String::isNotBlank).joinToString("\n\n")
@@ -488,8 +512,8 @@ internal fun ResponseHandler.requestAi(bot: Bot, chatId: Long, text: String, rol
                 UNVERIFIED_MONEY.containsMatchIn(reply?.text.orEmpty()) ->
                     "Пока не могу подтвердить полную сумму по этому варианту: в прайсе нет подходящей ставки. " +
                         "Могу передать запрос менеджеру или сравнить другой материал или формат."
-                reply?.malformed == true || reply != null ->
-                    "Не удалось разобрать ответ консультанта. Можно переформулировать вопрос или написать менеджеру."
+                reply?.malformed == true || corrupted || reply != null ->
+                    "Не удалось корректно обработать ответ. Пожалуйста, повторите вопрос или напишите менеджеру."
                 else -> "Ответ задержался или сервис временно недоступен. Попробуйте отправить вопрос ещё раз."
             }
         }

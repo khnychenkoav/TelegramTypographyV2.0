@@ -488,7 +488,10 @@ internal class ResponseHandler(
             return
         }
         val designBrief = message.text
-        if (designBrief != null && session.mode != UserMode.AWAITING_IMAGE_GENERATION_PROMPT && requestsDesign(designBrief)) {
+        val imageRevision = designBrief != null && session.creativeOrder != null &&
+            session.mode == UserMode.LLM_CHAT && looksLikeImageRevision(designBrief)
+        if (designBrief != null && session.mode != UserMode.AWAITING_IMAGE_GENERATION_PROMPT &&
+            (requestsDesign(designBrief) || imageRevision)) {
             requestDesign(env.bot, chatId, designBrief)
             return
         }

@@ -12,7 +12,12 @@ import com.azarin.typography.bot.ProjectFacts
 import com.azarin.typography.bot.Product
 import com.azarin.typography.bot.MaterialChoice
 import com.azarin.typography.bot.delegatesChoices
+import com.azarin.typography.bot.isCorruptedAnswer
+import com.azarin.typography.bot.looksLikeImageRevision
 import com.azarin.typography.bot.paperPrintRequest
+import com.azarin.typography.bot.pricingGrounded
+import com.azarin.typography.bot.PricingLine
+import com.azarin.typography.bot.visualPrompt
 import com.azarin.typography.bot.cuttingBudgetRequest
 import com.azarin.typography.bot.containsUnverifiedMoney
 import com.azarin.typography.bot.stripUnverifiedMoney
@@ -43,6 +48,33 @@ class AiOrderChangesTest {
         val custom = AiOrderDraft("Ламинация", "100 шт.", "глянцевая")
         assertNull(draftQuestion(custom, listOf("Нужна ламинация 100 штук"), knownProducts = listOf("Ламинация")))
         assertNotNull(draftQuestion(custom, listOf("Нужна ламинация 100 штук")))
+    }
+
+    @Test
+    fun pricingRequiresAKnownOrCustomProduct() {
+        val turns = listOf("У меня рыбный магазин, и мне нужно икру красную, 100 штук до 10 тысяч")
+        val project = ProjectFacts.read(turns.first(), emptyList())
+        assertNull(project.product)
+        val digital = PricingLine("digital_printing", "мелованная_200-300г", "100",
+            sides = 1, width_mm = 105.0, height_mm = 148.0)
+        assertFalse(pricingGrounded(project, turns, listOf(digital), emptyList()))
+        assertTrue(pricingGrounded(project, turns, listOf(PricingLine("custom", "lamination", "100")), emptyList()))
+        val posterProject = ProjectFacts.read("постеры", turns)
+        assertTrue(pricingGrounded(posterProject, listOf("постеры"), listOf(digital), emptyList()))
+    }
+
+    @Test
+    fun imageRevisionAndCorruptedAnswersAreDetected() {
+        assertTrue(looksLikeImageRevision("Давай икру, да, в центре и подпись и новогодний стиль"))
+        assertFalse(looksLikeImageRevision("Да"))
+        assertFalse(looksLikeImageRevision("Сколько стоит тираж"))
+        assertTrue(isCorruptedAnswer("подпись «Она может законCHANGE»"))
+        assertTrue(isCorruptedAnswer("Упоминания азиатских языков тоже недопустимы."))
+        assertFalse(isCorruptedAnswer("Прототип готов, посмотрите."))
+
+        val prompt = visualPrompt(null, "Да, и сделай макет",
+            listOf("У меня рыбный магазин", "постеры для магазина", "Да, давай", "Да, все верно"))
+        assertContains(prompt, "рыбный")
     }
 
     @Test

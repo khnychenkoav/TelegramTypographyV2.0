@@ -15,6 +15,12 @@ import com.azarin.typography.desktop.Metric
 import com.azarin.typography.desktop.diagnosticReason
 import com.azarin.typography.services.ModelRole
 
+private val imageRevision = Regex("""(?iuU)\b(?:передел|измен|исправ|добав|убери|убрать|в центр|на фон|подпись|надпис|цвет|стил|композиц|икр|банк|рыб|новогод|постер|макет|картин|прототип|изображ|логотип)\p{L}*""")
+private val notImageRevision = Regex("""(?iu)\b(?:цена|цены|цену|стоимост|тираж|заказ|менеджер|оплат|достав|срок|статус)\p{L}*""")
+
+internal fun looksLikeImageRevision(text: String): Boolean =
+    imageRevision.containsMatchIn(text) && !notImageRevision.containsMatchIn(text)
+
 internal fun ResponseHandler.startImageGeneration(bot: Bot, chatId: Long) {
     if (models.imageService == null) {
         noImageProvider(bot, chatId)
@@ -40,22 +46,42 @@ internal fun ResponseHandler.requestDesign(bot: Bot, chatId: Long, text: String)
         return
     }
     val session = sessionManager.getSession(chatId)
-    val context = synchronized(session.conversationHistory) { session.conversationHistory.takeLast(4).map { it.first } }
-        .ifEmpty { archive.read(chatId, 8).first.filter { it.author == ChatAuthor.CLIENT && it.utc >= session.contextClearedAt }.map { it.text }.dropLast(1) }
+    val archived = archive.read(chatId, 20).first
+        .filter { it.author == ChatAuthor.CLIENT && it.utc >= session.contextClearedAt }
+        .map { it.text }
+        .filterNot { it.trim() == text.trim() }
+    val context = (archived + synchronized(session.conversationHistory) { session.conversationHistory.map { it.first } })
+        .distinct()
     val request = redactLookupData(text.take(1200))
-    val earlier = context.filterNot { it.startsWith("/") }.map { redactLookupData(it).take(450) }.takeLast(3)
+    val earlier = context.filterNot { it.startsWith("/") }.map { redactLookupData(it).take(450) }.takeLast(8)
+    val project = ProjectFacts.read(text, context.takeLast(8))
+    val material = when (project.material) {
+        MaterialChoice.FILM -> "самоклеящаяся пленка"
+        MaterialChoice.BANNER -> "баннерная ткань"
+        MaterialChoice.PAPER -> "бумага"
+        null -> null
+    }
+    val facts = listOfNotNull(
+        project.product?.let { "Изделие: ${it.title}" },
+        project.quantity?.let { "Тираж: $it" },
+        material?.let { "Материал: $it" },
+        project.budget?.let { "Бюджет: $it ₽" }
+    ).joinToString("\n")
     rememberTurn(chatId, session.conversationHistory, text, "Клиент попросил визуальный прототип. Продолжайте учитывать изделие, условия заказа и параметры печати из предыдущих реплик.")
+    val designContext = listOfNotNull(facts.takeIf(String::isNotBlank)).flatMap { it.lines() } + earlier
     val available = models.select(ModelRole.SMART)
     if (available == null) {
-        generateDesign(bot, chatId, visualPrompt(null, request, earlier), fromConsultation = true, trace = trace)
+        generateDesign(bot, chatId, visualPrompt(null, request, designContext), fromConsultation = true, trace = trace)
         return
     }
-    val prompt = designBriefInstructions + earlier.takeIf(List<String>::isNotEmpty)?.joinToString("\n", "\n\nНедавние уточнения клиента:\n").orEmpty()
+    val prompt = designBriefInstructions +
+        (if (facts.isNotBlank()) "\n\nФакты проекта:\n$facts" else "") +
+        earlier.takeIf(List<String>::isNotEmpty)?.joinToString("\n", "\n\nНедавние уточнения клиента:\n").orEmpty()
     val accepted = jobQueue.submit(LlmJob(chatId, prompt, emptyList(), request, ModelRole.SMART,
         isCurrent = { sessionManager.getSession(chatId).let {
             it.lastClientMessageId == session.lastClientMessageId && it.contextClearedAt == session.contextClearedAt
         } }, trace = trace) { answer ->
-        generateDesign(bot, chatId, visualPrompt(answer, request, earlier), fromConsultation = true, trace = trace)
+        generateDesign(bot, chatId, visualPrompt(answer, request, designContext), fromConsultation = true, trace = trace)
     })
     if (!accepted) {
         sendOrEditMessage(bot, chatId, "Сейчас обрабатываю другие запросы. Попробуйте попросить прототип чуть позже.",
