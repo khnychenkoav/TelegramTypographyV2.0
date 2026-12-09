@@ -1,0 +1,109 @@
+package com.azarin.typography.bot
+
+import com.azarin.typography.services.ToolSpec
+import kotlinx.serialization.json.*
+
+private fun pricingItemSchema(): JsonObject = buildJsonObject {
+    put("type", "object")
+    putJsonObject("properties") {
+        putJsonObject("type") {
+            put("type", "string")
+            put("description", "Тип: digital_printing, badge, cutting, cutting_and_printing, custom, scenario или material_check")
+        }
+        putJsonObject("code") { put("type", "string"); put("description", "Точный код материала/позиции из прайса") }
+        putJsonObject("quantity") { put("type", "string"); put("description", "Тираж (число строкой, например \"500\")") }
+        putJsonObject("sides") { put("type", "integer"); put("description", "Число сторон печати: 1 или 2") }
+        putJsonObject("width_mm") { put("type", "number"); put("description", "Ширина в мм") }
+        putJsonObject("height_mm") { put("type", "number"); put("description", "Высота в мм") }
+        putJsonObject("diameter_mm") { put("type", "number"); put("description", "Диаметр в мм (для круглых изделий)") }
+        putJsonObject("layers") { put("type", "integer"); put("description", "Слои печати (для резки с печатью)") }
+    }
+    putJsonArray("required") { add("type"); add("code"); add("quantity") }
+}
+
+internal fun consultationTools(canGenerateImages: Boolean): List<ToolSpec> = buildList {
+    add(ToolSpec(
+        name = "calculate_price",
+        description = "Рассчитать точную стоимость одной или нескольких позиций по актуальному прайсу типографии. " +
+            "Всегда вызывайте этот инструмент перед тем, как называть цену или сумму комплекта клиенту.",
+        parameters = buildJsonObject {
+            put("type", "object")
+            putJsonObject("properties") {
+                putJsonObject("items") {
+                    put("type", "array")
+                    put("description", "Список позиций для расчёта по кодам из прайса")
+                    put("items", pricingItemSchema())
+                }
+            }
+            putJsonArray("required") { add("items") }
+        }
+    ))
+    add(ToolSpec(
+        name = "get_cart",
+        description = "Получить текущую корзину клиента со всеми позициями и предварительным итогом.",
+        parameters = buildJsonObject {
+            put("type", "object")
+            putJsonObject("properties") {
+                putJsonObject("format") {
+                    put("type", "string")
+                    put("description", "Формат вывода: summary")
+                }
+            }
+        }
+    ))
+    add(ToolSpec(
+        name = "update_cart",
+        description = "Изменить корзину клиента: добавить позицию (add), заменить позицию по номеру 1..N (replace), удалить (remove) или очистить (clear).",
+        parameters = buildJsonObject {
+            put("type", "object")
+            putJsonObject("properties") {
+                putJsonObject("action") { put("type", "string"); put("description", "add | replace | remove | clear") }
+                putJsonObject("index") { put("type", "integer"); put("description", "Номер позиции 1..N для replace или remove") }
+                putJsonObject("product") { put("type", "string"); put("description", "Название изделия") }
+                putJsonObject("quantity") { put("type", "string"); put("description", "Тираж, например «500 шт.»") }
+                putJsonObject("details") { put("type", "string"); put("description", "Формат, материал, стороны печати") }
+                putJsonObject("pricing_items") {
+                    put("type", "array")
+                    put("description", "Позиции прайса для расчёта точной суммы этой строки корзины")
+                    put("items", pricingItemSchema())
+                }
+            }
+            putJsonArray("required") { add("action") }
+        }
+    ))
+    if (canGenerateImages) {
+        add(ToolSpec(
+            name = "generate_prototype",
+            description = "Запустить генерацию визуального прототипа (картинки-макета) для клиента. Вызывайте сразу, когда клиент просит показать пример дизайна.",
+            parameters = buildJsonObject {
+                put("type", "object")
+                putJsonObject("properties") {
+                    putJsonObject("prompt") {
+                        put("type", "string")
+                        put("description", "Подробное описание визуального прототипа (изделие, стиль, цвета, композиция, без персональных данных)")
+                    }
+                }
+                putJsonArray("required") { add("prompt") }
+            }
+        ))
+    }
+}
+
+internal fun parseToolPricingLines(element: JsonElement?): List<PricingLine> {
+    val arr = element as? JsonArray ?: return emptyList()
+    return arr.mapNotNull { item ->
+        val obj = item as? JsonObject ?: return@mapNotNull null
+        val type = obj["type"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf(String::isNotBlank) ?: return@mapNotNull null
+        val code = obj["code"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf(String::isNotBlank) ?: return@mapNotNull null
+        PricingLine(
+            type = type,
+            code = code,
+            quantity = obj["quantity"]?.jsonPrimitive?.contentOrNull?.trim(),
+            sides = obj["sides"]?.jsonPrimitive?.intOrNull,
+            layers = obj["layers"]?.jsonPrimitive?.intOrNull,
+            width_mm = obj["width_mm"]?.jsonPrimitive?.doubleOrNull,
+            height_mm = obj["height_mm"]?.jsonPrimitive?.doubleOrNull,
+            diameter_mm = obj["diameter_mm"]?.jsonPrimitive?.doubleOrNull
+        )
+    }
+}

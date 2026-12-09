@@ -65,6 +65,14 @@ private val falsePrototypePromise = Regex(
 internal fun looksLikeFalsePrototypePromise(text: String): Boolean =
     falsePrototypePromise.containsMatchIn(text)
 
+private val falsePricePromise = Regex(
+    """(?iuU)(?:сейчас|минуту|секунду|подождите|дайте\s+секунду)[^.\n]{0,40}(?:посчита|рассчита|провер|прикин)[^.\n]{0,50}(?:стоимост|цен|прайс|расч[её]т|сумм|комплект|тираж)|(?:посчитаю|рассчитаю|проверю)\s+(?:точн\p{L}*\s+)?(?:стоимост|цен|расч[её]т)[^.\n]{0,40}(?:по\s+прайс|для\s+вас|комплект)"""
+)
+
+/** Detects when an LLM promises to calculate a price in plain text instead of calling pricing/check_price or returning figures. */
+internal fun looksLikeFalsePricePromise(text: String): Boolean =
+    falsePricePromise.containsMatchIn(text) && !text.contains('₽') && !Regex("""(?iu)\b\d[\d\s\u00a0]{2,}\s*(?:руб|р\.)""").containsMatchIn(text)
+
 private val leadingGreeting = Regex(
     """(?iu)^(?:здравствуйте|добрый\s+(?:день|вечер)|доброе\s+утро)(?:,\s*[А-ЯЁ][а-яё-]+)?[!.,]\s+"""
 )

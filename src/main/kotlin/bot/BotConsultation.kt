@@ -12,6 +12,15 @@ import kotlinx.coroutines.delay
 import com.github.kotlintelegrambot.entities.ChatAction
 import java.util.concurrent.atomic.AtomicBoolean
 import com.azarin.typography.processing.LlmJob
+import com.azarin.typography.processing.ToolExecution
+import com.azarin.typography.services.ToolCall
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonObject
 import com.azarin.typography.state.LimitType
 import com.azarin.typography.state.UserMode
 import com.azarin.typography.desktop.ArtworkSlot
@@ -157,15 +166,79 @@ internal fun ResponseHandler.requestAi(bot: Bot, chatId: Long, text: String, rol
     ).joinToString("\n").trim().take(3800)))
     val catalogRates = pricing.knownCatalogRates()
     val checkedAmounts = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+    val lastCheckedLines = java.util.concurrent.atomic.AtomicReference<List<PricingLine>?>(null)
     val finished = AtomicBoolean()
     val isCurrent = {
         val current = sessionManager.getSession(chatId)
         current.mode == UserMode.LLM_CHAT && current.conversationHistory === history
     }
+    val executeNativeTool: (ToolCall) -> ToolExecution = { call ->
+        when (call.name) {
+            "calculate_price" -> {
+                val lines = parseToolPricingLines(call.arguments["items"])
+                if (lines.isEmpty()) {
+                    ToolExecution("""{"error":"Передайте хотя бы одну позицию в items с type, code и quantity."}""")
+                } else if (!pricingGrounded(project, customerTurns(), lines, emptyList(), assistantTurns())) {
+                    ToolExecution("""{"error":"Клиент ещё не назвал конкретное изделие. Уточните у клиента, что именно печатать."}""")
+                } else {
+                    val (resultJson, verified) = pricing.inspectForModel(lines)
+                    checkedAmounts.addAll(verified)
+                    lastCheckedLines.set(lines)
+                    ToolExecution(resultJson, escalateToSmart = true)
+                }
+            }
+            "get_cart" -> {
+                val textCart = orderCarts[chatId]?.takeIf { it.items.isNotEmpty() }?.summary() ?: "Корзина пока пуста."
+                ToolExecution(buildJsonObject { put("cart", textCart) }.toString())
+            }
+            "update_cart" -> {
+                val action = call.arguments["action"]?.jsonPrimitive?.contentOrNull?.lowercase().orEmpty()
+                val idx = call.arguments["index"]?.jsonPrimitive?.intOrNull
+                val prod = call.arguments["product"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                val qty = call.arguments["quantity"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                val det = call.arguments["details"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                val pLines = parseToolPricingLines(call.arguments["pricing_items"])
+                val qRes = pLines.takeIf { it.isNotEmpty() }?.let(pricing::quote)
+                if (qRes?.calculated == true) {
+                    qRes.completeAmount?.let(checkedAmounts::add)
+                    lastCheckedLines.set(pLines)
+                }
+                val currentCart = orderCarts[chatId] ?: OrderCart()
+                val updated = when (action) {
+                    "add" -> if (prod.isNotBlank()) currentCart.add(CartItem(prod, qty, det, estimateRub = qRes?.completeAmount)) else currentCart
+                    "replace" -> if (idx != null && prod.isNotBlank()) currentCart.replaceAt(idx, CartItem(prod, qty, det, estimateRub = qRes?.completeAmount)) else currentCart
+                    "remove" -> if (idx != null && idx in 1..currentCart.items.size) currentCart.remove(currentCart.items[idx - 1].id) else currentCart
+                    "clear" -> OrderCart()
+                    else -> currentCart
+                }
+                orderCarts[chatId] = updated
+                ToolExecution(buildJsonObject {
+                    put("status", "ok")
+                    put("cart", updated.summary())
+                    qRes?.completeAmount?.let { put("item_estimate_rub", it) }
+                }.toString())
+            }
+            "generate_prototype" -> {
+                val prompt = call.arguments["prompt"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                if (models.imageService != null && prompt.isNotBlank()) {
+                    val direct = buildJsonObject {
+                        put("reply", "Готовлю визуальный прототип.")
+                        putJsonObject("prototype") { put("prompt", prompt) }
+                    }.toString()
+                    ToolExecution("""{"status":"started"}""", directAnswer = direct)
+                } else {
+                    ToolExecution("""{"error":"Генерация изображений не подключена."}""")
+                }
+            }
+            else -> ToolExecution("""{"error":"Неизвестный инструмент: ${call.name}"}""")
+        }
+    }
     val submitted = jobQueue.submit(LlmJob(
         chatId, aiPrompt, emptyList(), userPrompt, role,
         historyFrom = { synchronized(history) { history.toList() } },
         isCurrent = isCurrent,
+        nativeTools = consultationTools(models.imageService != null),
+        executeTool = executeNativeTool,
         trace = trace,
         cloudConsultation = true,
         cloudPrivateTerms = listOfNotNull(clientName, telegramUsername(chatId)),
@@ -189,8 +262,19 @@ internal fun ResponseHandler.requestAi(bot: Bot, chatId: Long, text: String, rol
                     } else {
                         val (resultJson, verified) = pricing.inspectForModel(decoded.checkPrice)
                         checkedAmounts.addAll(verified)
+                        lastCheckedLines.set(decoded.checkPrice)
                         resultJson
                     }
+                }
+                decoded.pricing == null && decoded.options.isEmpty() &&
+                    looksLikeFalsePricePromise(decoded.text) -> {
+                    val alreadyCalculated = lastCheckedLines.get() != null
+                    val hint = if (alreadyCalculated) {
+                        "Расчёт по прайсу уже выполнен в предыдущем шаге (см. price_check выше). Не пишите «сейчас посчитаю» — сразу назовите клиенту конкретные суммы из результата и верните pricing."
+                    } else {
+                        "Не обещайте посчитать стоимость «сейчас» обычным текстом. Сразу верните JSON с check_price или pricing по параметрам из диалога (или задайте один конкретный вопрос, если не хватает тиража/формата)."
+                    }
+                    """{"quote_repair":true,"hint":"$hint"}"""
                 }
                 decoded.prototype == null && models.imageService != null && looksLikeFalsePrototypePromise(decoded.text) -> {
                     """{"quote_repair":true,"hint":"Не пишите, что готовите или пришлёте макет обычным текстом. Если клиент попросил или подтвердил визуальный прототип, верните JSON {\"reply\":\"Готовлю визуальный прототип.\",\"prototype\":{\"prompt\":\"подробное описание итоговой картинки с учётом всего диалога\"}}."}"""
@@ -266,7 +350,11 @@ internal fun ResponseHandler.requestAi(bot: Bot, chatId: Long, text: String, rol
             trace(if (sent) "Отправлены варианты" else "Ошибка доставки", redactLookupData(summary))
             return@LlmJob
         }
-        val effectivePricing = reply?.pricing ?: reply?.checkPrice
+        val fallbackChecked = lastCheckedLines.get()?.takeIf {
+            reply?.pricing == null && reply?.checkPrice == null &&
+                (reply?.text.isNullOrBlank() || looksLikeFalsePricePromise(reply?.text.orEmpty()))
+        }
+        val effectivePricing = reply?.pricing ?: reply?.checkPrice ?: fallbackChecked
         val quote = effectivePricing?.takeIf {
             pricingGrounded(project, customerTurns(), it, emptyList(), assistantTurns())
         }?.let(pricing::quote)
@@ -288,6 +376,7 @@ internal fun ResponseHandler.requestAi(bot: Bot, chatId: Long, text: String, rol
                 listOfNotNull(previousOffer?.amount, budget?.toString(), accepted?.amount, quote?.completeAmount)
             val cleaned = when {
                 corrupted -> ""
+                fallbackChecked != null && looksLikeFalsePricePromise(raw) -> ""
                 GENERIC_QUOTE.containsMatchIn(raw) || mentionsDiscount(raw) ||
                     reply?.handoff != null && Regex("""(?iu)подключ|переда[мю]|менеджер|оператор""").containsMatchIn(raw) -> ""
                 containsUnverifiedMoney(raw, knownAmounts) -> stripUnverifiedMoney(raw, knownAmounts)

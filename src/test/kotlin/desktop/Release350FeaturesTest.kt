@@ -170,4 +170,13 @@ class Release350FeaturesTest {
             server.stop(0)
         }
     }
+
+    @Test
+    fun detectsFalsePricePromiseWithoutConfirmedFigures() {
+        assertTrue(looksLikeFalsePricePromise("Сейчас посчитаю точную стоимость по прайсу."))
+        assertTrue(looksLikeFalsePricePromise("Сейчас посчитаю точную стоимость комплекта по прайсу."))
+        assertTrue(looksLikeFalsePricePromise("Минуту, проверю стоимость по прайсу для вашего тиража."))
+        assertFalse(looksLikeFalsePricePromise("Итого по прайсу: 47 250 ₽."))
+        assertFalse(looksLikeFalsePricePromise("Подскажите, пожалуйста, какой тираж вам нужен?"))
+    }
 }

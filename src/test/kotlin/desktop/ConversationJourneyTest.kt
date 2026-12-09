@@ -43,13 +43,14 @@ class ConversationJourneyTest {
                 modelCalls.add(modelHistory)
                 val rawQuestion = modelHistory.last().jsonObject.getValue("content").jsonPrimitive.content
                 val question = rawQuestion.substringAfterLast("Текущее сообщение клиента:\n")
+                    .substringBefore("\n\n[Результат уже выполненного").trim()
                 val answer = when (question) {
                     "Придумай и нарисуй логотип для кофейни" ->
                         """{"prompt":"Лаконичная чашка с паром в форме листа, тёплая охра, спокойная композиция"}"""
                     "Сейчас, иначе выкинем" -> """{"clear":true,"quote":"иначе выкинем"}"""
                     "Анна" -> """{"reply":"Спасибо, Анна.","preferred_name":"Анна"}"""
                     "Сколько стоят 600 листовок A6 на бумаге 150 г с двух сторон?" -> if (
-                        "quote_repair" !in modelHistory.first().jsonObject.getValue("content").jsonPrimitive.content
+                        "quote_repair" !in rawQuestion
                     ) "Помогу посчитать по прайсу. Уточните, пожалуйста, изделие и тираж."
                     else """
                         {"reply":"Приведу предварительный расчёт.","pricing":{"lines":[
@@ -59,12 +60,12 @@ class ConversationJourneyTest {
                         ]}}
                     """.trimIndent()
                     "У меня нестандартный заказ" -> {
-                        if ("quote_repair" in modelHistory.first().jsonObject.getValue("content").jsonPrimitive.content)
+                        if ("quote_repair" in rawQuestion)
                             "Расскажите, какое изделие нужно и где оно будет использоваться. Подберу подходящий способ печати."
                         else """{"reply":"Подключу менеджера.","handoff":{"reason":"Заказ сложный"}}"""
                     }
                     "Вспомните старую беседу о пробном синем картоне, пожалуйста" -> {
-                        if ("Результат разрешённого поиска" in modelHistory.first().jsonObject.getValue("content").jsonPrimitive.content)
+                        if ("Результат уже выполненного системного запроса" in rawQuestion)
                             "В прошлой беседе обсуждали пробный синий картон."
                         else """{"lookup":{"type":"history","query":"синий картон"}}"""
                     }
@@ -331,7 +332,7 @@ class ConversationJourneyTest {
             assertContains(estimate.text, "Ориентировочная стоимость: 10875 ₽")
             val pricePrompt = modelRequest().first().jsonObject.getValue("content").jsonPrimitive.content
             assertContains(pricePrompt, "custom | lamination | Ламинация | 2,50")
-            assertContains(modelRequest().first().jsonObject.getValue("content").jsonPrimitive.content, "quote_repair")
+            assertContains(modelRequest().last().jsonObject.getValue("content").jsonPrimitive.content, "quote_repair")
             assertEquals(1L, runtime.metrics[Metric.QUOTES])
             val managerButton = assertNotNull(Regex("contact_operator").find(estimate.markup)).value
             tap(estimate, client, managerButton)
@@ -350,7 +351,7 @@ class ConversationJourneyTest {
             input(99, client, "Вспомните старую беседу о пробном синем картоне, пожалуйста")
             assertContains(next(99).text, "обсуждали пробный синий картон")
             modelRequest()
-            val searched = modelRequest().first().jsonObject.getValue("content").jsonPrimitive.content
+            val searched = modelRequest().last().jsonObject.getValue("content").jsonPrimitive.content
             assertContains(searched, "Согласовали пробный синий картон")
 
             input(99, client, "Сравните 100 и 200 экземпляров с отделкой")

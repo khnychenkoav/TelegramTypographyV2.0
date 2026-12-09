@@ -164,5 +164,45 @@ internal class MaskedCloudText(
         }
     }
 
+    val supportsNativeTools: Boolean
+        get() = enabled && (cloud as? ToolCapableLlm)?.supportsNativeTools == true
+
+    suspend fun generateWithTools(
+        systemPrompt: String,
+        history: List<Pair<String, String>>,
+        newUserPrompt: String,
+        tools: List<ToolSpec>,
+        exchanges: List<ToolExchange>,
+        allowCloud: Boolean,
+        decision: (String) -> Unit = {},
+        knownPrivate: List<String> = emptyList(),
+        allowFallback: Boolean = true,
+        onUsage: (TokenUsage) -> Unit
+    ): ToolStep {
+        val toolCloud = cloud as? ToolCapableLlm
+        if (!enabled || !allowCloud || toolCloud == null || !toolCloud.supportsNativeTools) {
+            return ToolStep.Final(generate(systemPrompt, history, newUserPrompt, allowCloud, decision, knownPrivate, allowFallback, onUsage))
+        }
+        val user = mask(newUserPrompt, knownPrivate)
+        if (user.isBlank()) {
+            decision("В запросе не осталось содержательного текста после маскировки; использован локальный резерв.")
+            val fallbackRes = if (allowFallback) fallback?.generateWithHistory(systemPrompt, history, newUserPrompt, onUsage)
+                ?: throw CloudPrivacyBlocked() else throw CloudPrivacyBlocked()
+            return ToolStep.Final(fallbackRes)
+        }
+        val turns = history.map { (question, answer) -> mask(question, knownPrivate) to mask(answer, knownPrivate) }
+        decision("История и текущий вопрос очищены на этом компьютере; системные правила и инструменты отправлены без изменений.")
+        return try {
+            withTimeoutOrNull(waitMs) { toolCloud.generateWithTools(systemPrompt, turns, user, tools, exchanges, onUsage) }
+                ?: error("Облачная модель не ответила вовремя.")
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            if (!allowFallback || fallback == null) throw CloudPrivacyBlocked()
+            decision("Облако недоступно; использован локальный резерв.")
+            ToolStep.Final(fallback.generateWithHistory(systemPrompt, history, newUserPrompt, onUsage))
+        }
+    }
+
     override suspend fun generateImage(prompt: String, onUsage: (TokenUsage) -> Unit): ByteArray? = null
 }
