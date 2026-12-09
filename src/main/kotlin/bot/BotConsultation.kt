@@ -175,12 +175,16 @@ internal fun ResponseHandler.requestAi(bot: Bot, chatId: Long, text: String, rol
         val current = sessionManager.getSession(chatId)
         current.mode == UserMode.LLM_CHAT && current.conversationHistory === history
     }
+    val allowRawSheets = Regex("""(?iu)sra3|сра3|\bлист(?:ов|а|ы|ах)?\b""").containsMatchIn(customerTurns().joinToString(" "))
     val executeNativeTool: (ToolCall) -> ToolExecution = { call ->
         when (call.name) {
             "calculate_price" -> {
                 val lines = parseToolPricingLines(call.arguments["items"])
+                val validationError = if (lines.isNotEmpty()) pricing.validateToolLines(lines, allowRawSheets) else null
                 if (lines.isEmpty()) {
                     ToolExecution("""{"error":"Передайте хотя бы одну позицию в items с type, code и quantity."}""")
+                } else if (validationError != null) {
+                    ToolExecution(buildJsonObject { put("error", validationError) }.toString())
                 } else if (!pricingGrounded(project, customerTurns(), lines, emptyList(), assistantTurns())) {
                     ToolExecution("""{"error":"Клиент ещё не назвал конкретное изделие. Уточните у клиента, что именно печатать."}""")
                 } else {

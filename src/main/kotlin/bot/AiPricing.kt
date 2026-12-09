@@ -191,6 +191,36 @@ internal class AiPricing(
         }
     }
 
+    fun validateToolLines(lines: List<PricingLine>, allowRawSheets: Boolean = false): String? {
+        val papers = lists.products.digitalPrinting.paperType.orEmpty().keys
+        val badges = lists.products.badges.types.orEmpty().keys
+        val materials = lists.allMaterials.keys
+        val errors = mutableListOf<String>()
+        for (line in lines) {
+            when (line.type) {
+                "digital_printing" -> {
+                    if (line.code !in papers) {
+                        errors += "Неизвестный код бумаги «${line.code}» для digital_printing. Используйте точный код бумаги из прайса: ${papers.joinToString(", ")}."
+                    }
+                    if (!allowRawSheets && (line.width_mm == null || line.height_mm == null)) {
+                        errors += "Для digital_printing готовых изделий (листовок/визиток/открыток/постеров) обязательно передайте width_mm и height_mm в мм (А6=105×148, А5=148×210, А4=210×297, А3=297×420, визитка=50×90), иначе расчёт пойдёт в целых листах SRA3."
+                    }
+                }
+                "badge" -> {
+                    if (line.code !in badges) {
+                        errors += "Неизвестный код значка «${line.code}». Доступные коды badge: ${badges.joinToString(", ")}."
+                    }
+                }
+                "cutting", "cutting_and_printing", "material_check" -> {
+                    if (line.code !in materials) {
+                        errors += "Неизвестный код материала «${line.code}». Используйте точный код материала из прайса (например: ${materials.take(6).joinToString(", ")})."
+                    }
+                }
+            }
+        }
+        return errors.takeIf { it.isNotEmpty() }?.joinToString(" ")
+    }
+
     fun inspectForModel(lines: List<PricingLine>): Pair<String, Set<String>> {
         val verifiedAmounts = mutableSetOf<String>()
         val entries = lines.take(8).map { line ->

@@ -1,7 +1,12 @@
 package com.azarin.typography.desktop
 
+import com.azarin.typography.bot.AiPricing
+import com.azarin.typography.bot.PricingLine
 import com.azarin.typography.bot.consultationTools
+import com.azarin.typography.calculation.CalculatorService
+import com.azarin.typography.calculation.PriceListProvider
 import com.azarin.typography.services.*
+import com.azarin.typography.utils.TextProvider
 import com.sun.net.httpserver.HttpServer
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.*
@@ -103,5 +108,25 @@ class NativeToolCallingTest {
         } finally {
             server.stop(0)
         }
+    }
+
+    @Test
+    fun validateToolLinesRejectsMissingDimensionsAndUnknownPaperCodes() {
+        val catalog = PriceCatalog.defaults()
+        val lists = PriceListProvider(catalog.documents)
+        val pricing = AiPricing(catalog, lists, CalculatorService(lists, TextProvider("messages_ru.properties")), emptyList())
+        val paper = pricing.defaultDigitalPaperKey()
+
+        val missingDims = pricing.validateToolLines(listOf(PricingLine("digital_printing", paper, "300", sides = 1)), allowRawSheets = false)
+        assertNotNull(missingDims)
+        assertContains(missingDims, "width_mm")
+
+        assertNull(pricing.validateToolLines(listOf(PricingLine("digital_printing", paper, "300", sides = 1)), allowRawSheets = true))
+
+        val badCode = pricing.validateToolLines(listOf(PricingLine("digital_printing", "открытки", "20", sides = 2, width_mm = 105.0, height_mm = 148.0)))
+        assertNotNull(badCode)
+        assertContains(badCode, paper)
+
+        assertNull(pricing.validateToolLines(listOf(PricingLine("digital_printing", paper, "300", sides = 1, width_mm = 148.0, height_mm = 210.0))))
     }
 }

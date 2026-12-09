@@ -40,7 +40,8 @@ internal fun consultationTools(canGenerateImages: Boolean): List<ToolSpec> = bui
     add(ToolSpec(
         name = "calculate_price",
         description = "Рассчитать точную стоимость одной или нескольких позиций по прайсу за один вызов. " +
-            "Передавайте сразу весь список items. ВНИМАНИЕ: badge — ТОЛЬКО металлические значки; для круглых наклеек/стикеров используйте material_check (плёнка) или cutting_and_printing, но не badge.",
+            "Передавайте сразу весь список items. Для digital_printing готовых изделий (листовки, визитки, открытки, постеры) ОБЯЗАТЕЛЬНО указывайте width_mm и height_mm в мм и точный код бумаги из прайса (не название изделия!). " +
+            "ВНИМАНИЕ: badge — ТОЛЬКО металлические значки; для круглых наклеек/стикеров используйте material_check (плёнка) или cutting_and_printing, но не badge.",
         parameters = buildJsonObject {
             put("type", "object")
             putJsonObject("properties") {
