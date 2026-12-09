@@ -1,5 +1,7 @@
 package com.azarin.typography.bot
 
+import com.azarin.typography.desktop.PickupBranchConfig
+import com.azarin.typography.desktop.defaultPickupBranches
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 
@@ -10,14 +12,7 @@ internal enum class PickupBranch(val id: String, val label: String, val address:
     KOROLEVA("koroleva", "Королёва, 40 к. 9", "Королёва, 40 к. 9 · фабрика резки", "Азарин Королёва 40"),
     DELIVERY("delivery", "Доставка", "Доставка по Новосибирску", "");
 
-    fun maps(): List<Pair<String, String>> {
-        if (mapQuery.isBlank()) return emptyList()
-        val encoded = URLEncoder.encode(mapQuery, StandardCharsets.UTF_8).replace("+", "%20")
-        return listOf(
-            "2ГИС" to "https://2gis.ru/novosibirsk/search/$encoded",
-            "Яндекс Карты" to "https://yandex.ru/maps/?text=$encoded"
-        )
-    }
+    fun maps(): List<Pair<String, String>> = branchMapLinks(mapQuery)
 
     companion object {
         fun byId(id: String?): PickupBranch? = entries.firstOrNull { it.id == id }
@@ -32,5 +27,34 @@ internal enum class PickupBranch(val id: String, val label: String, val address:
                 else -> null
             }
         }
+    }
+}
+
+internal fun branchMapLinks(mapQuery: String): List<Pair<String, String>> {
+    if (mapQuery.isBlank()) return emptyList()
+    val encoded = URLEncoder.encode(mapQuery, StandardCharsets.UTF_8).replace("+", "%20")
+    return listOf(
+        "2ГИС" to "https://2gis.ru/novosibirsk/search/$encoded",
+        "Яндекс Карты" to "https://yandex.ru/maps/?text=$encoded"
+    )
+}
+
+internal fun PickupBranchConfig.maps(): List<Pair<String, String>> = branchMapLinks(mapQuery)
+
+internal fun findPickupBranch(branches: List<PickupBranchConfig>, id: String?): PickupBranchConfig? {
+    if (id.isNullOrBlank()) return null
+    val active = branches.ifEmpty { defaultPickupBranches() }
+    return active.firstOrNull { it.id == id }
+        ?: defaultPickupBranches().firstOrNull { it.id == id }
+}
+
+internal fun findPickupBranchByAddress(branches: List<PickupBranchConfig>, address: String?): PickupBranchConfig? {
+    val value = address.orEmpty().lowercase()
+    if (value.isBlank()) return null
+    val active = branches.ifEmpty { defaultPickupBranches() }
+    active.firstOrNull { value.contains(it.label.lowercase()) || value.contains(it.address.lowercase()) }?.let { return it }
+    return PickupBranch.byAddress(address)?.let { legacy ->
+        active.firstOrNull { it.id == legacy.id }
+            ?: PickupBranchConfig(legacy.id, legacy.label, legacy.address, legacy.mapQuery)
     }
 }

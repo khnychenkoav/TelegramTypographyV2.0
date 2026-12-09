@@ -39,11 +39,12 @@ internal class OrdersPanel(
     private val open = action("Открыть чат клиента", true) { selected()?.let { openChat(it.client) } }
     private val files = action("Вложения") { selected()?.let { openFiles(this, it.attachments()) } }
     private val editStatus = action("Изменить статус") { chooseStatus() }
+    private val exportCsv = action("Экспорт CSV") { exportToCsv() }
     private val state = label("Выберите заказ", 17f, true)
 
     init {
         isOpaque = false
-        add(row(group, search, count), BorderLayout.NORTH)
+        add(row(group, search, exportCsv, count), BorderLayout.NORTH)
         val sidebar = JPanel(BorderLayout(0, 8)).apply {
             isOpaque = false
             border = BorderFactory.createEmptyBorder(0, 8, 0, 0)
@@ -182,6 +183,39 @@ internal class OrdersPanel(
                 refresh()
             }
         }.execute()
+    }
+
+    private fun exportToCsv() {
+        if (model.items.isEmpty()) {
+            warn(this, "Нет заказов для экспорта по текущему фильтру.")
+            return
+        }
+        val chooser = JFileChooser().apply {
+            selectedFile = java.io.File("orders.csv")
+            fileFilter = javax.swing.filechooser.FileNameExtensionFilter("CSV таблица", "csv")
+        }
+        if (chooser.showSaveDialog(this) != JFileChooser.APPROVE_OPTION) return
+        val file = chooser.selectedFile.let { if (it.name.endsWith(".csv", true)) it else java.io.File(it.parentFile, "${it.name}.csv") }
+        fun csvCell(value: String) = "\"" + value.replace("\"", "\"\"") + "\""
+        val lines = buildString {
+            append('\uFEFF')
+            appendLine("Номер;Изделие;Статус;Оценка;Менеджер;Контакт;Точка выдачи;Обновлён")
+            model.items.forEach { order ->
+                appendLine(listOf(
+                    order.code,
+                    order.productName(),
+                    order.status.label,
+                    order.communicatedEstimate.orEmpty(),
+                    order.owner?.name.orEmpty(),
+                    order.contact.orEmpty(),
+                    order.pickupAddress.orEmpty(),
+                    date.format(Instant.ofEpochMilli(order.updatedAt))
+                ).joinToString(";", transform = ::csvCell))
+            }
+        }
+        runCatching { file.writeText(lines, Charsets.UTF_8) }
+            .onSuccess { feedback("Экспортировано заказов: ${model.items.size} → ${file.name}") }
+            .onFailure { warn(this, "Не удалось сохранить CSV: ${it.message.orEmpty()}") }
     }
 
     private class Rows : AbstractTableModel() {

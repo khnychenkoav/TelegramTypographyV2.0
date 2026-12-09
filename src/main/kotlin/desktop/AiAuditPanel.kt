@@ -35,7 +35,13 @@ internal class AiAuditPanel(private val audit: AiAudit, private val archive: Cha
         table.selectionModel.addListSelectionListener { if (!it.valueIsAdjusting) showRequest() }
         search.document.addDocumentListener(onChange(::render))
         clients.addActionListener { if (!replacing) refresh() }
-        add(row(clients, search, action("Обновить") { refresh() }, count), BorderLayout.NORTH)
+        add(row(clients, search, action("Обновить") { refresh() }, action("Копировать") {
+            val text = preview.text
+            if (text.isNotBlank()) {
+                java.awt.Toolkit.getDefaultToolkit().systemClipboard.setContents(java.awt.datatransfer.StringSelection(text), null)
+                count.text = "Трассировка скопирована"
+            }
+        }, count), BorderLayout.NORTH)
         add(JSplitPane(JSplitPane.VERTICAL_SPLIT, framedScroll(table), framedScroll(preview)).apply {
             dividerLocation = 235
             resizeWeight = 0.4

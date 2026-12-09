@@ -1,6 +1,6 @@
 param(
     [ValidatePattern('^\d+\.\d+\.\d+$')]
-    [string]$Version = '3.3.14',
+    [string]$Version = '3.4.0',
     [switch]$WithLocalAi,
     [switch]$IncludeCuda
 )

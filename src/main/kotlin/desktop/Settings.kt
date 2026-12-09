@@ -37,6 +37,28 @@ enum class Provider(val label: String) {
 }
 
 @Serializable
+data class PickupBranchConfig(
+    val id: String,
+    val label: String,
+    val address: String,
+    val mapQuery: String = ""
+) {
+    fun validate() {
+        require(id.matches(Regex("[a-z0-9_-]{1,24}"))) { "Код точки выдачи: латиница, цифры, дефис или подчёркивание (до 24 символов)." }
+        require(label.isNotBlank() && label.length <= 48) { "Название кнопки точки выдачи: до 48 символов." }
+        require(address.isNotBlank() && address.length <= 160) { "Адрес или описание точки выдачи: до 160 символов." }
+        require(mapQuery.length <= 120) { "Поисковый запрос для карт: до 120 символов." }
+    }
+}
+
+fun defaultPickupBranches(): List<PickupBranchConfig> = listOf(
+    PickupBranchConfig("krylova", "Крылова, 38", "Крылова, 38 · метро «Маршала Покрышкина»", "Азарин Крылова 38"),
+    PickupBranchConfig("krasny", "Красный проспект, 31", "Красный проспект, 31 · метро «Площадь Ленина»", "Азарин Красный проспект 31"),
+    PickupBranchConfig("koroleva", "Королёва, 40 к. 9", "Королёва, 40 к. 9 · фабрика резки", "Азарин Королёва 40"),
+    PickupBranchConfig("delivery", "Доставка", "Доставка по Новосибирску", "")
+)
+
+@Serializable
 data class ModelSettings(
     val provider: Provider = Provider.OFF,
     val url: String = "",
@@ -45,11 +67,15 @@ data class ModelSettings(
     val scope: String = "GIGACHAT_API_PERS",
     val certificate: String = "",
     val timeoutSeconds: Int = 0,
+    val temperature: Double? = null,
+    val maxTokens: Int = 0,
     @Transient internal val builtIn: Boolean = false
 ) {
     fun validate() {
         if (provider == Provider.OFF) return
         require(timeoutSeconds == 0 || timeoutSeconds in 3..300) { "Тайм-аут модели задаётся от 3 до 300 секунд." }
+        require(temperature == null || (temperature.isFinite() && temperature in 0.0..2.0)) { "Температура модели должна быть от 0 до 2." }
+        require(maxTokens == 0 || maxTokens in 64..16384) { "Максимум токенов ответа должен быть от 64 до 16384." }
         if (provider == Provider.BUNDLED) {
             require(LocalAiProfile.entries.any { it.name == model } || LocalModelLibrary.isRegisteredId(model)) { "Выберите профиль встроенной модели." }
             return
@@ -99,8 +125,9 @@ data class AppSettings(
     val fallbackToLocal: Boolean = true,
     val fallbackLocalProfile: String = "CPU",
     val advertisingEnabled: Boolean = false,
-    val dailyExpertRequests: Int = 10,
-    val dailyImages: Int = 2
+    val dailyExpertRequests: Int = 40,
+    val dailyImages: Int = 4,
+    val pickupBranches: List<PickupBranchConfig> = defaultPickupBranches()
 ) {
     fun validate() {
         require(shop.isNotBlank() && shop.length <= 100) { "Введите название типографии (до 100 символов)." }
@@ -132,6 +159,9 @@ data class AppSettings(
         require(flows.size <= 120) { "Можно добавить до 120 сценариев." }
         require(flows.map { it.id }.distinct().size == flows.size) { "Сценарии должны иметь разные идентификаторы." }
         flows.forEach(OrderFlow::validate)
+        require(pickupBranches.isNotEmpty() && pickupBranches.size <= 12) { "Укажите от 1 до 12 точек выдачи или способов доставки." }
+        require(pickupBranches.map { it.id }.distinct().size == pickupBranches.size) { "Коды точек выдачи должны быть уникальными." }
+        pickupBranches.forEach(PickupBranchConfig::validate)
     }
 
     fun validateTelegram() {

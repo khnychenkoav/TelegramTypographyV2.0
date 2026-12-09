@@ -55,7 +55,7 @@ internal class ResponseHandler(
     private val priceListProvider: PriceListProvider,
     internal val complexityAnalyzer: ComplexityAnalyzer,
     private val userRepository: UserRepository,
-    private val settings: AppSettings,
+    internal val settings: AppSettings,
     internal val models: ModelRouter,
     internal val metrics: Metrics,
     catalog: PriceCatalog,
@@ -72,7 +72,7 @@ internal class ResponseHandler(
     internal val operatorChat = settings.operatorChat
     internal val customerRecords = com.azarin.typography.desktop.CustomerRecords(database)
     internal val inbox = ManagerInbox(operatorChat, orders.scope, telegramToken(settings.token).orEmpty(), apiAddress,
-        database, ::displayName) { journal.warning("Приёмная", it) }
+        database, { chat -> displayName(chat) }) { journal.warning("Приёмная", it) }
     internal val discussion = OrderDiscussion(orders, database)
     internal val audit = com.azarin.typography.desktop.AiAudit(database)
     internal val care = ClientCare(operatorChat, orders, archive, customerRecords, jobQueue, journal, audit, support::token, inbox) { bot, chat, text ->
@@ -82,7 +82,7 @@ internal class ResponseHandler(
         }
         sendOrEditMessage(bot, chat, text, keyboardFactory.buildMainMenu(), editPrevious = false, markdown = false)
     }
-    internal val orderDesk = OrderDesk(orders, support, archive, operatorChat, inbox, customerRecords::noteSummary, ::summarizeForManager, ::sendOrderNotice, ::sendEstimate, ::scheduleReview) { metrics.add(Metric.DELIVERY_ERRORS) }
+    internal val orderDesk = OrderDesk(orders, support, archive, operatorChat, inbox, customerRecords::noteSummary, { b, r, e -> summarizeForManager(b, r, e) }, { b, o, t -> sendOrderNotice(b, o, t) }, { b, r, raw, src -> sendEstimate(b, r, raw, src) }, { b, r -> scheduleReview(b, r) }) { metrics.add(Metric.DELIVERY_ERRORS) }
     private fun <T : Any> dialogState(key: String, serializer: kotlinx.serialization.KSerializer<T>) =
         com.azarin.typography.desktop.DialogState(database, orders.scope, key, serializer)
 
@@ -114,85 +114,6 @@ internal class ResponseHandler(
         }
     }
 
-    internal fun scheduleReview(_bot: Bot, record: WorkOrder) {
-        if (!record.isOrder) return
-        orders.scheduleReview(record.number, record.client, System.currentTimeMillis() + REVIEW_DELAY_MS)
-    }
-
-    internal suspend fun sendDueReviews(bot: Bot) {
-        val now = System.currentTimeMillis()
-        for (review in orders.dueReviews(now)) {
-            val record = orders.get(review.number)
-            if (record == null || record.client != review.client || record.status != OrderStatus.COMPLETED) {
-                orders.markReviewSent(review.number, now)
-                continue
-            }
-            val text = "${record.code} · ${record.productName()}\n\nЗаказ получен, всё ли хорошо? Оцените от 1 до 5."
-            val markup = InlineKeyboardMarkup.create(listOf(
-                (1..3).map { rating -> orderButton("$rating", "$REVIEW_PREFIX${record.number}:$rating") },
-                (4..5).map { rating -> orderButton("$rating", "$REVIEW_PREFIX${record.number}:$rating") }
-            ))
-            val sent = bot.sendMessage(ChatId.fromId(record.client), text, replyMarkup = markup)
-                .fold({ true }, { false })
-            if (sent) {
-                orders.markReviewSent(record.number, now)
-                archiveMessage(record.client, ChatAuthor.BOT, text)
-            } else {
-                metrics.add(Metric.DELIVERY_ERRORS)
-            }
-        }
-    }
-
-    private fun handleReviewRating(env: CallbackQueryHandlerEnvironment) {
-        val chatId = env.callbackQuery.message?.chat?.id ?: return
-        val parts = env.callbackQuery.data.removePrefix(REVIEW_PREFIX).split(':')
-        val number = parts.getOrNull(0)?.toLongOrNull()
-        val rating = parts.getOrNull(1)?.toIntOrNull()
-        if (number == null || rating == null || rating !in 1..5) {
-            env.bot.answerCallbackQuery(env.callbackQuery.id, text = "Не удалось распознать оценку.")
-            return
-        }
-        val saved = orders.recordRating(number, chatId, rating, System.currentTimeMillis())
-        if (saved == null) {
-            env.bot.answerCallbackQuery(env.callbackQuery.id, text = "Спасибо! Оценка уже сохранена.")
-            return
-        }
-        env.bot.answerCallbackQuery(env.callbackQuery.id, text = "Спасибо за оценку!")
-        val record = orders.get(number)
-        if (rating == 5) sendMapLinks(env.bot, chatId, record) else raiseReviewCase(env.bot, chatId, record, number, rating)
-    }
-
-    private fun sendMapLinks(bot: Bot, chatId: Long, record: WorkOrder?) {
-        val branch = PickupBranch.byId(record?.pickupBranch) ?: PickupBranch.byAddress(record?.pickupAddress)
-        val links = branch?.maps().orEmpty()
-        val markup = links.takeIf(List<Pair<String, String>>::isNotEmpty)?.let { rows ->
-            InlineKeyboardMarkup.create(rows.map { (label, url) -> listOf(InlineKeyboardButton.Url(label, url)) })
-        }
-        val text = if (markup == null) "Спасибо! Будем рады видеть вас снова."
-        else "Спасибо! Будем рады видеть вас снова. Поделитесь впечатлением о филиале:"
-        sendOrEditMessage(bot, chatId, text, markup, editPrevious = false, markdown = false)
-    }
-
-    private fun raiseReviewCase(bot: Bot, chatId: Long, order: WorkOrder?, number: Long, rating: Int) {
-        val name = displayName(chatId)
-        val title = "Оценка $rating/5" + (order?.let { " · ${it.productName()}" } ?: "")
-        val brief = buildString {
-            appendLine("Клиент оценил заказ на $rating из 5.")
-            order?.let { appendLine("Заказ: ${it.code} · ${it.productName()}") }
-            appendLine("Клиент: $name · ID $chatId")
-            appendLine("Свяжитесь с клиентом и выясните, что нужно исправить.")
-        }.trim()
-        val record = orders.reviewCase(chatId, title, brief, "review:$number:$rating", order?.contact)
-        val markup = keyboardFactory.managerTicket(chatId, record.dialog, record)
-        if (!inbox.post(bot, chatId, "${record.code} · Нужен разбор оценки $rating/5\n\n$brief\n\n${orderAnchor(record)}", markup)) {
-            metrics.add(Metric.DELIVERY_ERRORS)
-        } else {
-            inbox.received(chatId)
-        }
-        sendOrEditMessage(bot, chatId, "Спасибо, что сказали. Передал руководителю — с вами свяжутся, чтобы всё поправить.",
-            null, editPrevious = false, markdown = false)
-    }
-
     fun configureImportant(bot: Bot, message: Message) {
         if (message.chat.id != operatorChat || message.from?.isBot != false) return
         val thread = message.messageThreadId
@@ -205,7 +126,7 @@ internal class ResponseHandler(
 
     internal val logger = LoggerFactory.getLogger(javaClass)
     internal val keyboardFactory = KeyboardFactory(textProvider, priceListProvider, settings.flows.isNotEmpty(), models.imageService != null,
-        models.select(ModelRole.SMART) != null, catalog.customItems.isNotEmpty())
+        models.select(ModelRole.SMART) != null, catalog.customItems.isNotEmpty(), settings.pickupBranches)
     internal val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     internal companion object {
@@ -231,68 +152,9 @@ internal class ResponseHandler(
         val ORDER_INTENT = Regex("хочу заказать|мне нужно|нужно напечатать|оформите|сделайте|срочно", RegexOption.IGNORE_CASE)
     }
 
-    private val deliveryGuards = Array(64) { Any() }
+    internal val deliveryGuards = Array(64) { Any() }
 
-    private fun deliveryGuard(chat: Long) = deliveryGuards[chat.hashCode() and (deliveryGuards.size - 1)]
-
-    internal fun sendOrEditMessage(
-        bot: Bot,
-        chatId: Long,
-        text: String,
-        replyMarkup: InlineKeyboardMarkup?,
-        editPrevious: Boolean = true,
-        markdown: Boolean = false
-    ): Boolean = synchronized(deliveryGuard(chatId)) {
-        val parse = if (markdown) ParseMode.MARKDOWN else null
-        val session = sessionManager.getSession(chatId)
-        val messageIdToEdit = session.lastBotMessageId?.takeIf {
-            editPrevious && !session.lastBotMessageWasPhoto && it > session.lastClientMessageId
-        }
-
-        var finalMessageId: Long? = null
-
-        if (messageIdToEdit != null) {
-            bot.editMessageText(
-                chatId = ChatId.fromId(chatId),
-                messageId = messageIdToEdit,
-                text = text,
-                replyMarkup = replyMarkup,
-                parseMode = parse
-            ).fold(
-                {
-                    finalMessageId = messageIdToEdit
-                },
-                { error ->
-                    logger.warn("Не удалось отредактировать сообщение $messageIdToEdit: $error. Отправляю новое.")
-                    bot.sendMessage(
-                        chatId = ChatId.fromId(chatId),
-                        text = text,
-                        replyMarkup = replyMarkup,
-                        parseMode = null
-                    ).fold(
-                        { newMessage -> finalMessageId = newMessage.messageId },
-                        { metrics.add(Metric.DELIVERY_ERRORS) }
-                    )
-                }
-            )
-        } else {
-            bot.sendMessage(
-                chatId = ChatId.fromId(chatId),
-                text = text,
-                replyMarkup = replyMarkup,
-                parseMode = parse
-            ).fold(
-                { newMessage -> finalMessageId = newMessage.messageId },
-                { metrics.add(Metric.DELIVERY_ERRORS) }
-            )
-        }
-
-        finalMessageId?.let {
-            sessionManager.updateMessage(chatId, session, it)
-            archiveMessage(chatId, ChatAuthor.BOT, text)
-        }
-        finalMessageId != null
-    }
+    internal fun deliveryGuard(chat: Long) = deliveryGuards[chat.hashCode() and (deliveryGuards.size - 1)]
 
     fun onStartCommand(env: CommandHandlerEnvironment) {
         val chatId = env.message.chat.id
@@ -826,56 +688,6 @@ internal class ResponseHandler(
         }
     }
 
-    private fun archiveClient(message: Message) {
-        if (message.chat.type != "private") return
-        val user = message.from ?: return
-        val name = listOfNotNull(user.firstName, user.lastName).joinToString(" ")
-        rememberAttachment(message.chat.id, message)
-        val content = message.text ?: listOfNotNull(
-            message.document?.let { "Файл: ${it.fileName ?: "документ"}" }
-                ?: if (message.photo.isNullOrEmpty()) "Вложение Telegram" else "Фото",
-            message.caption
-        ).joinToString("\n")
-        archiveMessage(message.chat.id, ChatAuthor.CLIENT, content, ChatClient(message.chat.id, name, user.username.orEmpty()))
-    }
-
-    private fun rememberAttachment(chat: Long, message: Message) {
-        val caption = message.caption.orEmpty()
-        val prototype = message.from?.id == botId && caption.startsWith("Первый визуальный прототип")
-        if (message.from?.id == botId && !prototype) return
-        val file = message.document?.let {
-            com.azarin.typography.desktop.TelegramAttachment(message.messageId, it.fileId, it.fileName ?: "document", "Файл", message.caption.orEmpty())
-        } ?: message.photo?.lastOrNull()?.let {
-            val name = if (prototype) "prototype" else "photo"
-            com.azarin.typography.desktop.TelegramAttachment(message.messageId, it.fileId, "$name-${message.messageId}.jpg",
-                if (prototype) "Прототип" else "Фото", caption)
-        }
-        if (file != null) runCatching {
-            if (attachments.find(orders.scope, chat, message.messageId) == null)
-                attachments.store(orders.scope, chat, file.copy(at = message.date.toLong() * 1000))
-        }
-            .onFailure { journal.warning("Вложения", "Не удалось записать файл в архив.") }
-    }
-
-    internal fun archiveMessage(chatId: Long, author: ChatAuthor, body: String, client: ChatClient? = null) {
-        runCatching { archive.append(chatId, author, body, client) }.onFailure {
-            logger.warn("Не удалось сохранить сообщение в локальную историю.")
-        }
-    }
-
-    internal fun displayName(chatId: Long): String {
-        val profile = archive.profile(chatId)
-        return profile?.preferredName ?: likelyName(profile?.name.orEmpty()) ?: "Клиент"
-    }
-
-    internal fun telegramUsername(chatId: Long): String? =
-        archive.profile(chatId)?.username?.takeIf(String::isNotBlank)?.let { orderContact("@$it") }
-
-    internal fun rememberName(chatId: Long, name: String) {
-        runCatching { archive.rememberName(chatId, name) }.onSuccess { askedName.remove(chatId) }
-            .onFailure { logger.warn("Не удалось сохранить имя для обращения.") }
-    }
-
     private fun showFlow(bot: Bot, chatId: Long, text: String, buttons: InlineKeyboardMarkup) {
         sendOrEditMessage(bot, chatId, text, buttons, markdown = false)
     }
@@ -884,87 +696,5 @@ internal class ResponseHandler(
         return TextHandlerEnvironment(bot, update, message, message.text!!)
     }
 
-    internal fun showMainMenu(bot: Bot, chatId: Long, editPrevious: Boolean = true) {
-        sendArtworkOrText(bot, chatId, ArtworkSlot.HOME, "${settings.shop}\n\n${settings.greeting}",
-            keyboardFactory.buildMainMenu(), editPrevious, markdown = false)
-    }
-
-    internal fun startLlmChat(bot: Bot, chatId: Long) {
-        val session = sessionManager.getSession(chatId)
-        if (session.mode != UserMode.LLM_CHAT) {
-            sessionManager.updateSession(chatId, session.copy(mode = UserMode.LLM_CHAT))
-        }
-        sendArtworkOrText(bot, chatId, ArtworkSlot.AI, "Расскажите, что хотите напечатать или узнать. Можно написать своими словами — я уточню детали и при необходимости соберу заявку.",
-            keyboardFactory.aiChat(), editPrevious = false, markdown = false)
-    }
-
-    private fun picture(slot: ArtworkSlot) = artwork.picture(slot, settings.telegramArtwork[slot])
-
-    internal fun sendArtworkOrText(
-        bot: Bot, chatId: Long, slot: ArtworkSlot, text: String, replyMarkup: InlineKeyboardMarkup?,
-        editPrevious: Boolean = true, markdown: Boolean = false
-    ) {
-        val photo = picture(slot)
-        if (photo == null) sendOrEditMessage(bot, chatId, text, replyMarkup, editPrevious, markdown)
-        else sendPhotoMessage(bot, chatId, slot, text, replyMarkup, markdown, photo)
-    }
-
-    internal fun sendEstimate(bot: Bot, record: WorkOrder, raw: String, source: String): Boolean {
-        val price = rubleEstimate(raw) ?: return false
-        val text = "${record.code}. Ориентировочная стоимость заказа: $price ₽."
-        if (!bot.sendMessage(ChatId.fromId(record.client), text).fold({ true }, { false })) {
-            metrics.add(Metric.DELIVERY_ERRORS)
-            return false
-        }
-        orders.recordEstimate(record.number, price, source)
-        archiveMessage(record.client, ChatAuthor.BOT, text)
-        return true
-    }
-
-    private fun sendOrderNotice(bot: Bot, order: WorkOrder, text: String): Boolean {
-        val slot = when (order.status) {
-            OrderStatus.CONFIRMED -> ArtworkSlot.CONFIRMED
-            OrderStatus.PRODUCTION -> ArtworkSlot.PRODUCTION
-            OrderStatus.READY -> ArtworkSlot.READY
-            OrderStatus.COMPLETED -> ArtworkSlot.COMPLETED
-            OrderStatus.CANCELLED -> ArtworkSlot.CANCELLED
-            else -> null
-        }
-        val destination = ChatId.fromId(order.client)
-        val photo = slot?.takeIf { text.length <= 1024 }?.let(::picture)
-        if (photo != null && bot.sendPhoto(destination, TelegramFile.ByByteArray(photo.bytes, photo.filename), caption = text)
-                .first?.body()?.result != null) return true
-        return bot.sendMessage(destination, text).fold({ true }, { false })
-    }
-
-    internal fun sendPhotoMessage(
-        bot: Bot,
-        chatId: Long,
-        artworkSlot: ArtworkSlot,
-        text: String,
-        replyMarkup: InlineKeyboardMarkup?,
-        markdown: Boolean = false,
-        photo: com.azarin.typography.desktop.TelegramPicture? = picture(artworkSlot)
-    ) {
-        val session = sessionManager.getSession(chatId)
-        if (photo != null) {
-            val fitsCaption = text.length <= 1024
-            var photoId: Long? = null
-            bot.sendPhoto(
-                chatId = ChatId.fromId(chatId),
-                photo = TelegramFile.ByByteArray(photo.bytes, photo.filename),
-                caption = text.takeIf { fitsCaption },
-                replyMarkup = replyMarkup.takeIf { fitsCaption },
-                parseMode = ParseMode.MARKDOWN.takeIf { markdown }
-            ).fold({ photoId = it?.result?.messageId }, {})
-            val sentId = photoId
-            if (sentId != null && fitsCaption) {
-                sessionManager.updateMessage(chatId, session, sentId, photo = true)
-                archiveMessage(chatId, ChatAuthor.BOT, text)
-                return
-            }
-        }
-        sendOrEditMessage(bot, chatId, text, replyMarkup, editPrevious = false, markdown = markdown)
-    }
-
+    internal fun picture(slot: ArtworkSlot) = artwork.picture(slot, settings.telegramArtwork[slot])
 }

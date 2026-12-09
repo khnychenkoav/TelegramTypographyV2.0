@@ -29,6 +29,13 @@ internal class ChatsPanel(
     }
     private val title = label("Диалог", 18f, true)
     private val files = action("Вложения") { list.selectedValue?.let { openFiles(this, it.chatId) } }
+    private val copyDialog = action("Копировать") {
+        val text = history.text
+        if (text.isNotBlank()) {
+            java.awt.Toolkit.getDefaultToolkit().systemClipboard.setContents(java.awt.datatransfer.StringSelection(text), null)
+            feedback.text = "Переписка скопирована в буфер обмена."
+        }
+    }
     private val composer = area("", 3).apply { accessibleContext.accessibleName = "Ответ клиенту" }
     private val feedback = label("Выберите клиента, чтобы ответить.", 13f, color = muted)
     private val sendButton = action("Отправить", true) { sendReply() }
@@ -69,7 +76,7 @@ internal class ChatsPanel(
             preferredSize = Dimension(245, 390)
         }
         val right = JPanel(BorderLayout(0, 10)).apply {
-            add(row(title, files), BorderLayout.NORTH)
+            add(row(title, files, copyDialog), BorderLayout.NORTH)
             add(framedScroll(history), BorderLayout.CENTER)
             add(JPanel(BorderLayout(0, 7)).apply {
                 isOpaque = false
@@ -213,7 +220,11 @@ internal class ChatsPanel(
                 data.first.forEach { message ->
                     val header = SimpleAttributeSet().apply {
                         StyleConstants.setBold(this, true)
-                        StyleConstants.setForeground(this, if (message.author == ChatAuthor.OPERATOR) accent else muted)
+                        StyleConstants.setForeground(this, when (message.author) {
+                            ChatAuthor.OPERATOR -> accent
+                            ChatAuthor.CLIENT -> java.awt.Color(0x28567a)
+                            ChatAuthor.BOT -> muted
+                        })
                     }
                     val meta = "${time.format(Instant.ofEpochMilli(message.utc))} · ${(message.managerName ?: message.author.label)}\n"
                     document.insertString(document.length, meta, header)

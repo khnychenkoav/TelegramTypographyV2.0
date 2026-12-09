@@ -139,17 +139,25 @@ class HttpModelService(
     }
 
     private fun complete(messages: List<Pair<String, String>>, image: Boolean = false, onUsage: (TokenUsage) -> Unit): String {
+        val modelLower = settings.model.lowercase()
+        val isReasoningModel = (settings.provider == Provider.OPENAI && modelLower.startsWith("o")) ||
+            "reasoning" in modelLower || "thinking" in modelLower
         val payload = buildJsonObject {
             put("model", settings.model)
             put("stream", false)
             if (settings.builtIn) {
-                put("max_tokens", if (privacyVerdict) 8 else 512)
+                val limit = if (privacyVerdict) 8 else settings.maxTokens.takeIf { it > 0 } ?: 512
+                put("max_tokens", limit)
                 if (privacyVerdict) put("temperature", 0)
+                else settings.temperature?.let { put("temperature", it) }
                 putJsonObject("chat_template_kwargs") { put("enable_thinking", false) }
-            } else if (settings.provider == Provider.OPENAI && settings.model.startsWith("o")) {
-                put("max_completion_tokens", 700)
+            } else if (settings.provider == Provider.OPENAI && modelLower.startsWith("o")) {
+                put("max_completion_tokens", settings.maxTokens.takeIf { it > 0 } ?: 1400)
             } else {
-                put("max_tokens", 700)
+                put("max_tokens", settings.maxTokens.takeIf { it > 0 } ?: 1400)
+                if (!image && !isReasoningModel) {
+                    put("temperature", settings.temperature ?: 0.3)
+                }
             }
             if (image) put("function_call", "auto")
             putJsonArray("messages") {
@@ -164,10 +172,33 @@ class HttpModelService(
                 .POST(HttpRequest.BodyPublishers.ofString(payload.toString())).build()
             sendJson(request)
         }
-        val content = response["choices"]?.jsonArray?.firstOrNull()
-            ?.jsonObject?.get("message")?.jsonObject?.get("content")?.jsonPrimitive?.contentOrNull
-        recordUsage(response, messages.sumOf { it.second.length } + content.orEmpty().length, onUsage)
-        return content?.trim()?.takeIf(String::isNotEmpty) ?: error("Модель вернула пустой ответ.")
+        val messageObj = response["choices"]?.jsonArray?.firstOrNull()?.jsonObject?.get("message")?.jsonObject
+        val rawContent = extractMessageText(messageObj?.get("content"))
+            ?.takeIf(String::isNotBlank)
+            ?: messageObj?.get("reasoning_content")?.jsonPrimitive?.contentOrNull
+        recordUsage(response, messages.sumOf { it.second.length } + rawContent.orEmpty().length, onUsage)
+        return rawContent?.trim()?.takeIf(String::isNotEmpty) ?: error("Модель вернула пустой ответ.")
+    }
+
+    private fun extractMessageText(element: JsonElement?): String? = when (element) {
+        is JsonPrimitive -> element.contentOrNull
+        is JsonArray -> element.mapNotNull { part ->
+            (part as? JsonObject)?.get("text")?.jsonPrimitive?.contentOrNull
+                ?: (part as? JsonPrimitive)?.contentOrNull
+        }.joinToString("").takeIf(String::isNotBlank)
+        else -> null
+    }
+
+    fun listModels(): List<String> {
+        val response = withBearer { token ->
+            val req = request("$base/models", token, 20).GET().build()
+            sendJson(req)
+        }
+        val items = response["data"] as? JsonArray ?: response["models"] as? JsonArray ?: return emptyList()
+        return items.mapNotNull { item ->
+            val obj = item as? JsonObject ?: return@mapNotNull null
+            obj["id"]?.jsonPrimitive?.contentOrNull ?: obj["name"]?.jsonPrimitive?.contentOrNull
+        }.distinct().sorted()
     }
 
     private fun recordUsage(response: JsonObject, chars: Int, callback: (TokenUsage) -> Unit) {

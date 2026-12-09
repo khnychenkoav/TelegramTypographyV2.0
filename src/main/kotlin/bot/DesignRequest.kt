@@ -22,10 +22,27 @@ internal val designBriefInstructions = """
 """.trimIndent()
 
 internal fun visualPrompt(answer: String?, request: String, context: List<String>): String {
-    val result = answer?.trim()?.removePrefix("```json")?.removePrefix("```")?.removeSuffix("```")?.trim()
-    val parsed = runCatching { Json.parseToJsonElement(result.orEmpty()).jsonObject["prompt"]?.jsonPrimitive?.contentOrNull }.getOrNull()
+    val cleaned = answer.orEmpty().replace(Regex("""(?is)<(?:think|reasoning)>.*?(?:</(?:think|reasoning)>|$)"""), "").trim()
+    val starts = Regex("""\{\s*"prompt"\s*:""").findAll(cleaned).take(8).map { it.range.first }.toList()
+    var parsed: String? = null
+    for (start in starts) {
+        val objectText = AiReply.extractJsonObject(cleaned, start) ?: break
+        val candidate = runCatching {
+            Json.parseToJsonElement(objectText).jsonObject["prompt"]?.jsonPrimitive?.contentOrNull
+        }.getOrNull()
+        if (!candidate.isNullOrBlank()) {
+            parsed = candidate
+            break
+        }
+    }
+    if (parsed == null) {
+        val bare = cleaned.removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
+        parsed = runCatching {
+            Json.parseToJsonElement(bare).jsonObject["prompt"]?.jsonPrimitive?.contentOrNull
+        }.getOrNull()
+    }
     val details = parsed?.let(::plainAiText)?.let(::redactLookupData)?.take(1200)?.takeIf { it.isNotBlank() }
     if (details != null) return details
-    val brief = (context.take(2) + context.takeLast(8) + request).distinct().joinToString(" ").let(::redactLookupData).take(1100)
+    val brief = (context.take(3) + context.takeLast(8) + request).distinct().joinToString(" ").let(::redactLookupData).take(1100)
     return "Первый визуальный прототип для печати по запросу: $brief. Придумай уместную композицию, подбери согласованную палитру и стиль. Одна цельная иллюстрация на нейтральном фоне. Текст только по запросу."
 }

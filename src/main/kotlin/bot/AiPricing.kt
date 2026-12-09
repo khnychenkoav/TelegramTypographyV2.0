@@ -53,7 +53,9 @@ internal class AiPricing(
         val fields = com.azarin.typography.utils.TextProvider("messages_ru.properties")
         lists.allMaterials.forEach { (key, value) ->
             val title = fields.get("material.$key").takeUnless { it.startsWith("[") } ?: key
-            appendLine("cutting/cutting_and_printing | $key | $title | $value ₽/м² материала${if (lists.provisionalMaterial(key)) " (ориентир)" else ""}")
+            val role = if (key.contains("film") || key.contains("scotch")) "material_check/cutting" else "cutting/cutting_and_printing"
+            val note = if (key.contains("film")) " (в прайсе только стоимость материала; отдельного тарифа печати на плёнке нет — итог подтвердит менеджер)" else ""
+            appendLine("$role | $key | $title | ${money(BigDecimal.valueOf(value))} ₽/м² материала${if (lists.provisionalMaterial(key)) " (ориентир)" else ""}$note")
         }
         catalog.rows().filter { it.document == "operations" }.forEach {
             val rate = if ("prices_by_material" in it.path && it.value.toDoubleOrNull() == 0.0) "тариф не задан" else "${it.value} ${it.unit}"
@@ -159,6 +161,78 @@ internal class AiPricing(
             basis = "Расчёт по площади печати на бумаге. Отделка и минимальный заказ уточняются отдельно.")))
     }
 
+    fun knownCatalogRates(): Set<String> = buildSet {
+        fun addDouble(value: Double?) {
+            if (value != null && value.isFinite() && value > 0) add(money(BigDecimal.valueOf(value)))
+        }
+        lists.products.badges.types.orEmpty().values.flatten().forEach { addDouble(it.pricePerItem) }
+        lists.products.digitalPrinting.paperType.orEmpty().values.forEach { tiers ->
+            tiers.oneSided.forEach { addDouble(it.pricePerItem) }
+            tiers.twoSided.forEach { addDouble(it.pricePerItem) }
+        }
+        lists.allMaterials.values.forEach(::addDouble)
+        addDouble(lists.operations.generalRules.minOrderOneMachine)
+        addDouble(lists.operations.generalRules.minOrderMultiMachine)
+        lists.operations.cutting.plotternaya?.pricePerMeter?.let(::addDouble)
+        lists.operations.cutting.frezernaya.pricesByMaterial.orEmpty().values.flatten().forEach { addDouble(it.price) }
+        lists.operations.printing.uvFlatbed.prices.values.forEach(::addDouble)
+        custom.values.forEach { add(it.price) }
+        pricedFlows.values.forEach { flow ->
+            flow.price?.base?.takeIf(String::isNotBlank)?.let(::add)
+            flow.price?.perUnit?.takeIf(String::isNotBlank)?.let(::add)
+        }
+    }
+
+    fun inspectForModel(lines: List<PricingLine>): Pair<String, Set<String>> {
+        val verifiedAmounts = mutableSetOf<String>()
+        val entries = lines.take(8).map { line ->
+            if (line.type == "material_check") {
+                val width = dimension(line.width_mm)
+                val height = dimension(line.height_mm)
+                val qty = line.quantity?.let(::number)?.let { runCatching { it.intValueExact() }.getOrNull() }
+                val rate = materialRate(line.code)
+                if (width != null && height != null && qty != null && rate != null) {
+                    val area = materialArea(width, height, qty).setScale(2, RoundingMode.HALF_UP)
+                        .stripTrailingZeros().toPlainString().replace('.', ',')
+                    val cost = materialCost(line.code, width, height, qty)
+                    val rateStr = money(BigDecimal.valueOf(rate))
+                    verifiedAmounts += rateStr
+                    cost?.let(verifiedAmounts::add)
+                    buildJsonObject {
+                        put("code", line.code)
+                        put("calculated", true)
+                        put("material_only", true)
+                        put("area_sqm", area)
+                        put("rate_rub_per_sqm", rateStr)
+                        cost?.let { put("material_cost_rub", it) }
+                        put("note", "В прайсе указана только стоимость материала (${rateStr} ₽/м²). Итоговую стоимость с печатью подтвердит менеджер.")
+                    }
+                } else {
+                    buildJsonObject {
+                        put("code", line.code)
+                        put("calculated", false)
+                        put("note", "Недостаточно данных или материал не найден в прайсе.")
+                    }
+                }
+            } else {
+                val single = quote(listOf(line))
+                single.completeAmount?.let(verifiedAmounts::add)
+                buildJsonObject {
+                    put("type", line.type)
+                    put("code", line.code)
+                    put("calculated", single.calculated)
+                    single.completeAmount?.let { put("total_rub", it) }
+                    put("details", single.text)
+                }
+            }
+        }
+        val payload = buildJsonObject {
+            put("price_check", true)
+            putJsonArray("results") { entries.forEach(::add) }
+        }.toString()
+        return payload to verifiedAmounts
+    }
+
     fun quote(lines: List<PricingLine>): PricingResult {
         if (lines.isEmpty()) return PricingResult("", false)
         val results = lines.take(8).map(::calculate)
@@ -200,6 +274,20 @@ internal class AiPricing(
                 reference(line, Line("${flow.name}: ${money(amount)} ₽ по настроенному сценарию.", amount))
             }
             "badge", "digital_printing", "cutting", "cutting_and_printing" -> standard(line)
+            "material_check" -> {
+                val width = dimension(line.width_mm)
+                val height = dimension(line.height_mm)
+                val qty = line.quantity?.let(::number)?.let { runCatching { it.intValueExact() }.getOrNull() }
+                val rate = materialRate(line.code)
+                if (width != null && height != null && qty != null && rate != null) {
+                    val area = materialArea(width, height, qty).setScale(2, RoundingMode.HALF_UP)
+                        .stripTrailingZeros().toPlainString().replace('.', ',')
+                    val cost = materialCost(line.code, width, height, qty)
+                    Line("Материал ${line.code}: около $area м² × ${money(BigDecimal.valueOf(rate))} ₽/м² ≈ $cost ₽ (только материал, итоговую стоимость печати подтвердит менеджер).")
+                } else {
+                    Line("Для проверки материала укажите код материала, размеры в мм и тираж.")
+                }
+            }
             else -> Line("Для этой услуги нужна подходящая позиция из прайса.")
         }
     }

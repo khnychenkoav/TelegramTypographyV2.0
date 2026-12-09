@@ -186,6 +186,7 @@ internal class DesktopWindow(private val files: AppFiles) {
             }
         }
     }
+    private val sandbox = AiSandboxPanel({ settings() }, { prices.value() }, modelLibrary)
     private val modelPage = JTabbedPane().apply {
         addTab("Роли и резерв", pageScroll(pageBody(
             split(fast.panel, smart.panel),
@@ -195,6 +196,7 @@ internal class DesktopWindow(private val files: AppFiles) {
                     "Сложных запросов на клиента в сутки" to expertLimit),
                 note("Пакет защиты нужен только для зарубежного облака и необязателен. После исчерпания лимита бот перестаёт повышать роль консультации до экспертной."))
         )))
+        addTab("Песочница ИИ", sandbox)
         addTab("Локальная библиотека", LocalModelLibraryPanel(modelLibrary, cudaAddon) {
             fast.refreshLocalModels()
             smart.refreshLocalModels()
@@ -202,12 +204,9 @@ internal class DesktopWindow(private val files: AppFiles) {
         })
     }
     private val artworkEditor = ArtworkEditor(TelegramArtwork(files.directory), saved.telegramArtwork)
+    private val branchesEditor = PickupBranchesEditor(saved.pickupBranches)
     private val images = ModelEditor("Генератор изображений", saved.image, imageProviders, "Проверить генерацию", test = ::testImage)
-    private val live = label("Подключите Telegram, чтобы начать.", 15f)
-    private val users = label("0", 25f, true)
-    private val values = Metric.entries.associateWith { label("0", 17f, true) }
-    private val queue = label("0", 17f, true)
-    private val average = label("—", 17f, true)
+    private val overviewPanel = OverviewPanel()
     private val saveButton = action("Сохранить") { save() }
     private val startButton = action("Запустить бота", true) { start() }
     private val stopButton = action("Остановить") {
@@ -302,7 +301,7 @@ internal class DesktopWindow(private val files: AppFiles) {
         }
         val entries = listOf(
             Page("Аналитика", "Расход моделей и контекст", "Последние 24 часа, 7 и 30 дней. Оценочные токены показаны отдельно.", analytics),
-            Page("Обзор", "Работа бота", "Состояние Telegram и показатели с первого запуска на этом компьютере.", overview()),
+            Page("Обзор", "Работа бота", "Состояние Telegram и показатели с первого запуска на этом компьютере.", overviewPanel.panel),
             Page("Telegram", "Подключение Telegram", "Проверьте токен, затем укажите чат, куда должны приходить заявки.", telegram()),
             Page("Модели", "Модели ИИ", "Выберите модели для двух ролей и настройте, что делать при сбое облака.", modelPage),
             Page("Изображения", "Генерация изображений", "Подключите отдельную модель для кнопки «Придумать дизайн» в Telegram.",
@@ -416,29 +415,6 @@ internal class DesktopWindow(private val files: AppFiles) {
         }), BorderLayout.EAST)
     }
 
-    private fun overview(): JPanel {
-        val highlights = JPanel(GridLayout(1, 4, 12, 0)).apply {
-            isOpaque = false
-            add(metricCard("Пользователи", users, BrandIcon.SHOP))
-            add(metricCard(Metric.MESSAGES.label, values.getValue(Metric.MESSAGES), BrandIcon.CHAT))
-            add(metricCard(Metric.QUOTES.label, values.getValue(Metric.QUOTES), BrandIcon.PRICE))
-            add(metricCard(Metric.ORDERS.label, values.getValue(Metric.ORDERS), BrandIcon.ORDERS))
-        }
-        val list = JPanel(GridLayout(0, 2, 20, 10)).apply {
-            isOpaque = false
-            fun item(name: String, value: JLabel) = JPanel(BorderLayout(8, 0)).apply {
-                isOpaque = false
-                add(label(name), BorderLayout.CENTER)
-                add(value, BorderLayout.EAST)
-            }
-            listOf(Metric.FAQ, Metric.CLICKS, Metric.OPERATOR, Metric.DELIVERY_ERRORS, Metric.FAST,
-                Metric.SMART, Metric.AI_ERRORS).forEach { add(item(it.label, values.getValue(it))) }
-            add(item("В очереди или обработке", queue))
-            add(item("Средний ответ ИИ", average))
-        }
-        return pageBody(card(live), highlights, card(list))
-    }
-
     private fun telegram() = pageBody(card(
         label("Доступ к боту", 19f, true), Box.createVerticalStrut(9),
         fields("Токен от @BotFather" to token),
@@ -482,6 +458,7 @@ internal class DesktopWindow(private val files: AppFiles) {
         addTab("Тексты", pageScroll(pageBody(card(fields("Название типографии" to shop, "Приветствие" to scroll(greeting),
             "Адреса, график и способы связи" to scroll(contacts), "Требования к макету" to scroll(requirements),
             "Дополнительные инструкции для моделей ИИ" to scroll(instructions))))))
+        addTab("Точки выдачи", branchesEditor)
         addTab("Картинки Telegram", pageScroll(pageBody(card(artworkEditor))))
     }
 
@@ -495,7 +472,7 @@ internal class DesktopWindow(private val files: AppFiles) {
         fast.value(), smart.value(), faqs.value(), flows.value(), originalFaqs.isSelected, images.value(), telegramArtwork = artworkEditor.value(),
         allowCloudText = cloud.isSelected, fallbackToLocal = localFallback.isSelected, fallbackLocalProfile = fallbackProfile.value(),
         advertisingEnabled = advertisingEnabled.isSelected, dailyExpertRequests = expertLimit.value as Int,
-        dailyImages = imageLimit.value as Int).also { it.validate() }
+        dailyImages = imageLimit.value as Int, pickupBranches = branchesEditor.value()).also { it.validate() }
 
     private fun save() {
         val settings = check { settings() } ?: return
@@ -524,7 +501,7 @@ internal class DesktopWindow(private val files: AppFiles) {
     }
 
     private fun testModel(settings: ModelSettings) {
-        background("Проверяю подключение к модели…", "Модель ответила на тестовый запрос.") {
+        background("Проверяю подключение к модели…", "") {
             settings.validate()
             require(settings.provider != Provider.OFF) { "Выберите провайдера." }
             val local = if (settings.provider == Provider.BUNDLED) BundledAi.open(settings, modelLibrary) {
@@ -532,11 +509,18 @@ internal class DesktopWindow(private val files: AppFiles) {
             } else null
             local.use {
                 val effective = local?.settings ?: settings
-                runBlocking {
+                val started = System.nanoTime()
+                val reply = runBlocking {
                     HttpModelService(effective) { runtime.journal.modelAttempt("Проверка модели", it) }
                         .generateWithHistory("Ответь словом «Готово».", emptyList(), "Проверка связи.")
                 }
+                val ms = (System.nanoTime() - started) / 1_000_000
+                reply.take(80) to ms
             }
+        }.whenDone { (reply, ms) ->
+            val msg = "Модель ответила за %.1f с: «%s»".format(ms / 1000.0, reply.replace('\n', ' '))
+            status(msg)
+            runtime.journal.info("Панель", msg)
         }
     }
 
@@ -601,21 +585,15 @@ internal class DesktopWindow(private val files: AppFiles) {
         stopButton.isEnabled = running && !busy
         saveButton.isEnabled = !busy
         fun metric(key: Metric) = if (runtime.startedAt == null) worker?.metrics?.get(key.name) ?: runtime.metrics[key] else runtime.metrics[key]
-        users.text = (worker?.users?.takeIf { runtime.startedAt == null } ?: runtime.users.count()).toString()
-        values.forEach { (key, value) -> value.text = metric(key).toString() }
-        queue.text = (worker?.pending?.takeIf { runtime.startedAt == null } ?: runtime.metrics.pending.get()).toString()
-        val completed = metric(Metric.FAST) + metric(Metric.SMART)
-        average.text = if (completed == 0L) "—" else "%.1f с".format(metric(Metric.AI_TOTAL_MS) / completed / 1000.0)
-        val time = DateTimeFormatter.ofPattern("dd.MM HH:mm:ss").withZone(ZoneId.systemDefault())
-        live.text = when {
-            issue.isNotEmpty() -> issue
-            !running -> "Заполните подключение Telegram и нажмите «Запустить бота»."
-            else -> {
-                val minutes = Duration.between(started, Instant.now()).toMinutes()
-                val update = (runtime.lastUpdate ?: worker?.lastUpdate?.let(Instant::ofEpochMilli))?.let { time.format(it) } ?: "ожидается"
-                "В работе ${minutes / 60} ч ${minutes % 60} мин    ·    Последнее обновление: $update"
-            }
-        }
+        overviewPanel.update(
+            running = running,
+            started = started,
+            lastUpdate = runtime.lastUpdate ?: worker?.lastUpdate?.let(Instant::ofEpochMilli),
+            issue = issue,
+            userCount = worker?.users?.takeIf { runtime.startedAt == null } ?: runtime.users.count(),
+            pendingCount = worker?.pending?.takeIf { runtime.startedAt == null } ?: runtime.metrics.pending.get(),
+            metric = ::metric
+        )
         if (++firstTick % 15 == 0) flushMetrics()
     }
 

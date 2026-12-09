@@ -15,8 +15,8 @@ import com.azarin.typography.desktop.Metric
 import com.azarin.typography.desktop.diagnosticReason
 import com.azarin.typography.services.ModelRole
 
-private val imageRevision = Regex("""(?iuU)\b(?:передел|измен|исправ|добав|убери|убрать|в центр|на фон|подпись|надпис|цвет|стил|композиц|икр|банк|рыб|новогод|постер|макет|картин|прототип|изображ|логотип)\p{L}*""")
-private val notImageRevision = Regex("""(?iu)\b(?:цена|цены|цену|стоимост|тираж|заказ|менеджер|оплат|достав|срок|статус)\p{L}*""")
+private val imageRevision = Regex("""(?iuU)\b(?:передел|измен|исправ|добав|убери|убрать|в центр|на фон|подпись|надпис|цвет|стил|композиц|постер|макет|картин|прототип|изображ|логотип|эскиз|шрифт|обложк|открытк|иллюстрац)\p{L}*""")
+private val notImageRevision = Regex("""(?iu)\b(?:цена|цены|цену|стоимост|тираж|заказ|менеджер|оплат|достав|срок|статус|бумаг|пленк|плёнк|ламинац)\p{L}*""")
 
 internal fun looksLikeImageRevision(text: String): Boolean =
     imageRevision.containsMatchIn(text) && !notImageRevision.containsMatchIn(text)
@@ -27,8 +27,8 @@ internal fun ResponseHandler.startImageGeneration(bot: Bot, chatId: Long) {
         return
     }
     sessionManager.updateSession(chatId, sessionManager.getSession(chatId).copy(mode = UserMode.AWAITING_IMAGE_GENERATION_PROMPT))
-    sendArtworkOrText(bot, chatId, ArtworkSlot.DESIGN, textProvider.get("image_gen.prompt"),
-        keyboardFactory.buildBackToMainMenuKeyboard(), editPrevious = false)
+    sendArtworkOrText(bot, chatId, ArtworkSlot.DESIGN, plainAiText(textProvider.get("image_gen.prompt")),
+        keyboardFactory.buildBackToMainMenuKeyboard(), editPrevious = false, markdown = false)
 }
 
 private fun ResponseHandler.noImageProvider(bot: Bot, chatId: Long) {
@@ -46,15 +46,19 @@ internal fun ResponseHandler.requestDesign(bot: Bot, chatId: Long, text: String)
         return
     }
     val session = sessionManager.getSession(chatId)
-    val archived = archive.read(chatId, 20).first
+    val archived = archive.read(chatId, 24).first
         .filter { it.author == ChatAuthor.CLIENT && it.utc >= session.contextClearedAt }
         .map { it.text }
         .filterNot { it.trim() == text.trim() }
-    val context = (archived + synchronized(session.conversationHistory) { session.conversationHistory.map { it.first } })
-        .distinct()
+    val dialogTurns = synchronized(session.conversationHistory) { session.conversationHistory.toList() }
+    val context = (archived + dialogTurns.map { it.first }).distinct()
     val request = redactLookupData(text.take(1200))
-    val earlier = (context.take(2) + context.takeLast(10)).distinct()
+    val earlier = (context.take(3) + context.takeLast(10)).distinct()
         .filterNot { it.startsWith("/") }.map { redactLookupData(it).take(450) }
+    val assistantSummary = dialogTurns.takeLast(4).mapNotNull { (_, botReply) ->
+        botReply.takeIf { it.isNotBlank() && !it.startsWith("Отправил первый визуальный") }
+            ?.let { redactLookupData(it).take(350) }
+    }
     val project = ProjectFacts.read(text, context.takeLast(16))
     val material = when (project.material) {
         MaterialChoice.FILM -> "самоклеящаяся пленка"
@@ -65,6 +69,7 @@ internal fun ResponseHandler.requestDesign(bot: Bot, chatId: Long, text: String)
     val facts = listOfNotNull(
         project.product?.let { "Изделие: ${it.title}" },
         project.quantity?.let { "Тираж: $it" },
+        project.format()?.first?.let { "Формат: $it" },
         material?.let { "Материал: $it" },
         project.budget?.let { "Бюджет: $it ₽" }
     ).joinToString("\n")
@@ -77,7 +82,8 @@ internal fun ResponseHandler.requestDesign(bot: Bot, chatId: Long, text: String)
     }
     val prompt = designBriefInstructions +
         (if (facts.isNotBlank()) "\n\nФакты проекта:\n$facts" else "") +
-        earlier.takeIf(List<String>::isNotEmpty)?.joinToString("\n", "\n\nНедавние уточнения клиента:\n").orEmpty()
+        earlier.takeIf(List<String>::isNotEmpty)?.joinToString("\n", "\n\nСообщения клиента по проекту:\n").orEmpty() +
+        assistantSummary.takeIf(List<String>::isNotEmpty)?.joinToString("\n", "\n\nСогласованные детали из ответов консультанта:\n").orEmpty()
     val accepted = jobQueue.submit(LlmJob(chatId, prompt, emptyList(), request, ModelRole.SMART,
         isCurrent = { sessionManager.getSession(chatId).let {
             it.lastClientMessageId == session.lastClientMessageId && it.contextClearedAt == session.contextClearedAt

@@ -4,6 +4,8 @@ import com.github.kotlintelegrambot.entities.InlineKeyboardMarkup
 import com.github.kotlintelegrambot.entities.keyboard.InlineKeyboardButton
 import com.azarin.typography.calculation.PriceListProvider
 import com.azarin.typography.desktop.OrderFlow
+import com.azarin.typography.desktop.PickupBranchConfig
+import com.azarin.typography.desktop.defaultPickupBranches
 import com.azarin.typography.utils.TextProvider
 
 class KeyboardFactory(
@@ -12,7 +14,8 @@ class KeyboardFactory(
     private val hasFlows: Boolean,
     private val hasImages: Boolean,
     private val hasAi: Boolean,
-    private val hasCustomPrices: Boolean = false
+    private val hasCustomPrices: Boolean = false,
+    private val branches: List<PickupBranchConfig> = defaultPickupBranches()
 ) {
 
     companion object {
@@ -137,7 +140,7 @@ class KeyboardFactory(
     })
 
     fun pickupBranches(): InlineKeyboardMarkup = InlineKeyboardMarkup.create(buttons = buildList {
-        PickupBranch.entries.chunked(2).forEach { row ->
+        branches.ifEmpty { defaultPickupBranches() }.chunked(2).forEach { row ->
             add(row.map { InlineKeyboardButton.CallbackData(it.label, "order:branch:${it.id}") })
         }
         add(listOf(InlineKeyboardButton.CallbackData("‹ Главное меню", BACK_TO_MAIN_MENU_CALLBACK)))
