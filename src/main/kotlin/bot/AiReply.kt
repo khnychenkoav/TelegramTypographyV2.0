@@ -19,11 +19,20 @@ internal data class PricingOption(val label: String, val lines: List<PricingLine
 
 internal data class PrototypeRequest(val prompt: String)
 
+internal data class CartAction(
+    val action: String,
+    val index: Int? = null,
+    val product: String = "",
+    val quantity: String = "",
+    val details: String = ""
+)
+
 internal data class AiReply(
     val text: String, val order: AiOrderDraft? = null,
     val handoff: String? = null, val preferredName: String? = null, val pricing: List<PricingLine>? = null,
     val options: List<PricingOption> = emptyList(), val lookup: LookupRequest? = null,
     val checkPrice: List<PricingLine>? = null, val prototype: PrototypeRequest? = null,
+    val cart: CartAction? = null,
     val malformed: Boolean = false
 ) {
     fun auditDetails(): String = buildList {
@@ -45,6 +54,7 @@ internal data class AiReply(
         }
         if (options.isNotEmpty()) add("Предложила варианты: " + options.joinToString { it.label })
         prototype?.let { add("Запросила генерацию прототипа:\n${it.prompt}") }
+        cart?.let { add("Изменение корзины: ${it.action} ${it.product}".trim()) }
         order?.let { add("Предложила " + (if (it.revision != null) "изменить заявку" else "создать черновик") + ":\n" + it.summary()) }
         lookup?.let { add("Запросила поиск: " + if (it.type == "orders") "заказы" else "переписка") }
         handoff?.let { add("Предложила менеджера: $it") }
@@ -54,7 +64,7 @@ internal data class AiReply(
     companion object {
         fun read(answer: String): AiReply {
             val trimmed = hiddenThought.replace(answer.take(24_000), "").trim()
-            val starts = Regex("""\{\s*"(?:reply|pricing|check_price|prototype|order|lookup|handoff|preferred_name)"\s*:""")
+            val starts = Regex("""\{\s*"(?:reply|pricing|check_price|prototype|cart|order|lookup|handoff|preferred_name)"\s*:""")
                 .findAll(trimmed).take(16).map { it.range.first }.toList()
             var parsed: JsonObject? = null
             for (start in starts) {
@@ -89,9 +99,21 @@ internal data class AiReply(
             val checkLines = AiPricing.readLines(parsed["check_price"])?.takeIf(List<PricingLine>::isNotEmpty)
             val prototype = (parsed["prototype"] as? JsonObject)?.text("prompt", 1200)
                 ?.takeIf(String::isNotBlank)?.let(::PrototypeRequest)
+            val cart = (parsed["cart"] as? JsonObject)?.let { obj ->
+                val act = obj.text("action", 20).lowercase()
+                if (act in setOf("add", "replace", "remove", "clear", "show")) {
+                    CartAction(
+                        action = act,
+                        index = (obj["index"] as? JsonPrimitive)?.intOrNull,
+                        product = obj.text("product", 140),
+                        quantity = obj.text("quantity", 100),
+                        details = obj.text("details", 1000)
+                    )
+                } else null
+            }
             val malformed = message.isBlank() && order == null && reason == null && name == null &&
-                lines.isNullOrEmpty() && options.isEmpty() && lookup == null && checkLines.isNullOrEmpty() && prototype == null
-            return AiReply(message, order, reason, name, lines, options, lookup, checkLines, prototype, malformed)
+                lines.isNullOrEmpty() && options.isEmpty() && lookup == null && checkLines.isNullOrEmpty() && prototype == null && cart == null
+            return AiReply(message, order, reason, name, lines, options, lookup, checkLines, prototype, cart, malformed)
         }
 
         internal fun extractJsonObject(text: String, start: Int): String? {

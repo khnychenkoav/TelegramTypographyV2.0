@@ -126,7 +126,20 @@ internal class AiSandboxPanel(
                     val service = HttpModelService(local?.settings ?: chosen)
                     val checkedAmounts = mutableSetOf<String>()
                     val traces = mutableListOf<String>()
-                    var raw = runBlocking { service.generateWithHistory(systemPrompt, snapshotHistory, text, onUsage) }
+                    var raw = runBlocking {
+                        runCatching {
+                            val liveBuf = StringBuilder()
+                            service.generateStreaming(systemPrompt, snapshotHistory, text, onDelta = { delta ->
+                                liveBuf.append(delta)
+                                val preview = liveBuf.toString().trimStart()
+                                if (!preview.startsWith('{') && liveBuf.length % 12 < delta.length) {
+                                    SwingUtilities.invokeLater { statusLabel.text = "Печатает… (${liveBuf.length} симв.)" }
+                                }
+                            }, onUsage = onUsage)
+                        }.getOrElse {
+                            service.generateWithHistory(systemPrompt, snapshotHistory, text, onUsage)
+                        }
+                    }
                     var parsed = AiReply.read(raw)
                     if (parsed.checkPrice != null) {
                         val (json, verified) = pricing.inspectForModel(parsed.checkPrice!!)

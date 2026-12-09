@@ -52,7 +52,7 @@ internal fun isCorruptedAnswer(text: String): Boolean = corruptedAnswer.contains
 internal fun isTruncatedPlainReply(reply: AiReply): Boolean {
     if (reply.pricing != null || reply.checkPrice != null || reply.options.isNotEmpty() ||
         reply.order != null || reply.lookup != null || reply.handoff != null ||
-        reply.prototype != null || reply.preferredName != null || reply.malformed) return false
+        reply.prototype != null || reply.cart != null || reply.preferredName != null || reply.malformed) return false
     val t = reply.text.trim()
     return t.length in 1..10 && !t.endsWith('.') && !t.endsWith('!') && !t.endsWith('?')
 }

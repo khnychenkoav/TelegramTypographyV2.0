@@ -139,8 +139,11 @@ internal fun ResponseHandler.requestAi(bot: Bot, chatId: Long, text: String, rol
     }.orEmpty() + if (delegated) "\nКлиент поручил выбрать вам. Предложите конкретный разумный вариант, назовите допущения по габаритам, материалу и технологии. Спрашивайте только то, без чего нельзя сравнить или выполнить заказ." else ""
     // Customer facts are separated from the system rules: cloud masking applies to this block,
     // never to the price list, scenarios or bot instructions.
+    val cartContext = orderCarts[chatId]?.takeIf { it.items.isNotEmpty() }?.let {
+        "\n\nТекущая корзина клиента (уже добавленные позиции):\n${it.summary().take(1200)}"
+    }.orEmpty()
     val clientContext = buildString {
-        append(knownFacts); append(selected); append(orderContext); append(attachmentContext)
+        append(knownFacts); append(selected); append(orderContext); append(cartContext); append(attachmentContext)
         append(recentContext); append(quoteContext); append(budgetContext)
         append("\n\nИмя для обращения: ${clientName ?: "неизвестно"}. Telegram: ${telegramUsername(chatId) ?: "без публичного адреса"}.")
         if (wasAskedForName) append("\nКлиента уже спросили, как к нему обращаться. Если ответ содержит только имя, верните preferred_name.")
@@ -314,6 +317,27 @@ internal fun ResponseHandler.requestAi(bot: Bot, chatId: Long, text: String, rol
                 estimateRub = quote?.completeAmount ?: carried?.amount, files = references, revision = editing?.number,
                 revisionAt = editing?.updatedAt, estimateDeliveredAt = carried?.at ?: nextOffer?.at)
         }
+        val cartAction = reply?.cart
+        if (cartAction != null && draft == null) {
+            val currentCart = orderCarts[chatId] ?: OrderCart()
+            val updatedCart = when (cartAction.action) {
+                "add" -> if (cartAction.product.isNotBlank() && cartAction.quantity.isNotBlank()) {
+                    currentCart.add(CartItem(cartAction.product, cartAction.quantity, cartAction.details, quote?.completeAmount))
+                } else currentCart
+                "replace" -> if (cartAction.index != null && cartAction.product.isNotBlank() && cartAction.quantity.isNotBlank()) {
+                    currentCart.replaceAt(cartAction.index, CartItem(cartAction.product, cartAction.quantity, cartAction.details, quote?.completeAmount))
+                } else currentCart
+                "remove" -> cartAction.index?.let { currentCart.removeAt(it) } ?: currentCart
+                "clear" -> OrderCart()
+                else -> currentCart
+            }
+            if (updatedCart.items.isEmpty()) orderCarts.forget(chatId) else orderCarts[chatId] = updatedCart
+            val prefix = if (prose.isNotBlank()) "$prose\n\n" else ""
+            rememberTurn(chatId, history, text, prefix + updatedCart.summary())
+            showCart(bot, chatId, prefix = prefix)
+            trace("Корзина обновлена", "${cartAction.action} · позиций: ${updatedCart.items.size}")
+            return@LlmJob
+        }
         val message = if (draft != null) {
             aiDrafts[chatId] = draft
             val selectedFiles = resolveFiles(chatId, draft.files).joinToString(", ") { it.name }
@@ -351,17 +375,26 @@ internal fun ResponseHandler.requestAi(bot: Bot, chatId: Long, text: String, rol
             current.lastClientMessageId == session.lastClientMessageId && (askedName[chatId] == null).also { if (it) askedName[chatId] = true }
         val afterQuote = when {
             draft != null || missing != null -> ""
-            nextOffer != null -> "\n\nЕсли оценка подходит, можно оформить заявку. Хотите другую бумагу, отделку, тираж или цену? Напишите, что для вас важно. Можно отложить решение."
+            nextOffer != null -> "\n\n" + settings.templates.afterQuote.ifBlank {
+                "Если оценка подходит, можно оформить заявку. Хотите другую бумагу, отделку, тираж или цену? Напишите, что для вас важно. Можно отложить решение."
+            }
             quote?.calculated == true -> "\n\nЭто оценка части работ. Напишите, если хотите уточнить остальные позиции или изменить параметры."
             else -> ""
         }
         val askName = if (ask && !message.contains("обращаться", ignoreCase = true) && !message.contains("ваше имя", ignoreCase = true))
             "\n\nКак к вам можно обращаться?" else ""
         val actual = message + afterQuote + askName
+        val cartCount = orderCarts[chatId]?.items?.size ?: 0
         val buttons = if (afterQuote.isNotEmpty() && nextOffer != null) keyboardFactory.aiQuote()
-            else keyboardFactory.aiChat(draft?.id, revision = draft?.revision != null)
+            else keyboardFactory.aiChat(draft?.id, revision = draft?.revision != null, cartCount = cartCount)
         if (sendOrEditMessage(bot, chatId, actual, buttons, editPrevious = false, markdown = false)) {
-            if (nextOffer != null && (afterQuote.isNotEmpty() || draft != null)) aiOffers[chatId] = nextOffer
+            if (nextOffer != null && (afterQuote.isNotEmpty() || draft != null)) {
+                aiOffers[chatId] = nextOffer
+                if (draft == null && settings.abandonedQuoteReminderMinutes > 0) {
+                    val due = System.currentTimeMillis() + settings.abandonedQuoteReminderMinutes * 60_000L
+                    abandonedQuotes.schedule(chatId, nextOffer.summary, nextOffer.amount, due)
+                }
+            }
             trace(if (draft != null) "Черновик показан клиенту" else "Отправлено клиенту", redactLookupData(actual))
         } else {
             if (draft != null && nextOffer != null) aiDrafts.forget(chatId)

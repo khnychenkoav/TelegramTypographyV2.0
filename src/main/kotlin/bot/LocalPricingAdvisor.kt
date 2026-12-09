@@ -144,8 +144,9 @@ private fun ResponseHandler.filmAdvice(
     val height = dimensions.heightMm ?: return false
     val area = pricing.materialArea(width, height, quantity).setScale(2, RoundingMode.HALF_UP)
         .stripTrailingZeros().toPlainString().replace('.', ',')
-    val rate = pricing.materialRate("film_orajet")
-    val cost = pricing.materialCost("film_orajet", width, height, quantity)
+    val filmKey = pricing.defaultFilmKey()
+    val rate = pricing.materialRate(filmKey)
+    val cost = pricing.materialCost(filmKey, width, height, quantity)
     val paper = pricing.quotePaperPrint(
         OrderParametersInChat(0, product.title, quantity, width, height, "мелованная бумага 200–300 г/м²", true),
         1

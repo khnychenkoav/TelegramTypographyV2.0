@@ -40,6 +40,12 @@ internal class PriceEditor(initial: PriceCatalog) : JPanel(BorderLayout(0, 12)) 
         add(column().apply {
             add(row(action("Добавить позицию", true) { editOwn(-1) }, edit, delete,
                 action("Единицы измерения") { editUnits() }, action("Сбросить встроенные ставки") { resetRates() }))
+            space(6)
+            add(row(
+                action("Шаблон CSV") { downloadCsvTemplate() },
+                action("Экспорт CSV") { exportCsv() },
+                action("Импорт CSV") { importCsv() }
+            ))
             space(8)
             add(row(group, search, info))
         }, BorderLayout.NORTH)
@@ -195,6 +201,51 @@ internal class PriceEditor(initial: PriceCatalog) : JPanel(BorderLayout(0, 12)) 
             model.fireTableDataChanged()
             filter()
         }
+    }
+
+    private fun downloadCsvTemplate() {
+        val chooser = JFileChooser().apply {
+            selectedFile = java.io.File("price-template.csv")
+            fileFilter = javax.swing.filechooser.FileNameExtensionFilter("CSV таблица", "csv")
+        }
+        if (chooser.showSaveDialog(this) != JFileChooser.APPROVE_OPTION) return
+        val file = chooser.selectedFile.let { if (it.name.endsWith(".csv", true)) it else java.io.File(it.parentFile, "${it.name}.csv") }
+        runCatching { PriceCsvCodec.writeUtf8(file.toPath(), PriceCsvCodec.templateCsv()) }
+            .onSuccess { JOptionPane.showMessageDialog(this, "Шаблон сохранён: ${file.name}", "Шаблон CSV", JOptionPane.INFORMATION_MESSAGE) }
+            .onFailure { warn(this, "Не удалось сохранить шаблон: ${it.message.orEmpty()}") }
+    }
+
+    private fun exportCsv() {
+        val chooser = JFileChooser().apply {
+            selectedFile = java.io.File("pricelist.csv")
+            fileFilter = javax.swing.filechooser.FileNameExtensionFilter("CSV таблица", "csv")
+        }
+        if (chooser.showSaveDialog(this) != JFileChooser.APPROVE_OPTION) return
+        val file = chooser.selectedFile.let { if (it.name.endsWith(".csv", true)) it else java.io.File(it.parentFile, "${it.name}.csv") }
+        runCatching { PriceCsvCodec.writeUtf8(file.toPath(), PriceCsvCodec.exportCsv(value())) }
+            .onSuccess { JOptionPane.showMessageDialog(this, "Прайс экспортирован: ${file.name}", "Экспорт CSV", JOptionPane.INFORMATION_MESSAGE) }
+            .onFailure { warn(this, "Не удалось экспортировать CSV: ${it.message.orEmpty()}") }
+    }
+
+    private fun importCsv() {
+        val chooser = JFileChooser().apply {
+            fileFilter = javax.swing.filechooser.FileNameExtensionFilter("CSV таблица", "csv")
+        }
+        if (chooser.showOpenDialog(this) != JFileChooser.APPROVE_OPTION) return
+        val text = runCatching { chooser.selectedFile.readText(Charsets.UTF_8) }.getOrElse {
+            warn(this, "Не удалось прочитать файл: ${it.message.orEmpty()}"); return
+        }
+        val (updated, stats) = PriceCsvCodec.importCustomItems(text, own, units)
+        own.clear()
+        own.addAll(updated)
+        model.fireTableDataChanged()
+        filter()
+        JOptionPane.showMessageDialog(
+            this,
+            "Импорт завершён.\nДобавлено: ${stats.added}\nОбновлено: ${stats.updated}\nПропущено: ${stats.skipped}",
+            "Импорт прайса CSV",
+            JOptionPane.INFORMATION_MESSAGE
+        )
     }
 
     private fun resetRates() {

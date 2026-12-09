@@ -25,7 +25,10 @@ import javax.swing.*
 import javax.swing.border.EmptyBorder
 
 internal class DesktopWindow(private val files: AppFiles) {
+    private val saved = files.readSettings()
+
     init {
+        applyBranding(saved.branding)
         FlatLightLaf.setup()
         UIManager.put("defaultFont", Font("Segoe UI", Font.PLAIN, 14))
         UIManager.put("Component.arc", 15)
@@ -52,10 +55,9 @@ internal class DesktopWindow(private val files: AppFiles) {
         UIManager.put("Button.margin", Insets(8, 14, 8, 14))
     }
 
-    private val saved = files.readSettings()
     private val catalogFile = files.directory.resolve("prices.json")
     private val runtime = BotRuntime(files.directory)
-    private val frame = JFrame("Панель типографии")
+    private val frame = JFrame(saved.branding.windowTitle.ifBlank { "Панель типографии" })
     private val cardLayout = CardLayout()
     private val pages = JPanel(cardLayout)
     private val status = label("Бот остановлен", 13f, true, muted).apply {
@@ -110,6 +112,14 @@ internal class DesktopWindow(private val files: AppFiles) {
         if (runtime.startedAt == null && localWorker.status() != null) localWorker.request(null, "clear-context:$chat")
         else runtime.clearPanelContext(String(token.password), chat)
     }, { chat -> runtime.resetPanelLimits(files.readSettings().token, chat) })
+    private val funnelAnalytics = FunnelAnalyticsPanel({ runtime.panelBook(String(token.password)) }, runtime.chats, runtime.metrics)
+    private val analyticsTabs = JTabbedPane().apply {
+        addTab("Воронка и статистика", funnelAnalytics)
+        addTab("Расход моделей", analytics)
+        addChangeListener {
+            if (selectedComponent == funnelAnalytics) funnelAnalytics.refresh() else analytics.refresh()
+        }
+    }
     private val journal = JournalPanel(runtime.journal, ::status)
     private val modelJournal = AiAuditPanel(runtime.aiAudit, runtime.chats) { runtime.panelBook(files.readSettings().token)?.scope }
     private val journals = JTabbedPane().apply {
@@ -205,6 +215,8 @@ internal class DesktopWindow(private val files: AppFiles) {
     }
     private val artworkEditor = ArtworkEditor(TelegramArtwork(files.directory), saved.telegramArtwork)
     private val branchesEditor = PickupBranchesEditor(saved.pickupBranches)
+    private val brandingPanel = BrandingPanel(saved.branding, saved.citySlug)
+    private val templatesPanel = TemplatesPanel(saved.tone, saved.reviewDelayMinutes, saved.abandonedQuoteReminderMinutes, saved.templates)
     private val images = ModelEditor("Генератор изображений", saved.image, imageProviders, "Проверить генерацию", test = ::testImage)
     private val overviewPanel = OverviewPanel()
     private val saveButton = action("Сохранить") { save() }
@@ -281,9 +293,10 @@ internal class DesktopWindow(private val files: AppFiles) {
                 EmptyBorder(15, 13, 12, 13))
             preferredSize = Dimension(206, 548)
             val elephant = JLabel().apply {
-                DesktopWindow::class.java.getResource("/img/slon.png")?.let {
-                    icon = ImageIcon(ImageIcon(it).image.getScaledInstance(42, 42, java.awt.Image.SCALE_SMOOTH))
-                }
+                val customLogo = saved.branding.logoPath.takeIf { it.isNotBlank() }?.let { java.io.File(it) }?.takeIf { it.isFile }
+                val img = if (customLogo != null) runCatching { javax.imageio.ImageIO.read(customLogo) }.getOrNull()
+                    else DesktopWindow::class.java.getResource("/img/slon.png")?.let { ImageIcon(it).image }
+                if (img != null) icon = ImageIcon(img.getScaledInstance(42, 42, java.awt.Image.SCALE_SMOOTH))
             }
             add(BrandSurface(Color.WHITE, Color(0xffead8), radius = 18f, edge = Color(0xf1dfd0)).apply {
                 layout = BorderLayout(8, 0)
@@ -294,13 +307,13 @@ internal class DesktopWindow(private val files: AppFiles) {
                 add(column().apply {
                     space(3)
                     add(label(saved.shop, 20f, true).apply { toolTipText = saved.shop })
-                    add(label("Панель типографии", 11.5f, color = muted))
+                    add(label(saved.branding.subtitle.ifBlank { "Панель типографии" }, 11.5f, color = muted))
                 }, BorderLayout.CENTER)
             })
             space(13)
         }
         val entries = listOf(
-            Page("Аналитика", "Расход моделей и контекст", "Последние 24 часа, 7 и 30 дней. Оценочные токены показаны отдельно.", analytics),
+            Page("Аналитика", "Воронка, статистика и расход", "Конверсия заявок, популярные изделия и расход токенов моделей.", analyticsTabs),
             Page("Обзор", "Работа бота", "Состояние Telegram и показатели с первого запуска на этом компьютере.", overviewPanel.panel),
             Page("Telegram", "Подключение Telegram", "Проверьте токен, затем укажите чат, куда должны приходить заявки.", telegram()),
             Page("Модели", "Модели ИИ", "Выберите модели для двух ролей и настройте, что делать при сбое облака.", modelPage),
@@ -340,7 +353,10 @@ internal class DesktopWindow(private val files: AppFiles) {
                         cardLayout.show(pages, entry.tab)
                         if (entry.tab == "Заказы") orders.refresh()
                         if (entry.tab == "Менеджеры") managers.refresh()
-                        if (entry.tab == "Аналитика") analytics.refresh()
+                        if (entry.tab == "Аналитика") {
+                            funnelAnalytics.refresh()
+                            analytics.refresh()
+                        }
                         if (entry.tab == "Клиенты") clients.refresh()
                         if (entry.tab == "Согласия") (consent.selectedComponent as? ConsentPanel)?.refresh()
                     }
@@ -406,13 +422,18 @@ internal class DesktopWindow(private val files: AppFiles) {
             border = EmptyBorder(6, 9, 6, 9)
             add(label("Версия ${BuildInfo.version}", 12f, color = muted))
         }
-        add(row(version, action("Папка данных") {
-            try {
-                Desktop.getDesktop().open(files.directory.toFile())
-            } catch (_: Exception) {
-                status(files.directory.toString())
+        add(row(
+            version,
+            action("Обновления") { checkUpdates() },
+            action("Бэкап ZIP") { manageConfigBackup() },
+            action("Папка данных") {
+                try {
+                    Desktop.getDesktop().open(files.directory.toFile())
+                } catch (_: Exception) {
+                    status(files.directory.toString())
+                }
             }
-        }), BorderLayout.EAST)
+        ), BorderLayout.EAST)
     }
 
     private fun telegram() = pageBody(card(
@@ -458,8 +479,78 @@ internal class DesktopWindow(private val files: AppFiles) {
         addTab("Тексты", pageScroll(pageBody(card(fields("Название типографии" to shop, "Приветствие" to scroll(greeting),
             "Адреса, график и способы связи" to scroll(contacts), "Требования к макету" to scroll(requirements),
             "Дополнительные инструкции для моделей ИИ" to scroll(instructions))))))
+        addTab("Шаблоны и тон", templatesPanel.panel)
         addTab("Точки выдачи", branchesEditor)
+        addTab("Брендирование", brandingPanel.panel)
         addTab("Картинки Telegram", pageScroll(pageBody(card(artworkEditor))))
+    }
+
+    private fun checkUpdates() {
+        background("Проверяю обновления на GitHub…", "") {
+            UpdateChecker.check()
+        }.whenDone { info ->
+            if (!info.hasUpdate) {
+                status("Установлена актуальная версия ${info.currentVersion}.")
+                JOptionPane.showMessageDialog(frame, "У вас установлена актуальная версия ${info.currentVersion}.",
+                    "Обновления", JOptionPane.INFORMATION_MESSAGE)
+            } else {
+                status("Доступна новая версия ${info.latestVersion}.")
+                val choice = JOptionPane.showOptionDialog(
+                    frame,
+                    "Доступна новая версия ${info.latestVersion} (текущая: ${info.currentVersion}).\n\n${info.notes.take(600)}",
+                    "Доступно обновление",
+                    JOptionPane.YES_NO_OPTION, JOptionPane.INFORMATION_MESSAGE, null,
+                    arrayOf("Открыть страницу загрузки", "Позже"), "Открыть страницу загрузки"
+                )
+                if (choice == 0 && info.releaseUrl.startsWith("https://")) {
+                    runCatching { Desktop.getDesktop().browse(java.net.URI.create(info.releaseUrl)) }
+                }
+            }
+        }
+    }
+
+    private fun manageConfigBackup() {
+        val choice = JOptionPane.showOptionDialog(
+            frame,
+            "Экспортируйте настройки, прайс и картинки в ZIP (без секретных ключей) или загрузите архив с другого компьютера.",
+            "Перенос конфигурации",
+            JOptionPane.DEFAULT_OPTION, JOptionPane.PLAIN_MESSAGE, null,
+            arrayOf("Экспорт в ZIP", "Импорт из ZIP", "Отмена"), "Экспорт в ZIP"
+        )
+        when (choice) {
+            0 -> {
+                val cur = check { settings() } ?: return
+                val cat = check { prices.value() } ?: return
+                val chooser = JFileChooser().apply {
+                    selectedFile = java.io.File("typography-config-${BuildInfo.version}.zip")
+                    fileFilter = javax.swing.filechooser.FileNameExtensionFilter("Архив конфигурации ZIP", "zip")
+                }
+                if (chooser.showSaveDialog(frame) != JFileChooser.APPROVE_OPTION) return
+                val dest = chooser.selectedFile.toPath()
+                background("Создаю архив конфигурации…", "Конфигурация экспортирована (ключи и токены не включены).") {
+                    ConfigBackup.exportZip(dest, cur, cat, files.directory)
+                }
+            }
+            1 -> {
+                val chooser = JFileChooser().apply {
+                    fileFilter = javax.swing.filechooser.FileNameExtensionFilter("Архив конфигурации ZIP", "zip")
+                }
+                if (chooser.showOpenDialog(frame) != JFileChooser.APPROVE_OPTION) return
+                val src = chooser.selectedFile.toPath()
+                val cur = files.readSettings()
+                background("Импортирую конфигурацию…", "") {
+                    val imported = ConfigBackup.importZip(src, cur, files.directory)
+                    files.writeSettings(imported.settings)
+                    imported.catalog?.save(catalogFile)
+                    imported
+                }.whenDone { res ->
+                    status("Конфигурация импортирована (картинок: ${res.artworkCount}). Перезапустите панель для применения.")
+                    JOptionPane.showMessageDialog(frame,
+                        "Конфигурация успешно импортирована (ваши токены и API-ключи сохранены).\nПерезапустите панель, чтобы применить все изменения.",
+                        "Импорт завершён", JOptionPane.INFORMATION_MESSAGE)
+                }
+            }
+        }
     }
 
     private fun chatId(): Long {
@@ -472,7 +563,10 @@ internal class DesktopWindow(private val files: AppFiles) {
         fast.value(), smart.value(), faqs.value(), flows.value(), originalFaqs.isSelected, images.value(), telegramArtwork = artworkEditor.value(),
         allowCloudText = cloud.isSelected, fallbackToLocal = localFallback.isSelected, fallbackLocalProfile = fallbackProfile.value(),
         advertisingEnabled = advertisingEnabled.isSelected, dailyExpertRequests = expertLimit.value as Int,
-        dailyImages = imageLimit.value as Int, pickupBranches = branchesEditor.value()).also { it.validate() }
+        dailyImages = imageLimit.value as Int, pickupBranches = branchesEditor.value(),
+        citySlug = brandingPanel.citySlug(), reviewDelayMinutes = templatesPanel.reviewMinutes(),
+        abandonedQuoteReminderMinutes = templatesPanel.abandonedMinutes(), tone = templatesPanel.tone(),
+        branding = brandingPanel.branding(), templates = templatesPanel.templates()).also { it.validate() }
 
     private fun save() {
         val settings = check { settings() } ?: return

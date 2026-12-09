@@ -140,13 +140,21 @@ internal class AiPricing(
             basis = "Расчёт по площади для позиции «${item.name}». Отделка и минимальный заказ уточняются отдельно.")))
     }
 
-    fun quotePaperPrint(details: OrderParametersInChat, sides: Int = 1): PricingResult {        val count = details.count ?: return PricingResult("Сколько экземпляров нужно?", false)
+    fun defaultDigitalPaperKey(): String =
+        lists.products.digitalPrinting.paperType?.keys?.firstOrNull() ?: "мелованная_200-300г"
+
+    fun defaultFilmKey(): String =
+        lists.allMaterials.keys.firstOrNull { it.contains("film", ignoreCase = true) } ?: "film_orajet"
+
+    fun quotePaperPrint(details: OrderParametersInChat, sides: Int = 1): PricingResult {
+        val count = details.count ?: return PricingResult("Сколько экземпляров нужно?", false)
         val width = details.width ?: return PricingResult("Какой формат готового изделия нужен?", false)
         val height = details.height ?: return PricingResult("Какой формат готового изделия нужен?", false)
+        val paperKey = defaultDigitalPaperKey()
         if (fitsDigitalSheet(width, height)) {
-            return quote(listOf(PricingLine("digital_printing", "мелованная_200-300г", count.toString(),
+            return quote(listOf(PricingLine("digital_printing", paperKey, count.toString(),
                 sides = sides, width_mm = width, height_mm = height, reference = true,
-                basis = "Для ориентира принята печать на мелованной бумаге 200–300 г/м², сторон: $sides.")))
+                basis = "Для ориентира принята печать на бумаге «${paperKey.replace('_', ' ')}», сторон: $sides.")))
         }
         if (sides == 2) return PricingResult("В прайсе нет подходящей ставки на двустороннюю широкоформатную печать.", false)
         val wide = custom.values.singleOrNull { item ->

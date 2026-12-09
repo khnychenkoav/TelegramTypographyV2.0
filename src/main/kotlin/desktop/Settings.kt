@@ -37,6 +37,43 @@ enum class Provider(val label: String) {
 }
 
 @Serializable
+enum class TonePreset(val label: String, val directive: String) {
+    FRIENDLY("Дружелюбный (по умолчанию)", "Общайтесь дружелюбно, спокойно и понятно, как заботливый менеджер типографии."),
+    BUSINESS("Деловой B2B", "Общайтесь строго по-деловому, структурированно и лаконично, в стиле B2B-менеджера."),
+    CONCISE("Максимально краткий", "Отвечайте максимально коротко: факты, цифры и один конкретный следующий шаг без лишних слов.");
+
+    override fun toString() = label
+}
+
+@Serializable
+data class BrandingSettings(
+    val accentHex: String = "#943c12",
+    val logoPath: String = "",
+    val windowTitle: String = "Панель типографии",
+    val subtitle: String = "Панель типографии"
+) {
+    fun validate() {
+        require(accentHex.matches(Regex("^#[0-9A-Fa-f]{6}$"))) { "Цвет акцента задаётся в HEX формате, например #943c12." }
+        require(windowTitle.isNotBlank() && windowTitle.length <= 80) { "Заголовок окна: до 80 символов." }
+        require(subtitle.length <= 60) { "Подзаголовок панели: до 60 символов." }
+        require(logoPath.isBlank() || Files.isRegularFile(Path.of(logoPath))) { "Файл логотипа не найден." }
+    }
+}
+
+@Serializable
+data class MessageTemplates(
+    val afterQuote: String = "Если оценка подходит, можно оформить заявку. Хотите другую бумагу, отделку, тираж или цену? Напишите, что для вас важно. Можно отложить решение.",
+    val reviewRequest: String = "Заказ получен, всё ли хорошо? Оцените от 1 до 5.",
+    val abandonedQuote: String = "Здравствуйте! Остались ли вопросы по недавнему расчёту? Могу сравнить другой формат, тираж или помочь оформить заявку."
+) {
+    fun validate() {
+        require(afterQuote.length <= 600 && reviewRequest.length <= 400 && abandonedQuote.length <= 600) {
+            "Шаблоны сообщений должны быть короче 600 символов."
+        }
+    }
+}
+
+@Serializable
 data class PickupBranchConfig(
     val id: String,
     val label: String,
@@ -127,7 +164,13 @@ data class AppSettings(
     val advertisingEnabled: Boolean = false,
     val dailyExpertRequests: Int = 40,
     val dailyImages: Int = 4,
-    val pickupBranches: List<PickupBranchConfig> = defaultPickupBranches()
+    val pickupBranches: List<PickupBranchConfig> = defaultPickupBranches(),
+    val citySlug: String = "novosibirsk",
+    val reviewDelayMinutes: Int = 150,
+    val abandonedQuoteReminderMinutes: Int = 0,
+    val tone: TonePreset = TonePreset.FRIENDLY,
+    val branding: BrandingSettings = BrandingSettings(),
+    val templates: MessageTemplates = MessageTemplates()
 ) {
     fun validate() {
         require(shop.isNotBlank() && shop.length <= 100) { "Введите название типографии (до 100 символов)." }
@@ -162,6 +205,11 @@ data class AppSettings(
         require(pickupBranches.isNotEmpty() && pickupBranches.size <= 12) { "Укажите от 1 до 12 точек выдачи или способов доставки." }
         require(pickupBranches.map { it.id }.distinct().size == pickupBranches.size) { "Коды точек выдачи должны быть уникальными." }
         pickupBranches.forEach(PickupBranchConfig::validate)
+        require(citySlug.isBlank() || citySlug.matches(Regex("[a-z0-9_-]{2,40}"))) { "Код города 2ГИС: латиница в нижнем регистре, например novosibirsk или moscow." }
+        require(reviewDelayMinutes in 1..43200) { "Задержка запроса отзыва: от 1 минуты до 30 дней." }
+        require(abandonedQuoteReminderMinutes in 0..10080) { "Напоминание о брошенном расчёте: 0 (выкл.) или до 7 дней (10080 мин)." }
+        branding.validate()
+        templates.validate()
     }
 
     fun validateTelegram() {

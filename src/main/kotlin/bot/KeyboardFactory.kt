@@ -100,9 +100,13 @@ class KeyboardFactory(
         listOf(orderButton("Очистить", "pref:clear:yes"), orderButton("Отмена", "menu:settings"))
     )
 
-    fun aiChat(draftId: String? = null, revision: Boolean = false): InlineKeyboardMarkup = InlineKeyboardMarkup.create(buttons = buildList {
-        if (draftId != null) add(listOf(InlineKeyboardButton.CallbackData(
-            if (revision) "Подтвердить изменения" else "Отправить заявку менеджеру", "$AI_CONFIRM_PREFIX$draftId")))
+    fun aiChat(draftId: String? = null, revision: Boolean = false, cartCount: Int = 0): InlineKeyboardMarkup = InlineKeyboardMarkup.create(buttons = buildList {
+        if (draftId != null) {
+            add(listOf(InlineKeyboardButton.CallbackData(
+                if (revision) "Подтвердить изменения" else "Отправить заявку менеджеру", "$AI_CONFIRM_PREFIX$draftId")))
+            if (!revision) add(listOf(orderButton("➕ Добавить в корзину", "cart:add:$draftId")))
+        }
+        if (cartCount > 0) add(listOf(orderButton("🛒 Корзина ($cartCount)", "cart:show")))
         add(listOf(orderButton("Менеджер", CONTACT_OPERATOR_CALLBACK), orderButton("‹ Меню", "menu:home")))
     })
 

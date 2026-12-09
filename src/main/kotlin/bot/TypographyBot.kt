@@ -84,6 +84,12 @@ class TypographyBot internal constructor(
             command("orders") {
                 if (message.addressedHere() && canProcess(bot, message.chat)) { onUpdate(); handler.onOrdersCommand(this) }
             }
+            command("cart") {
+                if (message.chat.type == "private" && message.addressedHere() && canProcess(bot, message.chat)) {
+                    onUpdate()
+                    handler.showCart(bot, message.chat.id)
+                }
+            }
             command("chatid") {
                 // A setup probe: do not archive the sender or add them to the customer list.
                 if (message.addressedHere() && (!message.chat.customer() || canProcess(bot, message.chat))) {
@@ -211,7 +217,7 @@ class TypographyBot internal constructor(
 
     companion object {
         private val CONSENT_COMMANDS = setOf("/start", "/privacy", "/settings", "/important",
-            "/orders", "/chatid", "/news_message", "/cancel", "/unsubscribe")
+            "/orders", "/cart", "/chatid", "/news_message", "/cancel", "/unsubscribe")
 
         private fun probe(value: String, apiAddress: String = TELEGRAM_API): Bot = bot {
             apiUrl = apiAddress

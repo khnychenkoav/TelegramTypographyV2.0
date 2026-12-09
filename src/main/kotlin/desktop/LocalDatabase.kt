@@ -94,6 +94,11 @@ internal class LocalDatabase(directory: Path) : AutoCloseable {
             exec("CREATE INDEX IF NOT EXISTS ai_audit_scope ON ai_audit(scope,id)")
             exec("CREATE INDEX IF NOT EXISTS ai_audit_client ON ai_audit(scope,chat,id)")
             exec("CREATE INDEX IF NOT EXISTS ai_audit_date ON ai_audit(at)")
+            exec("""CREATE TABLE IF NOT EXISTS abandoned_quotes (
+                scope TEXT NOT NULL, chat INTEGER NOT NULL, summary TEXT NOT NULL, amount TEXT,
+                due INTEGER NOT NULL, sent INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY(scope, chat))""")
+            exec("CREATE INDEX IF NOT EXISTS abandoned_quotes_due ON abandoned_quotes(scope,sent,due)")
         }
         migrate("consent-document-url") {
             exec("ALTER TABLE consent_receipts ADD COLUMN consent_url TEXT")

@@ -310,7 +310,8 @@ private fun ResponseHandler.finishOrder(bot: Bot, chatId: Long, order: PendingOr
 
 internal fun ResponseHandler.scheduleReview(_bot: Bot, record: WorkOrder) {
     if (!record.isOrder) return
-    orders.scheduleReview(record.number, record.client, System.currentTimeMillis() + REVIEW_DELAY_MS)
+    val delayMs = settings.reviewDelayMinutes.coerceAtLeast(1) * 60_000L
+    orders.scheduleReview(record.number, record.client, System.currentTimeMillis() + delayMs)
 }
 
 internal suspend fun ResponseHandler.sendDueReviews(bot: Bot) {
@@ -321,7 +322,8 @@ internal suspend fun ResponseHandler.sendDueReviews(bot: Bot) {
             orders.markReviewSent(review.number, now)
             continue
         }
-        val text = "${record.code} · ${record.productName()}\n\nЗаказ получен, всё ли хорошо? Оцените от 1 до 5."
+        val prompt = settings.templates.reviewRequest.ifBlank { "Заказ получен, всё ли хорошо? Оцените от 1 до 5." }
+        val text = "${record.code} · ${record.productName()}\n\n$prompt"
         val markup = InlineKeyboardMarkup.create(listOf(
             (1..3).map { rating -> orderButton("$rating", "$REVIEW_PREFIX${record.number}:$rating") },
             (4..5).map { rating -> orderButton("$rating", "$REVIEW_PREFIX${record.number}:$rating") }
@@ -358,7 +360,7 @@ internal fun ResponseHandler.handleReviewRating(env: CallbackQueryHandlerEnviron
 private fun ResponseHandler.sendMapLinks(bot: Bot, chatId: Long, record: WorkOrder?) {
     val branch = findPickupBranch(settings.pickupBranches, record?.pickupBranch)
         ?: findPickupBranchByAddress(settings.pickupBranches, record?.pickupAddress)
-    val links = branch?.maps().orEmpty()
+    val links = branch?.maps(settings.citySlug).orEmpty()
     val markup = links.takeIf(List<Pair<String, String>>::isNotEmpty)?.let { rows ->
         InlineKeyboardMarkup.create(rows.map { (label, url) -> listOf(InlineKeyboardButton.Url(label, url)) })
     }

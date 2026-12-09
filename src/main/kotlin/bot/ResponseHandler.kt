@@ -66,7 +66,7 @@ internal class ResponseHandler(
     internal val requestLimiter: RequestLimiter,
     private val database: com.azarin.typography.desktop.LocalDatabase,
     private val artwork: com.azarin.typography.desktop.TelegramArtwork,
-    apiAddress: String,
+    internal val apiAddress: String,
     internal val usage: com.azarin.typography.desktop.UsageLedger,
 ) : AutoCloseable {
     internal val operatorChat = settings.operatorChat
@@ -94,6 +94,8 @@ internal class ResponseHandler(
     internal val aiChoices = dialogState("ai-choices", MapSerializer(String.serializer(), AiOrderDraft.serializer()))
     internal val aiDrafts = dialogState("ai-draft", AiOrderDraft.serializer())
     internal val aiOffers = dialogState("ai-quote-offer", AiQuoteOffer.serializer())
+    internal val orderCarts = dialogState("order-cart", OrderCart.serializer())
+    internal val abandonedQuotes = AbandonedQuoteTracker(database, orders.scope)
     internal val pricing = AiPricing(catalog, priceListProvider, calculatorService, settings.flows)
     internal val knownProductNames = (catalog.customItems.map { it.name } + settings.flows.map { it.name }).distinct()
     internal val aiPrompt = consultationSystemPrompt(settings, pricing.guide)
@@ -110,6 +112,7 @@ internal class ResponseHandler(
         while (kotlinx.coroutines.currentCoroutineContext().isActive) {
             runCatching { inbox.remind(bot) }.onFailure { journal.warning("Приёмная", "Не удалось проверить ожидающие обращения.") }
             runCatching { sendDueReviews(bot) }.onFailure { journal.warning("Отзывы", "Не удалось отправить запрос оценки.") }
+            runCatching { sendDueAbandonedQuotes(bot) }.onFailure { journal.warning("Напоминания", "Не удалось проверить отложенные расчёты.") }
             delay(30_000)
         }
     }
@@ -275,6 +278,7 @@ internal class ResponseHandler(
             lastClientMessageId = maxOf(session.lastClientMessageId, message.messageId)
         ))
         archiveClient(message)
+        abandonedQuotes.cancel(chatId)
         replyFile.forget(chatId)
         message.replyToMessage?.let { reference ->
             if (reference.from?.id == chatId || reference.from?.id == botId) rememberAttachment(chatId, reference)
@@ -345,8 +349,11 @@ internal class ResponseHandler(
             if (savedFile.caption.isNotBlank()) {
                 replyFile[chatId] = savedFile.message
                 requestAi(env.bot, chatId, savedFile.caption, ModelRole.SMART)
-            } else sendOrEditMessage(env.bot, chatId, "Файл «${savedFile.name}» сохранён. Напишите, для какого изделия он нужен, если это новый проект.",
-                keyboardFactory.aiChat(draft?.id, revision = draft?.revision != null), editPrevious = false)
+            } else {
+                sendOrEditMessage(env.bot, chatId, "Файл «${savedFile.name}» сохранён. Проверяю параметры макета…",
+                    keyboardFactory.aiChat(draft?.id, revision = draft?.revision != null, cartCount = orderCarts[chatId]?.items?.size ?: 0), editPrevious = false)
+                runPreflightAsync(env.bot, chatId, savedFile)
+            }
             return
         }
         val designBrief = message.text
@@ -552,6 +559,11 @@ internal class ResponseHandler(
                     keyboardFactory.aiChat(), editPrevious = false)
             callbackData.startsWith(KeyboardFactory.AI_CONFIRM_PREFIX) ->
                 confirmAiOrder(env.bot, chatId, callbackData.removePrefix(KeyboardFactory.AI_CONFIRM_PREFIX))
+            callbackData.startsWith("cart:add:") -> addDraftToCart(env.bot, chatId, callbackData.removePrefix("cart:add:"))
+            callbackData == "cart:show" -> showCart(env.bot, chatId)
+            callbackData.startsWith("cart:del:") -> removeCartItem(env.bot, chatId, callbackData.removePrefix("cart:del:"))
+            callbackData == "cart:clear" -> clearCart(env.bot, chatId)
+            callbackData == "cart:checkout" -> checkoutCart(env.bot, chatId)
             callbackData == KeyboardFactory.SUPPORT_CLOSE -> finishCustomerDialog(env.bot, chatId)
             callbackData == KeyboardFactory.START_CHAT_CALLBACK -> startLlmChat(env.bot, chatId)
             callbackData == KeyboardFactory.CONTACT_OPERATOR_CALLBACK -> startOperatorQuery(env.bot, chatId)

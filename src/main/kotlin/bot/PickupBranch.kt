@@ -30,16 +30,19 @@ internal enum class PickupBranch(val id: String, val label: String, val address:
     }
 }
 
-internal fun branchMapLinks(mapQuery: String): List<Pair<String, String>> {
+internal fun branchMapLinks(mapQuery: String, citySlug: String = "novosibirsk"): List<Pair<String, String>> {
     if (mapQuery.isBlank()) return emptyList()
     val encoded = URLEncoder.encode(mapQuery, StandardCharsets.UTF_8).replace("+", "%20")
+    val twoGisUrl = if (citySlug.isBlank()) "https://2gis.ru/search/$encoded"
+        else "https://2gis.ru/${citySlug.trim()}/search/$encoded"
     return listOf(
-        "2ГИС" to "https://2gis.ru/novosibirsk/search/$encoded",
+        "2ГИС" to twoGisUrl,
         "Яндекс Карты" to "https://yandex.ru/maps/?text=$encoded"
     )
 }
 
-internal fun PickupBranchConfig.maps(): List<Pair<String, String>> = branchMapLinks(mapQuery)
+internal fun PickupBranchConfig.maps(citySlug: String = "novosibirsk"): List<Pair<String, String>> =
+    branchMapLinks(mapQuery, citySlug)
 
 internal fun findPickupBranch(branches: List<PickupBranchConfig>, id: String?): PickupBranchConfig? {
     if (id.isNullOrBlank()) return null

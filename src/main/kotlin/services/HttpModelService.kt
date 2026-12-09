@@ -207,6 +207,67 @@ class HttpModelService(
         }.distinct().sorted()
     }
 
+    suspend fun generateStreaming(
+        systemPrompt: String,
+        history: List<Pair<String, String>>,
+        newUserPrompt: String,
+        onDelta: (String) -> Unit,
+        onUsage: (TokenUsage) -> Unit = {}
+    ): String {
+        if (giga || settings.builtIn) {
+            return generateWithHistory(systemPrompt, history, newUserPrompt, onUsage).also(onDelta)
+        }
+        val messages = listOf("system" to systemPrompt) +
+            history.flatMap { listOf("user" to it.first, "assistant" to it.second) } + ("user" to newUserPrompt)
+        return runInterruptible(Dispatchers.IO) {
+            val modelLower = settings.model.lowercase()
+            val isReasoning = (settings.provider == Provider.OPENAI && modelLower.startsWith("o")) ||
+                "reasoning" in modelLower || "thinking" in modelLower
+            val payload = buildJsonObject {
+                put("model", settings.model)
+                put("stream", true)
+                if (settings.provider == Provider.OPENAI && modelLower.startsWith("o")) {
+                    put("max_completion_tokens", settings.maxTokens.takeIf { it > 0 } ?: 1400)
+                } else {
+                    put("max_tokens", settings.maxTokens.takeIf { it > 0 } ?: 1400)
+                    if (!isReasoning) put("temperature", settings.temperature ?: 0.3)
+                }
+                putJsonArray("messages") {
+                    messages.forEach { (role, msg) -> add(buildJsonObject { put("role", role); put("content", msg) }) }
+                }
+            }
+            val collected = StringBuilder()
+            withBearer { token ->
+                val req = request("$base/chat/completions", token, 60)
+                    .header("Content-Type", "application/json")
+                    .header("Accept", "text/event-stream")
+                    .POST(HttpRequest.BodyPublishers.ofString(payload.toString())).build()
+                val resp = client.send(req, HttpResponse.BodyHandlers.ofInputStream())
+                checkStatus(resp.statusCode())
+                resp.body().bufferedReader(Charsets.UTF_8).use { reader ->
+                    while (true) {
+                        val line = reader.readLine() ?: break
+                        if (!line.startsWith("data:")) continue
+                        val data = line.removePrefix("data:").trim()
+                        if (data == "[DONE]" || data.isEmpty()) continue
+                        val chunk = runCatching { Json.parseToJsonElement(data).jsonObject }.getOrNull() ?: continue
+                        val delta = chunk["choices"]?.jsonArray?.firstOrNull()?.jsonObject
+                            ?.get("delta")?.jsonObject?.get("content")?.jsonPrimitive?.contentOrNull
+                        if (!delta.isNullOrEmpty()) {
+                            collected.append(delta)
+                            onDelta(delta)
+                        }
+                    }
+                }
+            }
+            val result = collected.toString().trim()
+            if (result.isEmpty()) error("Модель вернула пустой потоковый ответ.")
+            val estChars = messages.sumOf { it.second.length } + result.length
+            runCatching { onUsage(TokenUsage((estChars.toLong() + 2) / 3, false)) }
+            result
+        }
+    }
+
     private fun recordUsage(response: JsonObject, chars: Int, callback: (TokenUsage) -> Unit) {
         val usage = response["usage"] as? JsonObject
         fun field(name: String) = (usage?.get(name) as? JsonPrimitive)?.longOrNull?.takeIf { it in 0..1_000_000_000 }

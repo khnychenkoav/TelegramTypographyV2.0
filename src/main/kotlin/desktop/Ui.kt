@@ -12,10 +12,20 @@ import javax.swing.border.EmptyBorder
 
 internal val ink = Color(0x2a211c)
 internal val muted = Color(0x6c5a50)
-internal val accent = Color(0x943c12)
-internal val accentPale = Color(0xfce6d5)
+internal var accent = Color(0x943c12)
+internal var accentPale = Color(0xfce6d5)
 internal val paper = Color(0xfaf5ef)
 internal val line = Color(0xebddd0)
+
+internal fun applyBranding(branding: BrandingSettings) {
+    val parsed = runCatching { Color.decode(branding.accentHex) }.getOrNull() ?: Color(0x943c12)
+    accent = parsed
+    accentPale = Color(
+        (parsed.red + 255 * 4) / 5,
+        (parsed.green + 255 * 4) / 5,
+        (parsed.blue + 255 * 4) / 5
+    )
+}
 
 internal fun column() = JPanel().apply {
     isOpaque = false
