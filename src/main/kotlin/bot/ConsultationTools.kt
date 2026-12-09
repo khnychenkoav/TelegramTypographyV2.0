@@ -8,7 +8,7 @@ private fun pricingItemSchema(): JsonObject = buildJsonObject {
     putJsonObject("properties") {
         putJsonObject("type") {
             put("type", "string")
-            put("description", "Тип: digital_printing, badge, cutting, cutting_and_printing, custom, scenario или material_check")
+            put("description", "Тип: digital_printing (листовки/визитки/плакаты/буклеты), badge (ТОЛЬКО металлические значки — НИКОГДА не для наклеек!), cutting, cutting_and_printing, material_check (наклейки/плёнка/материал в м²), custom, scenario")
         }
         putJsonObject("code") { put("type", "string"); put("description", "Точный код материала/позиции из прайса") }
         putJsonObject("quantity") { put("type", "string"); put("description", "Тираж (число строкой, например \"500\")") }
@@ -21,11 +21,26 @@ private fun pricingItemSchema(): JsonObject = buildJsonObject {
     putJsonArray("required") { add("type"); add("code"); add("quantity") }
 }
 
+private fun cartEntrySchema(): JsonObject = buildJsonObject {
+    put("type", "object")
+    putJsonObject("properties") {
+        putJsonObject("product") { put("type", "string"); put("description", "Название изделия") }
+        putJsonObject("quantity") { put("type", "string"); put("description", "Тираж, например «500 шт.»") }
+        putJsonObject("details") { put("type", "string"); put("description", "Формат, материал, стороны печати") }
+        putJsonObject("pricing_items") {
+            put("type", "array")
+            put("description", "Позиции прайса для точного расчёта этой строки корзины")
+            put("items", pricingItemSchema())
+        }
+    }
+    putJsonArray("required") { add("product"); add("quantity") }
+}
+
 internal fun consultationTools(canGenerateImages: Boolean): List<ToolSpec> = buildList {
     add(ToolSpec(
         name = "calculate_price",
-        description = "Рассчитать точную стоимость одной или нескольких позиций по актуальному прайсу типографии. " +
-            "Всегда вызывайте этот инструмент перед тем, как называть цену или сумму комплекта клиенту.",
+        description = "Рассчитать точную стоимость одной или нескольких позиций по прайсу за один вызов. " +
+            "Передавайте сразу весь список items. ВНИМАНИЕ: badge — ТОЛЬКО металлические значки; для круглых наклеек/стикеров используйте material_check (плёнка) или cutting_and_printing, но не badge.",
         parameters = buildJsonObject {
             put("type", "object")
             putJsonObject("properties") {
@@ -44,27 +59,29 @@ internal fun consultationTools(canGenerateImages: Boolean): List<ToolSpec> = bui
         parameters = buildJsonObject {
             put("type", "object")
             putJsonObject("properties") {
-                putJsonObject("format") {
-                    put("type", "string")
-                    put("description", "Формат вывода: summary")
-                }
+                putJsonObject("format") { put("type", "string"); put("description", "Формат вывода: summary") }
             }
         }
     ))
     add(ToolSpec(
         name = "update_cart",
-        description = "Изменить корзину клиента: добавить позицию (add), заменить позицию по номеру 1..N (replace), удалить (remove) или очистить (clear).",
+        description = "Изменить корзину клиента: добавить одну или сразу несколько позиций (action=add с массивом items или полями product/quantity), заменить позицию 1..N (replace), удалить (remove) или очистить (clear).",
         parameters = buildJsonObject {
             put("type", "object")
             putJsonObject("properties") {
                 putJsonObject("action") { put("type", "string"); put("description", "add | replace | remove | clear") }
                 putJsonObject("index") { put("type", "integer"); put("description", "Номер позиции 1..N для replace или remove") }
-                putJsonObject("product") { put("type", "string"); put("description", "Название изделия") }
+                putJsonObject("items") {
+                    put("type", "array")
+                    put("description", "Для добавления сразу нескольких позиций одним вызовом (action=add)")
+                    put("items", cartEntrySchema())
+                }
+                putJsonObject("product") { put("type", "string"); put("description", "Название изделия (для одиночного add/replace)") }
                 putJsonObject("quantity") { put("type", "string"); put("description", "Тираж, например «500 шт.»") }
                 putJsonObject("details") { put("type", "string"); put("description", "Формат, материал, стороны печати") }
                 putJsonObject("pricing_items") {
                     put("type", "array")
-                    put("description", "Позиции прайса для расчёта точной суммы этой строки корзины")
+                    put("description", "Позиции прайса для расчёта этой строки корзины")
                     put("items", pricingItemSchema())
                 }
             }
@@ -74,7 +91,7 @@ internal fun consultationTools(canGenerateImages: Boolean): List<ToolSpec> = bui
     if (canGenerateImages) {
         add(ToolSpec(
             name = "generate_prototype",
-            description = "Запустить генерацию визуального прототипа (картинки-макета) для клиента. Вызывайте сразу, когда клиент просит показать пример дизайна.",
+            description = "Запустить генерацию визуального прототипа (картинки-макета) для клиента. Вызывайте после расчёта/корзины (если они тоже просились), когда клиент просит показать пример дизайна.",
             parameters = buildJsonObject {
                 put("type", "object")
                 putJsonObject("properties") {

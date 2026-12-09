@@ -14,6 +14,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 import com.azarin.typography.processing.LlmJob
 import com.azarin.typography.processing.ToolExecution
 import com.azarin.typography.services.ToolCall
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
@@ -167,6 +169,7 @@ internal fun ResponseHandler.requestAi(bot: Bot, chatId: Long, text: String, rol
     val catalogRates = pricing.knownCatalogRates()
     val checkedAmounts = java.util.Collections.synchronizedSet(mutableSetOf<String>())
     val lastCheckedLines = java.util.concurrent.atomic.AtomicReference<List<PricingLine>?>(null)
+    val cartTouchedInTurn = AtomicBoolean(false)
     val finished = AtomicBoolean()
     val isCurrent = {
         val current = sessionManager.getSession(chatId)
@@ -194,28 +197,46 @@ internal fun ResponseHandler.requestAi(bot: Bot, chatId: Long, text: String, rol
             "update_cart" -> {
                 val action = call.arguments["action"]?.jsonPrimitive?.contentOrNull?.lowercase().orEmpty()
                 val idx = call.arguments["index"]?.jsonPrimitive?.intOrNull
-                val prod = call.arguments["product"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-                val qty = call.arguments["quantity"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-                val det = call.arguments["details"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-                val pLines = parseToolPricingLines(call.arguments["pricing_items"])
-                val qRes = pLines.takeIf { it.isNotEmpty() }?.let(pricing::quote)
-                if (qRes?.calculated == true) {
-                    qRes.completeAmount?.let(checkedAmounts::add)
-                    lastCheckedLines.set(pLines)
-                }
-                val currentCart = orderCarts[chatId] ?: OrderCart()
-                val updated = when (action) {
-                    "add" -> if (prod.isNotBlank()) currentCart.add(CartItem(prod, qty, det, estimateRub = qRes?.completeAmount)) else currentCart
-                    "replace" -> if (idx != null && prod.isNotBlank()) currentCart.replaceAt(idx, CartItem(prod, qty, det, estimateRub = qRes?.completeAmount)) else currentCart
-                    "remove" -> if (idx != null && idx in 1..currentCart.items.size) currentCart.remove(currentCart.items[idx - 1].id) else currentCart
-                    "clear" -> OrderCart()
-                    else -> currentCart
+                var updated = orderCarts[chatId] ?: OrderCart()
+                var lastEstimate: String? = null
+                val batchItems = (call.arguments["items"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
+                if (action == "add" && batchItems.isNotEmpty()) {
+                    for (entry in batchItems) {
+                        val prod = entry["product"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                        val qty = entry["quantity"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                        val det = entry["details"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                        val pLines = parseToolPricingLines(entry["pricing_items"])
+                        val qRes = pLines.takeIf { it.isNotEmpty() }?.let(pricing::quote)
+                        if (qRes?.calculated == true) {
+                            qRes.completeAmount?.let { checkedAmounts.add(it); lastEstimate = it }
+                            lastCheckedLines.set(pLines)
+                        }
+                        if (prod.isNotBlank()) updated = updated.add(CartItem(prod, qty, det, estimateRub = qRes?.completeAmount))
+                    }
+                } else {
+                    val prod = call.arguments["product"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                    val qty = call.arguments["quantity"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                    val det = call.arguments["details"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                    val pLines = parseToolPricingLines(call.arguments["pricing_items"])
+                    val qRes = pLines.takeIf { it.isNotEmpty() }?.let(pricing::quote)
+                    if (qRes?.calculated == true) {
+                        qRes.completeAmount?.let { checkedAmounts.add(it); lastEstimate = it }
+                        lastCheckedLines.set(pLines)
+                    }
+                    updated = when (action) {
+                        "add" -> if (prod.isNotBlank()) updated.add(CartItem(prod, qty, det, estimateRub = qRes?.completeAmount)) else updated
+                        "replace" -> if (idx != null && prod.isNotBlank()) updated.replaceAt(idx, CartItem(prod, qty, det, estimateRub = qRes?.completeAmount)) else updated
+                        "remove" -> if (idx != null && idx in 1..updated.items.size) updated.remove(updated.items[idx - 1].id) else updated
+                        "clear" -> OrderCart()
+                        else -> updated
+                    }
                 }
                 orderCarts[chatId] = updated
+                cartTouchedInTurn.set(true)
                 ToolExecution(buildJsonObject {
                     put("status", "ok")
                     put("cart", updated.summary())
-                    qRes?.completeAmount?.let { put("item_estimate_rub", it) }
+                    lastEstimate?.let { put("item_estimate_rub", it) }
                 }.toString())
             }
             "generate_prototype" -> {
@@ -237,6 +258,7 @@ internal fun ResponseHandler.requestAi(bot: Bot, chatId: Long, text: String, rol
         chatId, aiPrompt, emptyList(), userPrompt, role,
         historyFrom = { synchronized(history) { history.toList() } },
         isCurrent = isCurrent,
+        nativeSystemPrompt = nativeAiPrompt,
         nativeTools = consultationTools(models.imageService != null),
         executeTool = executeNativeTool,
         trace = trace,
@@ -304,7 +326,16 @@ internal fun ResponseHandler.requestAi(bot: Bot, chatId: Long, text: String, rol
         if (reply?.malformed == true) journal.error("Консультация", "Модель повторно вернула ответ в некорректном формате.")
         val prototypeRequest = reply?.prototype
         if (prototypeRequest != null && reply.pricing == null && reply.order == null && reply.options.isEmpty()) {
-            rememberTurn(chatId, history, text, "Запущена генерация визуального прототипа: ${prototypeRequest.prompt.take(500)}")
+            val preSummary = when {
+                cartTouchedInTurn.get() -> orderCarts[chatId]?.takeIf { it.items.isNotEmpty() }?.summary()
+                lastCheckedLines.get() != null -> pricing.quote(lastCheckedLines.get().orEmpty()).takeIf { it.calculated }?.text
+                else -> null
+            }
+            if (!preSummary.isNullOrBlank()) {
+                val kb = keyboardFactory.aiChat(cartCount = orderCarts[chatId]?.items?.size ?: 0)
+                sendOrEditMessage(bot, chatId, preSummary, kb, editPrevious = false, markdown = false)
+            }
+            rememberTurn(chatId, history, text, listOfNotNull(preSummary, "Запущена генерация визуального прототипа: ${prototypeRequest.prompt.take(500)}").joinToString("\n\n"))
             generateDesign(bot, chatId, prototypeRequest.prompt, fromConsultation = true, trace = trace)
             return@LlmJob
         }

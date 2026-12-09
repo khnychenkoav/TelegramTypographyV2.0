@@ -99,6 +99,7 @@ internal class ResponseHandler(
     internal val pricing = AiPricing(catalog, priceListProvider, calculatorService, settings.flows)
     internal val knownProductNames = (catalog.customItems.map { it.name } + settings.flows.map { it.name }).distinct()
     internal val aiPrompt = consultationSystemPrompt(settings, pricing.guide)
+    internal val nativeAiPrompt = consultationSystemPrompt(settings, pricing.guide, nativeTools = true)
     internal val handoffContexts = dialogState("handoff", String.serializer())
     internal val repeatPreviews = dialogState("repeat-preview", PendingOrder.serializer())
     internal val pendingOrders = dialogState("pending-order", PendingOrder.serializer())

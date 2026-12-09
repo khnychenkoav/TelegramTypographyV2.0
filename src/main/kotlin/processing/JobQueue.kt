@@ -32,6 +32,7 @@ data class LlmJob(
     val historyFrom: () -> List<Pair<String, String>> = { history },
     val isCurrent: () -> Boolean = { true },
     val lookup: (String) -> String? = { null },
+    val nativeSystemPrompt: String? = null,
     val nativeTools: List<ToolSpec> = emptyList(),
     val executeTool: ((ToolCall) -> ToolExecution)? = null,
     val trace: (String, String) -> Unit = { _, _ -> },
@@ -118,12 +119,12 @@ class JobQueue(
 
             suspend fun invokeTools(
                 active: LlmService, sys: String, hist: List<Pair<String, String>>, prompt: String,
-                exchanges: List<ToolExchange>
+                tools: List<ToolSpec>, exchanges: List<ToolExchange>
             ): ToolStep = when (active) {
-                is MaskedCloudText -> active.generateWithTools(sys, hist, prompt, job.nativeTools, exchanges,
+                is MaskedCloudText -> active.generateWithTools(sys, hist, prompt, tools, exchanges,
                     job.cloudConsultation, decision = { job.trace("Маршрут модели", it) }, knownPrivate = job.cloudPrivateTerms,
                     allowFallback = job.allowFallback, onUsage = reportUsage)
-                is ToolCapableLlm -> active.generateWithTools(sys, hist, prompt, job.nativeTools, exchanges, reportUsage)
+                is ToolCapableLlm -> active.generateWithTools(sys, hist, prompt, tools, exchanges, reportUsage)
                 else -> ToolStep.Final(active.generateWithHistory(sys, hist, prompt, reportUsage))
             }
 
@@ -131,10 +132,12 @@ class JobQueue(
             val exchanges = mutableListOf<ToolExchange>()
             var currentAnswer: String? = null
             if (job.nativeTools.isNotEmpty() && job.executeTool != null && supportsNativeTools(activePair.second)) {
+                val nativeSys = job.nativeSystemPrompt ?: job.systemPrompt
                 for (round in 0 until MAX_NATIVE_TOOL_ROUNDS) {
                     if (!job.isCurrent()) break
+                    val roundTools = if (round < MAX_NATIVE_TOOL_ROUNDS - 1) job.nativeTools else emptyList()
                     val step = try {
-                        invokeTools(activePair.second, job.systemPrompt, history, job.newUserPrompt, exchanges)
+                        invokeTools(activePair.second, nativeSys, history, job.newUserPrompt, roundTools, exchanges)
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (primaryError: Exception) {
@@ -146,7 +149,7 @@ class JobQueue(
                                 onModelFailure(activePair.first, primaryError)
                                 activePair = alternate
                                 responseRole = alternate.first
-                                invokeTools(activePair.second, job.systemPrompt, history, job.newUserPrompt, exchanges)
+                                invokeTools(activePair.second, nativeSys, history, job.newUserPrompt, roundTools, exchanges)
                             } else throw primaryError
                         } else throw primaryError
                     }
@@ -277,7 +280,7 @@ class JobQueue(
     }
 
     private companion object {
-        const val MAX_NATIVE_TOOL_ROUNDS = 4
+        const val MAX_NATIVE_TOOL_ROUNDS = 5
         const val MAX_FOLLOW_UP_ROUNDS = 2
     }
 }
