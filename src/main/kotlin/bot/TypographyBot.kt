@@ -67,6 +67,13 @@ class TypographyBot internal constructor(
         httpClientInterceptors = listOf(PollingTransport(onHealthy, onRequestFailure))
         dispatch {
             telegramError { onIssue(describePollingError(error.getErrorMessage())) }
+            command("ask") {
+                if (message.chat.id == operatorChat && message.addressedHere()) {
+                    onUpdate()
+                    val q = message.text.orEmpty().substringAfter(' ', "").trim()
+                    handler.askAiForManager(bot, message.chat.id, message.messageId, message.messageThreadId, q)
+                }
+            }
             command("start") {
                 if (message.chat.type == "private" && message.addressedHere() && canProcess(bot, message.chat)) {
                     onUpdate()
@@ -210,6 +217,9 @@ class TypographyBot internal constructor(
     fun start() {
         client.startPolling()
         handler.startReminders(client)
+        Thread.ofVirtual().name("manager-help-topic").start {
+            runCatching { handler.inbox.ensureHelpTopic(client) }
+        }
     }
     fun stop() = client.stopPolling()
     internal fun replyFromPanel(chatId: Long, text: String) = handler.replyFromPanel(client, chatId, text)
@@ -217,7 +227,7 @@ class TypographyBot internal constructor(
 
     companion object {
         private val CONSENT_COMMANDS = setOf("/start", "/privacy", "/settings", "/important",
-            "/orders", "/cart", "/chatid", "/news_message", "/cancel", "/unsubscribe")
+            "/orders", "/cart", "/ask", "/chatid", "/news_message", "/cancel", "/unsubscribe")
 
         private fun probe(value: String, apiAddress: String = TELEGRAM_API): Bot = bot {
             apiUrl = apiAddress

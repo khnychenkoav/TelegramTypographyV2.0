@@ -5,6 +5,7 @@ import kotlinx.serialization.json.*
 
 private fun pricingItemSchema(): JsonObject = buildJsonObject {
     put("type", "object")
+    put("additionalProperties", false)
     putJsonObject("properties") {
         putJsonObject("type") {
             put("type", "string")
@@ -23,6 +24,7 @@ private fun pricingItemSchema(): JsonObject = buildJsonObject {
 
 private fun cartEntrySchema(): JsonObject = buildJsonObject {
     put("type", "object")
+    put("additionalProperties", false)
     putJsonObject("properties") {
         putJsonObject("product") { put("type", "string"); put("description", "Название изделия") }
         putJsonObject("quantity") { put("type", "string"); put("description", "Тираж, например «500 шт.»") }
@@ -44,6 +46,7 @@ internal fun consultationTools(canGenerateImages: Boolean): List<ToolSpec> = bui
             "ВНИМАНИЕ: badge — ТОЛЬКО металлические значки; для круглых наклеек/стикеров используйте material_check (плёнка) или cutting_and_printing, но не badge.",
         parameters = buildJsonObject {
             put("type", "object")
+            put("additionalProperties", false)
             putJsonObject("properties") {
                 putJsonObject("items") {
                     put("type", "array")
@@ -69,6 +72,7 @@ internal fun consultationTools(canGenerateImages: Boolean): List<ToolSpec> = bui
         description = "Изменить корзину клиента: добавить одну или сразу несколько позиций (action=add с массивом items или полями product/quantity), заменить позицию 1..N (replace), удалить (remove) или очистить (clear).",
         parameters = buildJsonObject {
             put("type", "object")
+            put("additionalProperties", false)
             putJsonObject("properties") {
                 putJsonObject("action") { put("type", "string"); put("description", "add | replace | remove | clear") }
                 putJsonObject("index") { put("type", "integer"); put("description", "Номер позиции 1..N для replace или remove") }
@@ -95,6 +99,7 @@ internal fun consultationTools(canGenerateImages: Boolean): List<ToolSpec> = bui
             description = "Запустить генерацию визуального прототипа (картинки-макета) для клиента. Вызывайте после расчёта/корзины (если они тоже просились), когда клиент просит показать пример дизайна.",
             parameters = buildJsonObject {
                 put("type", "object")
+                put("additionalProperties", false)
                 putJsonObject("properties") {
                     putJsonObject("prompt") {
                         put("type", "string")

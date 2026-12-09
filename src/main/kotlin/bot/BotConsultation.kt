@@ -199,49 +199,83 @@ internal fun ResponseHandler.requestAi(bot: Bot, chatId: Long, text: String, rol
                 ToolExecution(buildJsonObject { put("cart", textCart) }.toString())
             }
             "update_cart" -> {
-                val action = call.arguments["action"]?.jsonPrimitive?.contentOrNull?.lowercase().orEmpty()
-                val idx = call.arguments["index"]?.jsonPrimitive?.intOrNull
-                var updated = orderCarts[chatId] ?: OrderCart()
-                var lastEstimate: String? = null
-                val batchItems = (call.arguments["items"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
-                if (action == "add" && batchItems.isNotEmpty()) {
-                    for (entry in batchItems) {
-                        val prod = entry["product"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-                        val qty = entry["quantity"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-                        val det = entry["details"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-                        val pLines = parseToolPricingLines(entry["pricing_items"])
-                        val qRes = pLines.takeIf { it.isNotEmpty() }?.let(pricing::quote)
-                        if (qRes?.calculated == true) {
-                            qRes.completeAmount?.let { checkedAmounts.add(it); lastEstimate = it }
-                            lastCheckedLines.set(pLines)
-                        }
-                        if (prod.isNotBlank()) updated = updated.add(CartItem(prod, qty, det, estimateRub = qRes?.completeAmount))
-                    }
+                val action = call.arguments["action"]?.jsonPrimitive?.contentOrNull?.trim()?.lowercase().orEmpty()
+                if (action !in setOf("add", "replace", "remove", "clear")) {
+                    ToolExecution("""{"error":"Некорректный или пустой action «$action». Укажите одно из: add, replace, remove, clear."}""")
                 } else {
-                    val prod = call.arguments["product"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-                    val qty = call.arguments["quantity"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-                    val det = call.arguments["details"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-                    val pLines = parseToolPricingLines(call.arguments["pricing_items"])
-                    val qRes = pLines.takeIf { it.isNotEmpty() }?.let(pricing::quote)
-                    if (qRes?.calculated == true) {
-                        qRes.completeAmount?.let { checkedAmounts.add(it); lastEstimate = it }
-                        lastCheckedLines.set(pLines)
+                    val idx = call.arguments["index"]?.jsonPrimitive?.intOrNull
+                    var updated = orderCarts[chatId] ?: OrderCart()
+                    var lastEstimate: String? = null
+                    var validationFail: String? = null
+                    val batchItems = (call.arguments["items"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
+                    if (action == "add" && batchItems.isNotEmpty()) {
+                        var added = 0
+                        for (entry in batchItems) {
+                            val prod = entry["product"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                            val qty = entry["quantity"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                            val det = entry["details"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                            if (prod.isBlank() || qty.isBlank()) {
+                                validationFail = "В items для action=add у каждой позиции должны быть заполнены product и quantity."
+                                break
+                            }
+                            val pLines = parseToolPricingLines(entry["pricing_items"])
+                            val err = if (pLines.isNotEmpty()) pricing.validateToolLines(pLines, allowRawSheets) else null
+                            if (err != null) { validationFail = err; break }
+                            val qRes = pLines.takeIf { it.isNotEmpty() }?.let(pricing::quote)
+                            if (qRes?.calculated == true) {
+                                qRes.completeAmount?.let { checkedAmounts.add(it); lastEstimate = it }
+                                lastCheckedLines.set(pLines)
+                            }
+                            updated = updated.add(CartItem(prod, qty, det, estimateRub = qRes?.completeAmount))
+                            added++
+                        }
+                        if (validationFail == null && added == 0) validationFail = "Массив items пуст — ничего не добавлено."
+                    } else {
+                        val prod = call.arguments["product"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                        val qty = call.arguments["quantity"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                        val det = call.arguments["details"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                        val pLines = parseToolPricingLines(call.arguments["pricing_items"])
+                        val err = if (pLines.isNotEmpty()) pricing.validateToolLines(pLines, allowRawSheets) else null
+                        if (err != null) {
+                            validationFail = err
+                        } else {
+                            val qRes = pLines.takeIf { it.isNotEmpty() }?.let(pricing::quote)
+                            if (qRes?.calculated == true) {
+                                qRes.completeAmount?.let { checkedAmounts.add(it); lastEstimate = it }
+                                lastCheckedLines.set(pLines)
+                            }
+                            when (action) {
+                                "add" -> if (prod.isBlank() || qty.isBlank()) {
+                                    validationFail = "Для action=add укажите product и quantity (или массив items)."
+                                } else {
+                                    updated = updated.add(CartItem(prod, qty, det, estimateRub = qRes?.completeAmount))
+                                }
+                                "replace" -> if (idx == null || idx !in 1..updated.items.size || prod.isBlank()) {
+                                    validationFail = "Для action=replace укажите корректный index (1..${updated.items.size}) и product."
+                                } else {
+                                    updated = updated.replaceAt(idx, CartItem(prod, qty, det, estimateRub = qRes?.completeAmount))
+                                }
+                                "remove" -> if (idx == null || idx !in 1..updated.items.size) {
+                                    validationFail = "Для action=remove укажите корректный index (1..${updated.items.size})."
+                                } else {
+                                    updated = updated.remove(updated.items[idx - 1].id)
+                                }
+                                "clear" -> updated = OrderCart()
+                            }
+                        }
                     }
-                    updated = when (action) {
-                        "add" -> if (prod.isNotBlank()) updated.add(CartItem(prod, qty, det, estimateRub = qRes?.completeAmount)) else updated
-                        "replace" -> if (idx != null && prod.isNotBlank()) updated.replaceAt(idx, CartItem(prod, qty, det, estimateRub = qRes?.completeAmount)) else updated
-                        "remove" -> if (idx != null && idx in 1..updated.items.size) updated.remove(updated.items[idx - 1].id) else updated
-                        "clear" -> OrderCart()
-                        else -> updated
+                    if (validationFail != null) {
+                        ToolExecution(buildJsonObject { put("error", validationFail) }.toString())
+                    } else {
+                        orderCarts[chatId] = updated
+                        cartTouchedInTurn.set(true)
+                        ToolExecution(buildJsonObject {
+                            put("status", "ok")
+                            put("cart", updated.summary())
+                            lastEstimate?.let { put("item_estimate_rub", it) }
+                        }.toString())
                     }
                 }
-                orderCarts[chatId] = updated
-                cartTouchedInTurn.set(true)
-                ToolExecution(buildJsonObject {
-                    put("status", "ok")
-                    put("cart", updated.summary())
-                    lastEstimate?.let { put("item_estimate_rub", it) }
-                }.toString())
             }
             "generate_prototype" -> {
                 val prompt = call.arguments["prompt"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
@@ -428,8 +462,8 @@ internal fun ResponseHandler.requestAi(bot: Bot, chatId: Long, text: String, rol
         }?.let { order ->
             val details = order.details.lineSequence().filterNot { UNVERIFIED_MONEY.containsMatchIn(it) || mentionsDiscount(it) }.joinToString("\n")
             val approved = files.firstOrNull {
-                it.kind == "Прототип" && Regex("""(?iu)эт(?:от|у|о)|готов|подх|нрав|соглас|оформ""").containsMatchIn(text) &&
-                    sharesProduct(order.product, it.caption)
+                it.kind == "Прототип" && Regex("""(?iu)эт(?:от|у|о)|готов|подх|нрав|соглас|оформ|кайф|скин|добав|прикреп|такие|хочу|беру""").containsMatchIn(text) &&
+                    (sharesProduct(order.product, it.caption) || it.caption.isNotBlank())
             }?.message
             val savedFiles = activeDraft?.takeIf {
                 it.revision == editing?.number && (it.product.equals(order.product, true) || sharesProduct(order.product, it.product))

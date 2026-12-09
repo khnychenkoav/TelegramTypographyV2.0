@@ -35,6 +35,11 @@ internal fun ResponseHandler.wantsManager(chatId: Long, text: String): Boolean {
 internal fun ResponseHandler.handleManagerMessage(env: MessageHandlerEnvironment, session: UserSession): Boolean {
     val message = env.message
     val managerId = message.from?.id ?: return false
+    val rawText = message.text?.trim().orEmpty()
+    if (rawText.startsWith("? ") && rawText.length > 2) {
+        askAiForManager(env.bot, message.chat.id, message.messageId, message.messageThreadId, rawText.drop(2).trim())
+        return true
+    }
     val anchor = message.replyToMessage?.takeIf { botId != null && it.from?.id == botId }
     val ticketText = anchor?.let { it.text ?: it.caption.orEmpty() }.orEmpty()
     if (care.managerReply(env.bot, ticketText, managerIdentity(requireNotNull(message.from)), message.text)) return true
@@ -111,6 +116,49 @@ private fun ResponseHandler.relayManagerMessage(env: MessageHandlerEnvironment, 
         return
     }
     recordManagerReply(client, sent, text ?: message.caption ?: "Вложение от менеджера", text == null, speaker)
+}
+
+internal fun ResponseHandler.askAiForManager(bot: Bot, chatId: Long, replyToId: Long, threadId: Long?, question: String) {
+    if (question.isBlank()) {
+        bot.sendMessage(ChatId.fromId(chatId), "Напишите вопрос после команды, например: /ask сколько стоят 500 визиток 4+4?", replyToMessageId = replyToId)
+        return
+    }
+    if (models.select(ModelRole.FAST) == null && models.select(ModelRole.SMART) == null) {
+        bot.sendMessage(ChatId.fromId(chatId), "Текстовая модель ИИ сейчас не подключена.", replyToMessageId = replyToId)
+        return
+    }
+    val sys = "Ты внутренний ИИ-помощник для менеджеров типографии «${settings.shop}». Отвечай кратко, по делу, без Markdown. " +
+        "Для расчёта точной стоимости всегда вызывай calculate_price по прайсу ниже.\n\n${pricing.guide}"
+    val clientInTopic = inbox.clientInThread(threadId)
+    val context = clientInTopic?.let { cid ->
+        val recent = archive.read(cid, 8).first.joinToString("\n") { "${it.author.label}: ${it.text.take(200)}" }
+        if (recent.isNotBlank()) "Контекст последних сообщений с клиентом в этой теме:\n$recent\n\n" else ""
+    }.orEmpty()
+    val tools = consultationTools(canGenerateImages = false).filter { it.name == "calculate_price" }
+    val submitted = jobQueue.submit(LlmJob(
+        chatId = -kotlin.math.abs(chatId) - (threadId ?: 0L),
+        systemPrompt = sys,
+        history = emptyList(),
+        newUserPrompt = "${context}Вопрос менеджера (ответ виден только менеджеру):\n$question",
+        role = ModelRole.FAST,
+        nativeSystemPrompt = sys,
+        nativeTools = tools,
+        executeTool = { call ->
+            val lines = parseToolPricingLines(call.arguments["items"])
+            val err = if (lines.isNotEmpty()) pricing.validateToolLines(lines, allowRawSheets = false) else "Передайте items."
+            if (err != null) com.azarin.typography.processing.ToolExecution("""{"error":${kotlinx.serialization.json.JsonPrimitive(err)}}""")
+            else com.azarin.typography.processing.ToolExecution(pricing.inspectForModel(lines).first)
+        },
+        cloudConsultation = true,
+        allowFallback = true
+    ) { answer ->
+        val text = answer?.let { AiReply.read(it).text.ifBlank { it } }?.take(3800)
+            ?: "Не удалось получить ответ ИИ. Попробуйте повторить запрос."
+        bot.sendMessage(ChatId.fromId(chatId), "🤖 Подсказка ИИ:\n\n$text", replyToMessageId = replyToId)
+    })
+    if (!submitted) {
+        bot.sendMessage(ChatId.fromId(chatId), "Очередь ИИ сейчас занята, попробуйте через пару секунд.", replyToMessageId = replyToId)
+    }
 }
 
 internal fun ResponseHandler.replyFromPanel(bot: Bot, client: Long, text: String): Boolean {

@@ -78,7 +78,10 @@ internal class FunnelAnalyticsPanel(
                 val conv = if (quotes > 0) "%.1f%%".format(minOf(100.0, totalOrders * 100.0 / quotes)) else "—"
                 val closeRate = if (totalOrders > 0) "%.1f%%".format(doneOrders * 100.0 / totalOrders) else "—"
                 conversionLabel.text = "Конверсия расчёт → заказ: $conv   ·   Завершение заказов: $closeRate"
-                avgEstimateLabel.text = "Средняя оценка заказа: " + (avgRub?.let { "$it ₽" } ?: "пока нет данных")
+                val toolCalls = metrics[Metric.TOOL_CALLS]
+                val toolErrors = metrics[Metric.TOOL_ERRORS]
+                val toolInfo = if (toolCalls > 0) "   ·   Инструменты ИИ: $toolCalls (ошибок: $toolErrors)" else ""
+                avgEstimateLabel.text = "Средняя оценка заказа: " + (avgRub?.let { "$it ₽" } ?: "пока нет данных") + toolInfo
                 topModel.items = top
                 topModel.fireTableDataChanged()
             }

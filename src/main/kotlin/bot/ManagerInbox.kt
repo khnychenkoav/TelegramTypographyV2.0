@@ -95,6 +95,38 @@ internal class ManagerInbox(
         return true
     }
 
+    fun ensureHelpTopic(bot: Bot) {
+        if (group >= 0 || !isForum()) return
+        if (existing(HELP_TOPIC_KEY) != null) return
+        val result = call("createForumTopic", buildJsonObject {
+            put("chat_id", group)
+            put("name", "📖 Помощь")
+        }).body as? JsonObject
+        val thread = result?.get("message_thread_id")?.jsonPrimitive?.longOrNull ?: return
+        if (thread <= 0) return
+        db.read { exec("INSERT OR REPLACE INTO inbox_topics VALUES (?,?,?,?)", scope, group, HELP_TOPIC_KEY, thread) }
+        val guide = """
+            📖 Памятка для менеджеров
+
+            1. Работа с заявками в 1 клик:
+            • В карточке заказа сразу доступны кнопки смены статуса (▶️ В работу, ✅ Согласован, 🏭 В печать, 📦 Готов, 🏁 Выдан, ❌ Отменить).
+            • Карточка обновляется на месте — чат не засоряется дублями. При первом клике заказ автоматически закрепляется за вами.
+
+            2. Как указать цену / оценку:
+            • Нажмите «💰 Цена» и ответьте (Reply) на сообщение бота — можно просто числом (40000), диапазоном (15000–50000) или строкой «Цена: 40000».
+
+            3. Как писать клиенту:
+            • В теме клиента просто пишите сообщение — оно уйдёт клиенту (если диалог открыт).
+            • Чтобы открыть/закрыть диалог с клиентом, нажмите кнопку в карточке заказа.
+
+            4. Полезные команды в чате менеджеров:
+            • /orders — очередь заявок с фильтрами (Все · Свободные · Мои · В работе).
+            • /ask <вопрос> или ? <вопрос> — спросить ИИ-помощника (расчёт по прайсу, подсказка по ответу клиенту). Ответ виден только менеджерам!
+            • /important — назначить текущую тему для напоминаний о ждущих клиентах.
+        """.trimIndent()
+        routed(HELP_TOPIC_KEY, thread, "sendMessage") { put("text", guide) }
+    }
+
     fun hasClientTopic(client: Long) = isForum() && existing(client) != null
 
     fun seedUnprocessed(orders: List<WorkOrder>) {
@@ -203,5 +235,9 @@ internal class ManagerInbox(
                 }
             }
         }
+    }
+
+    private companion object {
+        const val HELP_TOPIC_KEY = -1L
     }
 }

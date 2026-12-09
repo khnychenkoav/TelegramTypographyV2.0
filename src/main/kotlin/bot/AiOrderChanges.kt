@@ -5,7 +5,7 @@ import com.azarin.typography.services.ModelRole
 import com.github.kotlintelegrambot.Bot
 
 private val editIntent = Regex("""(?iuU)\b(?:измен[иия]|исправ|поменя|обнов|замени|скорректир)\p{L}*.{0,55}(?:заказ|заявк|тираж|размер|материал|макет)""")
-private val attachIntent = Regex("""(?iuU)\b(?:прикреп|прилож|добав)\p{L}*.{0,50}(?:файл|фото|прототип|макет|картинк|изображени|эт[оу])""")
+private val attachIntent = Regex("""(?iuU)\b(?:прикреп|прилож|добав|скин[ьу]|отправ|переда)\p{L}*.{0,55}(?:файл|фото|прототип|макет|картинк|изображени|эт[оу]|их|такие|вариант|менеджер|заказ|заявк)""")
 private val production = Regex("""(?iuU)\b(?:печат(?:ь|и|ать|ай(?:те)?)|(?:напечат|распечат|отпечат|изготов|тираж|резк)\p{L}*)\b""")
 private val forPrint = Regex("""(?iuU)\bдля\s+печати\b""")
 private val designOnly = Regex("""(?iuU)\b(?:только|лишь)\s+(?:дизайн|макет|разработ)|без\s+печати|печатать\s+не\s+(?:надо|нужно)|не\s+нужна\s+печать""")
@@ -134,22 +134,23 @@ internal fun ResponseHandler.resolveFiles(chat: Long, ids: List<Long>): List<Tel
 internal fun ResponseHandler.requestOrderRevision(bot: Bot, chat: Long, text: String, attached: WorkOrder?): Boolean {
     if (!editIntent.containsMatchIn(text) && !attachIntent.containsMatchIn(text)) return false
     val number = orderCode.find(text)?.groupValues?.get(1)?.toLongOrNull() ?: editOrder[chat] ?: attached?.number
-        ?: discussion.current(chat)?.number ?: return false
+        ?: discussion.current(chat)?.number ?: orders.clientOrders(chat).firstOrNull { !it.status.closed }?.number ?: return false
     val order = orders.get(number)?.takeIf { it.client == chat } ?: return false
     if (attachIntent.containsMatchIn(text)) {
         val source = replyFile[chat]?.let { attachments.find(orders.scope, chat, it) } ?: run {
             val candidates = referenceFiles(chat, sessionManager.getSession(chat).contextClearedAt)
             candidates.firstOrNull { text.contains(it.name, ignoreCase = true) }
-                ?: candidates.firstOrNull { it.kind == "Прототип" && text.contains("последн", true) && text.contains("прототип", true) }
+                ?: candidates.firstOrNull { it.kind == "Прототип" }
+                ?: candidates.firstOrNull()
         }
         if (source != null && orders.attachFile(number, chat, source) != null) {
             val sent = inbox.file(bot, chat, source)
-            if (inbox.post(bot, chat, "${order.code} · Клиент прикрепил ${source.name}\n\n${orderAnchor(order)}")) {
+            if (inbox.post(bot, chat, "${order.code} · Клиент прикрепил ${source.kind.lowercase()} (${source.name})\n\n${orderAnchor(order)}")) {
                 inbox.received(chat)
             }
             val suffix = if (sent) "" else " Файл доступен в панели, Telegram пока не доставил копию в приёмную."
             val buttons = if (support.isOpen(chat)) keyboardFactory.customerSupport() else keyboardFactory.aiChat()
-            sendOrEditMessage(bot, chat, "Прикрепил «${source.name}» к ${order.code}.$suffix", buttons, editPrevious = false)
+            sendOrEditMessage(bot, chat, "Прикрепил «${source.name}» к заказу ${order.code} и отправил менеджеру.$suffix", buttons, editPrevious = false)
             return true
         }
         if (!editIntent.containsMatchIn(text)) {

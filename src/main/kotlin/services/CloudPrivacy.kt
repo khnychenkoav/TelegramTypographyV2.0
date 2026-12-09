@@ -191,9 +191,18 @@ internal class MaskedCloudText(
             return ToolStep.Final(fallbackRes)
         }
         val turns = history.map { (question, answer) -> mask(question, knownPrivate) to mask(answer, knownPrivate) }
-        decision("История и текущий вопрос очищены на этом компьютере; системные правила и инструменты отправлены без изменений.")
+        val maskedExchanges = exchanges.map { ex ->
+            val safeResult = PersonalDataMasker.mask(ex.resultJson, knownPrivate)
+            val safeArgs = runCatching {
+                kotlinx.serialization.json.Json.parseToJsonElement(
+                    PersonalDataMasker.mask(ex.call.arguments.toString(), knownPrivate)
+                ) as? kotlinx.serialization.json.JsonObject
+            }.getOrNull() ?: ex.call.arguments
+            ex.copy(call = ex.call.copy(arguments = safeArgs), resultJson = safeResult)
+        }
+        decision("История, вопрос и данные инструментов очищены на этом компьютере; системные правила отправлены без изменений.")
         return try {
-            withTimeoutOrNull(waitMs) { toolCloud.generateWithTools(systemPrompt, turns, user, tools, exchanges, onUsage) }
+            withTimeoutOrNull(waitMs) { toolCloud.generateWithTools(systemPrompt, turns, user, tools, maskedExchanges, onUsage) }
                 ?: error("Облачная модель не ответила вовремя.")
         } catch (cancelled: CancellationException) {
             throw cancelled

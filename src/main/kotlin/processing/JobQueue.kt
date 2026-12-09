@@ -130,6 +130,7 @@ class JobQueue(
 
             var activePair = selected
             val exchanges = mutableListOf<ToolExchange>()
+            val seenCalls = mutableSetOf<String>()
             var currentAnswer: String? = null
             if (job.nativeTools.isNotEmpty() && job.executeTool != null && supportsNativeTools(activePair.second)) {
                 val nativeSys = job.nativeSystemPrompt ?: job.systemPrompt
@@ -162,9 +163,28 @@ class JobQueue(
                             var direct: String? = null
                             var escalate = false
                             for (call in step.calls) {
+                                metrics.add(Metric.TOOL_CALLS)
+                                if (call.parseError != null) {
+                                    metrics.add(Metric.TOOL_ERRORS)
+                                    val errJson = """{"error":"${call.parseError.replace("\"", "'")}"}"""
+                                    job.trace("Ошибка аргументов: ${call.name}", errJson)
+                                    exchanges += ToolExchange(call, errJson, round)
+                                    continue
+                                }
+                                val dedupKey = "${call.name}:${call.arguments}"
+                                if (!seenCalls.add(dedupKey)) {
+                                    val dupJson = """{"cached":true,"note":"Этот вызов с теми же аргументами уже выполнен выше — используйте прежний результат."}"""
+                                    job.trace("Повтор инструмента: ${call.name}", "Пропущен дубль вызова.")
+                                    exchanges += ToolExchange(call, dupJson, round)
+                                    continue
+                                }
                                 val exec = job.executeTool.invoke(call)
+                                if ("\"error\":" in exec.resultJson) metrics.add(Metric.TOOL_ERRORS)
                                 job.trace("Инструмент: ${call.name}", exec.resultJson.take(400))
-                                exchanges += ToolExchange(call, exec.resultJson)
+                                val compact = if (exec.resultJson.length > MAX_TOOL_RESULT_CHARS) {
+                                    exec.resultJson.take(MAX_TOOL_RESULT_CHARS) + "...\"}"
+                                } else exec.resultJson
+                                exchanges += ToolExchange(call, compact, round)
                                 if (exec.escalateToSmart) escalate = true
                                 if (exec.directAnswer != null) direct = exec.directAnswer
                             }
@@ -282,5 +302,6 @@ class JobQueue(
     private companion object {
         const val MAX_NATIVE_TOOL_ROUNDS = 5
         const val MAX_FOLLOW_UP_ROUNDS = 2
+        const val MAX_TOOL_RESULT_CHARS = 2400
     }
 }

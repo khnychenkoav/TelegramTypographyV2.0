@@ -53,8 +53,8 @@ internal object NativeToolsCodec {
             messages.forEach { (role, content) ->
                 add(buildJsonObject { put("role", role); put("content", content) })
             }
-            exchanges.forEach { ex ->
-                if (isGiga) {
+            if (isGiga) {
+                exchanges.forEach { ex ->
                     add(buildJsonObject {
                         put("role", "assistant")
                         put("content", "")
@@ -68,29 +68,49 @@ internal object NativeToolsCodec {
                         put("name", ex.call.name)
                         put("content", ex.resultJson)
                     })
-                } else {
+                }
+            } else {
+                // Canonical OpenAI format: group parallel tool_calls of the same round into ONE assistant message,
+                // followed by all corresponding role="tool" messages.
+                val groups = groupByRound(exchanges)
+                groups.forEach { group ->
                     add(buildJsonObject {
                         put("role", "assistant")
                         put("content", JsonNull)
                         putJsonArray("tool_calls") {
-                            add(buildJsonObject {
-                                put("id", ex.call.id)
-                                put("type", "function")
-                                putJsonObject("function") {
-                                    put("name", ex.call.name)
-                                    put("arguments", ex.call.arguments.toString())
-                                }
-                            })
+                            group.forEach { ex ->
+                                add(buildJsonObject {
+                                    put("id", ex.call.id)
+                                    put("type", "function")
+                                    putJsonObject("function") {
+                                        put("name", ex.call.name)
+                                        put("arguments", ex.call.arguments.toString())
+                                    }
+                                })
+                            }
                         }
                     })
-                    add(buildJsonObject {
-                        put("role", "tool")
-                        put("tool_call_id", ex.call.id)
-                        put("content", ex.resultJson)
-                    })
+                    group.forEach { ex ->
+                        add(buildJsonObject {
+                            put("role", "tool")
+                            put("tool_call_id", ex.call.id)
+                            put("content", ex.resultJson)
+                        })
+                    }
                 }
             }
         }
+    }
+
+    private fun groupByRound(exchanges: List<ToolExchange>): List<List<ToolExchange>> {
+        if (exchanges.isEmpty()) return emptyList()
+        val result = mutableListOf<MutableList<ToolExchange>>()
+        for (ex in exchanges) {
+            val last = result.lastOrNull()
+            if (last != null && last.first().round == ex.round) last += ex
+            else result += mutableListOf(ex)
+        }
+        return result
     }
 
     fun parseToolCalls(messageObj: JsonObject?): List<ToolCall> {
@@ -100,20 +120,26 @@ internal object NativeToolsCodec {
             val fn = obj["function"] as? JsonObject ?: return@mapIndexedNotNull null
             val name = fn["name"]?.jsonPrimitive?.contentOrNull?.takeIf(String::isNotBlank) ?: return@mapIndexedNotNull null
             val id = obj["id"]?.jsonPrimitive?.contentOrNull?.takeIf(String::isNotBlank) ?: "call_$idx"
-            ToolCall(id, name, parseArguments(fn["arguments"]))
+            val (args, err) = parseArguments(fn["arguments"])
+            ToolCall(id, name, args, err)
         }
         if (openAiCalls.isNotEmpty()) return openAiCalls
         val gigaCall = messageObj["function_call"] as? JsonObject ?: return emptyList()
         val name = gigaCall["name"]?.jsonPrimitive?.contentOrNull?.takeIf(String::isNotBlank) ?: return emptyList()
         val id = gigaCall["id"]?.jsonPrimitive?.contentOrNull?.takeIf(String::isNotBlank) ?: "fn_0"
-        return listOf(ToolCall(id, name, parseArguments(gigaCall["arguments"])))
+        val (args, err) = parseArguments(gigaCall["arguments"])
+        return listOf(ToolCall(id, name, args, err))
     }
 
-    private fun parseArguments(element: JsonElement?): JsonObject = when (element) {
-        is JsonObject -> element
-        is JsonPrimitive -> runCatching {
-            Json.parseToJsonElement(element.content).jsonObject
-        }.getOrElse { buildJsonObject {} }
-        else -> buildJsonObject {}
+    private fun parseArguments(element: JsonElement?): Pair<JsonObject, String?> = when (element) {
+        null, JsonNull -> buildJsonObject {} to null
+        is JsonObject -> element to null
+        is JsonPrimitive -> {
+            val raw = element.content.trim()
+            if (raw.isEmpty() || raw == "{}") buildJsonObject {} to null
+            else runCatching { Json.parseToJsonElement(raw).jsonObject to null }
+                .getOrElse { ex -> buildJsonObject {} to "Невалидный JSON в аргументах инструмента: ${ex.message?.take(120) ?: "ошибка разбора"}" }
+        }
+        else -> buildJsonObject {} to "Аргументы инструмента должны быть JSON-объектом."
     }
 }

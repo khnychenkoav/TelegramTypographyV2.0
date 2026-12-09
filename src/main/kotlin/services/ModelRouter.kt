@@ -11,7 +11,9 @@ class ModelRouter(
     fast: ModelSettings, smart: ModelSettings, image: ModelSettings = ModelSettings(),
     private val allowCloudText: Boolean = false, localFallback: ModelSettings? = null,
     private val redactPrivate: (String) -> String? = { null },
-    private val onAttempt: (String, ModelAttempt) -> Unit = { _, _ -> }
+    private val onAttempt: (String, ModelAttempt) -> Unit = { _, _ -> },
+    fastOverride: LlmService? = null,
+    smartOverride: LlmService? = null
 ) {
     private val fallback = localFallback?.takeIf {
         it.builtIn && it.provider == Provider.LLAMA_CPP && clientModel(it) == it
@@ -32,8 +34,8 @@ class ModelRouter(
             redact = redactPrivate)
     }
 
-    private val fastService = text(fast, "Быстрая модель")
-    private val smartService = text(smart, "Экспертная модель")
+    private val fastService = fastOverride ?: text(fast, "Быстрая модель")
+    private val smartService = smartOverride ?: text(smart, "Экспертная модель")
     val imageService: LlmService? = when {
         image.provider in setOf(Provider.OFF, Provider.BUNDLED) -> null
         clientModel(image) == image -> HttpModelService(image) { event -> onAttempt("Изображения", event) }

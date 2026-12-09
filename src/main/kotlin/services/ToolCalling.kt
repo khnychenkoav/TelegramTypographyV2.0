@@ -11,12 +11,14 @@ data class ToolSpec(
 data class ToolCall(
     val id: String,
     val name: String,
-    val arguments: JsonObject
+    val arguments: JsonObject,
+    val parseError: String? = null
 )
 
 data class ToolExchange(
     val call: ToolCall,
-    val resultJson: String
+    val resultJson: String,
+    val round: Int = 0
 )
 
 sealed interface ToolStep {

@@ -11,7 +11,8 @@ enum class Metric(val label: String) {
     MESSAGES("Сообщения"), CLICKS("Нажатия кнопок"), QUOTES("Готовые расчёты"),
     ORDERS("Отправленные заявки"), OPERATOR("Вопросы менеджеру"), FAQ("Автоответы"),
     FAST("Ответы быстрой модели"), SMART("Ответы экспертной модели"), AI_ERRORS("Ошибки ИИ"),
-    DELIVERY_ERRORS("Ошибки доставки"), AI_TOTAL_MS("Время ответов ИИ")
+    DELIVERY_ERRORS("Ошибки доставки"), AI_TOTAL_MS("Время ответов ИИ"),
+    TOOL_CALLS("Вызовы инструментов ИИ"), TOOL_ERRORS("Ошибки инструментов ИИ")
 }
 
 class Metrics(private val file: Path, private val onIncrement: (Metric) -> Unit = {}) {

@@ -128,9 +128,13 @@ class KeyboardFactory(
     internal fun managerTicket(chatId: Long, token: String, record: WorkOrder): InlineKeyboardMarkup = InlineKeyboardMarkup.create(buttons = buildList {
         add(listOf(InlineKeyboardButton.CallbackData("Открыть диалог", "$MANAGER_OPEN_PREFIX$chatId:$token"),
             InlineKeyboardButton.CallbackData("Закрыть переписку", "$MANAGER_CLOSE_PREFIX$chatId:$token")))
-        if (record.awaitingEstimate) add(listOf(orderButton("Отправить оценку", "orders:estimate:${record.number}")))
-        else if (record.status == OrderStatus.NEW) add(listOf(orderButton("Взять в работу", "orders:claim:${record.number}")))
-        add(listOf(orderButton("Карточка ${record.code}", "orders:view:${record.number}"), orderButton("Очередь", "orders:list:0")))
+        val quickRow = buildList {
+            if (record.isOrder) add(orderButton("💰 Цена", "orders:estimate:${record.number}"))
+            if (record.status == OrderStatus.NEW) add(orderButton("▶️ В работу", "orders:qstatus:${record.number}:IN_WORK"))
+            if (!record.status.closed) add(orderButton("❌ Отменить", "orders:qstatus:${record.number}:CANCELLED"))
+        }
+        if (quickRow.isNotEmpty()) add(quickRow)
+        add(listOf(orderButton("📋 Карточка ${record.code}", "orders:view:${record.number}"), orderButton("Очередь", "orders:list:0")))
     })
 
     fun managerSelection(client: Long, token: String): InlineKeyboardMarkup = InlineKeyboardMarkup.create(

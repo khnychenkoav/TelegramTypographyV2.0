@@ -200,6 +200,16 @@ internal class OrderBook(file: Path, private val db: LocalDatabase = LocalDataba
         it.copy(status = status, closedBy = it.owner.takeIf { status.closed })
     }
 
+    @Synchronized
+    fun quickStatus(number: Long, manager: OrderOwner, status: OrderStatus): WorkOrder? = change(number) {
+        if (it.status == OrderStatus.PENDING || it.status.closed) return@change null
+        if (it.owner != null && it.owner.id != manager.id) return@change null
+        val allowed = quickStatuses(it)
+        if (status !in allowed) return@change null
+        val owner = it.owner ?: manager
+        it.copy(owner = owner, status = status, closedBy = owner.takeIf { status.closed })
+    }
+
     fun setPanelStatus(number: Long, updatedAt: Long, current: OrderStatus, status: OrderStatus): WorkOrder? = change(number) {
         if (it.updatedAt != updatedAt || it.status != current || status !in panelOrderStatuses(it)) return@change null
         it.copy(status = status, closedBy = it.owner.takeIf { status.closed })
@@ -303,6 +313,18 @@ internal fun panelOrderStatuses(order: WorkOrder): List<OrderStatus> = when {
     !order.isOrder -> emptyList()
     order.status == OrderStatus.NEW && order.awaitingEstimate -> listOf(OrderStatus.CANCELLED)
     order.status == OrderStatus.NEW -> listOf(OrderStatus.IN_WORK, OrderStatus.CANCELLED)
+    else -> nextStatuses(order)
+}
+
+internal fun quickStatuses(order: WorkOrder): List<OrderStatus> = when {
+    order.status.closed || order.status == OrderStatus.PENDING -> emptyList()
+    order.status == OrderStatus.NEW -> listOf(OrderStatus.IN_WORK, OrderStatus.CANCELLED)
+    order.status == OrderStatus.IN_WORK || order.status == OrderStatus.WAITING_CLIENT ->
+        if (order.isOrder) listOf(OrderStatus.CONFIRMED, OrderStatus.PRODUCTION, OrderStatus.READY, OrderStatus.CANCELLED)
+        else listOf(OrderStatus.COMPLETED, OrderStatus.CANCELLED)
+    order.status == OrderStatus.CONFIRMED -> listOf(OrderStatus.PRODUCTION, OrderStatus.READY, OrderStatus.CANCELLED)
+    order.status == OrderStatus.PRODUCTION -> listOf(OrderStatus.READY, OrderStatus.COMPLETED, OrderStatus.CANCELLED)
+    order.status == OrderStatus.READY -> listOf(OrderStatus.COMPLETED, OrderStatus.IN_WORK)
     else -> nextStatuses(order)
 }
 
