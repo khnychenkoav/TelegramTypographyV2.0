@@ -26,7 +26,7 @@ class NativeToolCallingTest {
     @Test
     fun codecSerializesAndParsesOpenAiAndGigaChatToolProtocols() {
         val tools = consultationTools(canGenerateImages = true)
-        assertEquals(listOf("calculate_price", "get_cart", "update_cart", "generate_prototype"), tools.map { it.name })
+        assertEquals(listOf("calculate_price", "get_cart", "update_cart", "attach_file_to_order", "generate_prototype"), tools.map { it.name })
 
         val sampleCall = ToolCall("call_1", "calculate_price", buildJsonObject {
             putJsonArray("items") { add(buildJsonObject { put("type", "badge"); put("code", "56mm"); put("quantity", "100") }) }

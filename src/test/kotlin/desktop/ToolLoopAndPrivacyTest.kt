@@ -133,4 +133,25 @@ class ToolLoopAndPrivacyTest {
         assertFalse("123-45-67" in sentExchanges.single().call.arguments.toString())
         assertFalse("Иван" in sentExchanges.single().resultJson)
     }
+
+    @Test
+    fun chatPdfExporterRendersValidMultiPageRussianPdf() {
+        val now = System.currentTimeMillis()
+        val msgs = (1..35).map { i ->
+            ChatMessage(
+                utc = now + i * 60_000L,
+                author = when (i % 3) { 0 -> ChatAuthor.OPERATOR; 1 -> ChatAuthor.CLIENT; else -> ChatAuthor.BOT },
+                text = "Сообщение #$i: Нужны картонные коробки с брендированием «СвечиВсем», 300 шт. под 5 свечей и 100 шт. под 10 свечей. Чёрный матовый картон.",
+                managerName = if (i % 3 == 0) "Артём" else null
+            )
+        }
+        val pdf = com.azarin.typography.bot.ChatPdfExporter.render("Диалог · AZ-000010 · Артём", "Сообщений: ${msgs.size}", msgs)
+        val ascii = String(pdf, Charsets.ISO_8859_1)
+        assertTrue(ascii.startsWith("%PDF-1.4"))
+        assertTrue(ascii.trimEnd().endsWith("%%EOF"))
+        assertTrue("/Count 2" in ascii || "/Count 3" in ascii || "/Count 4" in ascii, "Expected multi-page PDF")
+        val preflight = com.azarin.typography.bot.PreflightChecker.inspect("dialog-AZ-000010.pdf", pdf, null)
+        assertNotNull(preflight)
+        assertContains(preflight.summary, "210×297 мм")
+    }
 }

@@ -170,6 +170,7 @@ internal fun ResponseHandler.requestAi(bot: Bot, chatId: Long, text: String, rol
     val checkedAmounts = java.util.Collections.synchronizedSet(mutableSetOf<String>())
     val lastCheckedLines = java.util.concurrent.atomic.AtomicReference<List<PricingLine>?>(null)
     val cartTouchedInTurn = AtomicBoolean(false)
+    val attachedInTurn = java.util.Collections.synchronizedList(mutableListOf<Long>())
     val finished = AtomicBoolean()
     val isCurrent = {
         val current = sessionManager.getSession(chatId)
@@ -273,6 +274,42 @@ internal fun ResponseHandler.requestAi(bot: Bot, chatId: Long, text: String, rol
                             put("status", "ok")
                             put("cart", updated.summary())
                             lastEstimate?.let { put("item_estimate_rub", it) }
+                        }.toString())
+                    }
+                }
+            }
+            "attach_file_to_order" -> {
+                val msgId = call.arguments["message_id"]?.jsonPrimitive?.contentOrNull?.toLongOrNull()
+                val kind = call.arguments["kind"]?.jsonPrimitive?.contentOrNull?.trim()?.lowercase().orEmpty()
+                val comment = call.arguments["comment"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty().take(200)
+                val allRecent = referenceFiles(chatId, session.contextClearedAt)
+                val chosen = msgId?.let { id -> allRecent.firstOrNull { it.message == id } ?: attachments.find(orders.scope, chatId, id) }
+                    ?: if (kind == "any") allRecent.firstOrNull()
+                    else allRecent.firstOrNull { it.kind == "Прототип" } ?: allRecent.firstOrNull()
+                if (chosen == null) {
+                    ToolExecution("""{"error":"В текущей переписке пока нет ни одного файла или прототипа для прикрепления."}""")
+                } else {
+                    attachedInTurn += chosen.message
+                    val targetOrder = editing ?: orders.clientOrders(chatId).firstOrNull { !it.status.closed }
+                    if (targetOrder != null) {
+                        orders.attachFile(targetOrder.number, chatId, chosen)
+                        val sentFile = inbox.file(bot, chatId, chosen)
+                        val note = if (comment.isNotBlank()) " — $comment" else ""
+                        if (inbox.post(bot, chatId, "${targetOrder.code} · Прикреплён ${chosen.kind.lowercase()} (${chosen.name})$note\n\n${orderAnchor(targetOrder)}")) {
+                            inbox.received(chatId)
+                        }
+                        ToolExecution(buildJsonObject {
+                            put("status", "ok")
+                            put("attached_to_order", targetOrder.code)
+                            put("file", chosen.name)
+                            put("sent_to_managers", sentFile)
+                        }.toString())
+                    } else {
+                        ToolExecution(buildJsonObject {
+                            put("status", "queued_for_draft")
+                            put("file", chosen.name)
+                            put("message_id", chosen.message)
+                            put("note", "Открытого заказа ещё нет; файл сохранён и прикрепится автоматически при оформлении заявки.")
                         }.toString())
                     }
                 }
@@ -468,7 +505,7 @@ internal fun ResponseHandler.requestAi(bot: Bot, chatId: Long, text: String, rol
             val savedFiles = activeDraft?.takeIf {
                 it.revision == editing?.number && (it.product.equals(order.product, true) || sharesProduct(order.product, it.product))
             }?.files.orEmpty()
-            val references = (listOfNotNull(replyTo, approved) + order.files.filter { id -> files.any { it.message == id } } +
+            val references = (listOfNotNull(replyTo, approved) + attachedInTurn.toList() + order.files.filter { id -> files.any { it.message == id } } +
                 savedFiles).distinct().take(8)
             val carried = accepted?.takeIf { quote == null && it.appliesTo(order) }
             order.copy(details = details, estimate = quote?.takeIf { it.calculated }?.text?.take(1500) ?: carried?.summary,

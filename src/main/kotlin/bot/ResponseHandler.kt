@@ -82,7 +82,7 @@ internal class ResponseHandler(
         }
         sendOrEditMessage(bot, chat, text, keyboardFactory.buildMainMenu(), editPrevious = false, markdown = false)
     }
-    internal val orderDesk = OrderDesk(orders, support, archive, operatorChat, inbox, customerRecords::noteSummary, { b, r, e -> summarizeForManager(b, r, e) }, { b, o, t -> sendOrderNotice(b, o, t) }, { b, r, raw, src -> sendEstimate(b, r, raw, src) }, { b, r -> scheduleReview(b, r) }) { metrics.add(Metric.DELIVERY_ERRORS) }
+    internal val orderDesk = OrderDesk(orders, support, archive, operatorChat, inbox, customerRecords::noteSummary, { b, r, e -> summarizeForManager(b, r, e) }, { b, o, t -> sendOrderNotice(b, o, t) }, { b, r, raw, src -> sendEstimate(b, r, raw, src) }, { b, r -> scheduleReview(b, r) }, { metrics.add(Metric.DELIVERY_ERRORS) }) { chat -> attachments.recent(orders.scope, chat, 0L, 40) }
     private fun <T : Any> dialogState(key: String, serializer: kotlinx.serialization.KSerializer<T>) =
         com.azarin.typography.desktop.DialogState(database, orders.scope, key, serializer)
 

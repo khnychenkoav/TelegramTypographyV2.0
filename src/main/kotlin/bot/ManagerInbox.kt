@@ -122,6 +122,7 @@ internal class ManagerInbox(
             4. Полезные команды в чате менеджеров:
             • /orders — очередь заявок с фильтрами (Все · Свободные · Мои · В работе).
             • /ask <вопрос> или ? <вопрос> — спросить ИИ-помощника (расчёт по прайсу, подсказка по ответу клиенту). Ответ виден только менеджерам!
+            • В карточке заказа: «📎 Все файлы» — перешлёт в тему все файлы клиента и сгенерированные прототипы; «📑 Диалог в PDF» — пришлёт всю переписку с клиентом в виде PDF.
             • /important — назначить текущую тему для напоминаний о ждущих клиентах.
         """.trimIndent()
         routed(HELP_TOPIC_KEY, thread, "sendMessage") { put("text", guide) }
@@ -187,6 +188,37 @@ internal class ManagerInbox(
     fun file(bot: Bot, client: Long, file: TelegramAttachment): Boolean =
         if (file.message > 0) copy(bot, client, file.message) != null
         else photo(bot, client, file.fileId)
+
+    fun document(bot: Bot, client: Long, fileName: String, bytes: ByteArray, caption: String = ""): Boolean {
+        if (group == 0L) return false
+        val thread = topic(client)
+        if (thread == null) {
+            return bot.sendDocument(
+                ChatId.fromId(group),
+                TelegramFile.ByByteArray(bytes, fileName),
+                caption = caption.takeIf { it.isNotBlank() }
+            ).first?.body()?.result != null
+        }
+        return runCatching {
+            val boundary = "----TypographyBot${System.nanoTime()}"
+            val body = java.io.ByteArrayOutputStream()
+            fun field(name: String, value: String) {
+                body.write("--$boundary\r\nContent-Disposition: form-data; name=\"$name\"\r\n\r\n$value\r\n".toByteArray(Charsets.UTF_8))
+            }
+            field("chat_id", group.toString())
+            field("message_thread_id", thread.toString())
+            if (caption.isNotBlank()) field("caption", caption.take(1000))
+            body.write("--$boundary\r\nContent-Disposition: form-data; name=\"document\"; filename=\"$fileName\"\r\nContent-Type: application/pdf\r\n\r\n".toByteArray(Charsets.UTF_8))
+            body.write(bytes)
+            body.write("\r\n--$boundary--\r\n".toByteArray(Charsets.UTF_8))
+            val req = HttpRequest.newBuilder(URI.create("$api/sendDocument"))
+                .timeout(Duration.ofSeconds(30))
+                .header("Content-Type", "multipart/form-data; boundary=$boundary")
+                .POST(HttpRequest.BodyPublishers.ofByteArray(body.toByteArray())).build()
+            val env = Json.parseToJsonElement(http.send(req, HttpResponse.BodyHandlers.ofString()).body()).jsonObject
+            env["ok"]?.jsonPrimitive?.booleanOrNull == true
+        }.getOrDefault(false)
+    }
 
     private fun routed(client: Long, thread: Long, method: String, content: JsonObjectBuilder.() -> Unit): Result {
         fun send(target: Long?) = call(method, buildJsonObject {

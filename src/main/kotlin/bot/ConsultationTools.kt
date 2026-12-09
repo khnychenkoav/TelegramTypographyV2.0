@@ -93,6 +93,29 @@ internal fun consultationTools(canGenerateImages: Boolean): List<ToolSpec> = bui
             putJsonArray("required") { add("action") }
         }
     ))
+    add(ToolSpec(
+        name = "attach_file_to_order",
+        description = "Прикрепить файл клиента или сгенерированный визуальный прототип к текущему заказу и переслать его в чат менеджеров. " +
+            "Вызывайте, когда клиент одобряет показанный прототип для заказа или просит приложить/передать файл или картинку менеджеру (не вызывайте для случайных/шуточных картинок, не относящихся к заказу).",
+        parameters = buildJsonObject {
+            put("type", "object")
+            put("additionalProperties", false)
+            putJsonObject("properties") {
+                putJsonObject("message_id") {
+                    put("type", "integer")
+                    put("description", "ID вложения из блока «Вложения» (если не указан — берётся самый свежий прототип или файл)")
+                }
+                putJsonObject("kind") {
+                    put("type", "string")
+                    put("description", "prototype (визуальный прототип) или any (любой последний файл)")
+                }
+                putJsonObject("comment") {
+                    put("type", "string")
+                    put("description", "Короткая пометка для менеджера, например «Согласованный чёрный макет»")
+                }
+            }
+        }
+    ))
     if (canGenerateImages) {
         add(ToolSpec(
             name = "generate_prototype",

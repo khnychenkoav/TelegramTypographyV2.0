@@ -9,6 +9,7 @@ import com.github.kotlintelegrambot.entities.keyboard.InlineKeyboardButton
 import com.github.kotlintelegrambot.network.fold
 import com.azarin.typography.desktop.ChatArchive
 import com.azarin.typography.desktop.OperationMessage
+import com.azarin.typography.desktop.TelegramAttachment
 
 internal fun managerIdentity(user: User) =
     OrderOwner(user.id, listOfNotNull(user.firstName, user.lastName).joinToString(" ").take(80))
@@ -28,7 +29,8 @@ internal class OrderDesk(
     private val onStatus: (Bot, WorkOrder, String) -> Boolean,
     private val onEstimate: (Bot, WorkOrder, String, String) -> Boolean,
     private val onCompleted: (Bot, WorkOrder) -> Unit,
-    private val onDeliveryError: () -> Unit
+    private val onDeliveryError: () -> Unit,
+    private val filesFor: (Long) -> List<TelegramAttachment> = { emptyList() }
 ) {
     fun queue(bot: Bot, page: Int = 0, filter: String = "all", managerId: Long = 0L, editMessageId: Long? = null) {
         val all = book.queue()
@@ -140,6 +142,42 @@ internal class OrderDesk(
             "summary" -> {
                 answer()
                 summary(env.bot, record)
+            }
+            "files" -> {
+                val allFiles = filesFor(record.client).reversed()
+                if (allFiles.isEmpty()) {
+                    answer("Файлов и прототипов по этому клиенту пока нет.")
+                } else {
+                    answer("Отправляю ${allFiles.size} файл(ов) в тему...")
+                    Thread.ofVirtual().name("order-files-${record.number}").start {
+                        val listText = allFiles.mapIndexed { i, f -> "${i + 1}. [${f.kind}] ${f.name}" }.joinToString("\n")
+                        post(env.bot, "📎 Все файлы и прототипы по ${record.code} (${allFiles.size} шт.):\n$listText", client = record.client)
+                        allFiles.forEach { att ->
+                            if (!inbox.file(env.bot, record.client, att)) onDeliveryError()
+                        }
+                    }
+                }
+            }
+            "pdf" -> {
+                answer("Готовлю PDF с диалогом...")
+                Thread.ofVirtual().name("order-pdf-${record.number}").start {
+                    runCatching {
+                        val messages = archive.read(record.client, 500).first
+                        val profile = archive.profile(record.client)
+                        val clientLabel = profile?.preferredName ?: profile?.name?.takeIf(String::isNotBlank) ?: "Клиент ${record.client}"
+                        val pdf = ChatPdfExporter.render(
+                            title = "Диалог · ${record.code} · $clientLabel",
+                            subtitle = "Изделие: ${record.title} · Сообщений: ${messages.size}",
+                            messages = messages
+                        )
+                        val fileName = "dialog-${record.code.replace(Regex("[^A-Za-z0-9_-]"), "_")}.pdf"
+                        if (!inbox.document(env.bot, record.client, fileName, pdf, "📑 Полный диалог с клиентом по ${record.code} (${messages.size} сообщ.)")) {
+                            post(env.bot, "Не удалось отправить PDF в чат менеджеров.", client = record.client)
+                        }
+                    }.onFailure {
+                        post(env.bot, "Не удалось сформировать PDF: ${it.message ?: "ошибка экспорта"}.", client = record.client)
+                    }
+                }
             }
             "transfer" -> {
                 if (record.owner?.id != manager.id || record.status.closed) { answer(unavailable(record)); return }
@@ -323,6 +361,7 @@ internal class OrderDesk(
                 }
                 if (tools.isNotEmpty()) add(tools)
             }
+            add(listOf(orderButton("📎 Все файлы", "$PREFIX:files:$id"), orderButton("📑 Диалог в PDF", "$PREFIX:pdf:$id")))
             add(listOf(orderButton("📄 Сводка", "$PREFIX:summary:$id"), orderButton("📋 Очередь", "$PREFIX:list:0")))
         }
         val tail = if (active) "\n\n${orderAnchor(record)}" else ""
