@@ -103,7 +103,8 @@ class HttpModelService(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                val retry = attempt < 4 && canRetry(error)
+                val maxAttempts = if (error is java.net.http.HttpTimeoutException) 2 else 4
+                val retry = attempt < maxAttempts && canRetry(error)
                 onAttempt(ModelAttempt(operation, settings.provider, id, attempt, (System.nanoTime() - start) / 1_000_000, error, retry))
                 if (!retry) throw error
                 delay(750L * attempt)
@@ -167,7 +168,7 @@ class HttpModelService(
             }
         }
         val response = withBearer { token ->
-            val request = request("$base/chat/completions", token, if (image) 150 else 120)
+            val request = request("$base/chat/completions", token, if (image) 120 else 45)
                 .header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(payload.toString())).build()
             sendJson(request)
@@ -177,7 +178,12 @@ class HttpModelService(
             ?.takeIf(String::isNotBlank)
             ?: messageObj?.get("reasoning_content")?.jsonPrimitive?.contentOrNull
         recordUsage(response, messages.sumOf { it.second.length } + rawContent.orEmpty().length, onUsage)
-        return rawContent?.trim()?.takeIf(String::isNotEmpty) ?: error("Модель вернула пустой ответ.")
+        val trimmed = rawContent?.trim()?.takeIf(String::isNotEmpty) ?: error("Модель вернула пустой ответ.")
+        if (!privacyVerdict && !image && !settings.builtIn && trimmed.length < 5 && !trimmed.startsWith('{') &&
+            !trimmed.equals("да", true) && !trimmed.equals("нет", true)) {
+            throw java.io.IOException("Модель вернула обрезанный ответ: «$trimmed».")
+        }
+        return trimmed
     }
 
     private fun extractMessageText(element: JsonElement?): String? = when (element) {

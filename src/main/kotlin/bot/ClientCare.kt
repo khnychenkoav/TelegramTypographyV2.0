@@ -190,9 +190,12 @@ internal class ClientCare(
     }
 }
 
-internal fun promisesDiscount(text: String): Boolean =
-    Regex("""(?iuU)(?:сдела(?:ем|ю|ть)|предостав(?:им|лю|ить)|дадим|дать|оформ(?:им|лю|ить)|примен(?:им|ю|ить)|добав(?:им|лю|ить)|дар(?:им|ю))\s+(?:вам\s+)?(?:персональн\p{L}*\s+)?скидк|\bскидк\p{L}*\s+(?:для вас\s+|составит\s+|будет\s+)?\d|\b(?:скину|скинем|уступлю)\s+\d|промокод.{0,25}\d+\s*%""")
-        .containsMatchIn(text)
+private val discountRefusal = Regex("""(?iuU)(?:не\s+(?:предоставля|дела|да[её]|применя|рассчитыва)\p{L}*.{0,20}скидк|скидк\p{L}*\s+не\s+(?:предоставля|предусмотр|действу|применя)|без\s+скидк)""")
 
-internal fun mentionsDiscount(text: String): Boolean =
-    Regex("(?iuU)скидк|промокод|цен[уае].{0,20}сниз|сниз.{0,20}цен[уае]").containsMatchIn(text) || promisesDiscount(text)
+internal fun promisesDiscount(text: String): Boolean {
+    if (discountRefusal.containsMatchIn(text)) return false
+    return Regex("""(?iuU)(?:сдела(?:ем|ю|ть)|предостав(?:им|лю|ить)|дадим|дать|оформ(?:им|лю|ить)|примен(?:им|ю|ить)|добав(?:им|лю|ить)|дар(?:им|ю))\s+(?:вам\s+)?(?:персональн\p{L}*\s+)?скидк|\bскидк\p{L}*\s+(?:для вас\s+|составит\s+|будет\s+)?\d|\b(?:скину|скинем|уступлю)\s+\d|промокод.{0,25}\d+\s*%|(?:сниз(?:им|жу|ить)|уменьш(?:им|у|ить))\s+(?:вам\s+)?цен[уае]""")
+        .containsMatchIn(text)
+}
+
+internal fun mentionsDiscount(text: String): Boolean = promisesDiscount(text)

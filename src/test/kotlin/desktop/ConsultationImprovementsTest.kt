@@ -102,4 +102,47 @@ class ConsultationImprovementsTest {
             PickupBranchConfig("Bad Id!", "Офис", "Адрес").validate()
         }
     }
+
+    @Test
+    fun discountGuardBlocksPromisesButAllowsRefusalsAndMarketingCopy() {
+        assertTrue(mentionsDiscount("Сделаем вам скидку 15% на этот тираж"))
+        assertTrue(mentionsDiscount("Предоставим скидку 500 ₽"))
+        assertTrue(mentionsDiscount("Снизим цену до 4000 ₽"))
+        assertFalse(mentionsDiscount("Скидки мы не предоставляем, расчёт ведётся строго по прайсу."))
+        assertFalse(mentionsDiscount("Для барбершопа отлично подойдут листовки со скидкой на первую стрижку."))
+    }
+
+    @Test
+    fun pricingGroundedUsesGeneralFormatAndDialogContextWithoutSlangLists() {
+        val digital = PricingLine("digital_printing", "мелованная_200-300г", "500", sides = 2, width_mm = 148.0, height_mm = 210.0)
+        // Cold 1-turn typo with no product and no format is rejected
+        val coldTypo = listOf("нужно поострелению 100 штук до 10к")
+        assertFalse(pricingGrounded(ProjectFacts.read(coldTypo.first(), emptyList()), coldTypo, listOf(digital), emptyList()))
+        // Explicit format grounds pricing even without standard product word
+        val withFormat = listOf("напечатайте 500 штук А5 с двух сторон")
+        assertTrue(pricingGrounded(ProjectFacts.read(withFormat.first(), emptyList()), withFormat, listOf(digital), emptyList()))
+        // Ongoing multi-turn dialog (assistant already responded) is grounded
+        assertTrue(pricingGrounded(
+            ProjectFacts.read("давай 500 штук", emptyList()),
+            listOf("привет надо бумажки раздавать", "давай 500 штук"),
+            listOf(digital),
+            emptyList(),
+            assistantTurns = listOf("Для раздачи у метро подойдут листовки.")
+        ))
+    }
+
+    @Test
+    fun truncatedRepliesAndMultiProductOrderDiscussionAreHandledProperly() {
+        assertTrue(isTruncatedPlainReply(AiReply("Доб")))
+        assertTrue(isTruncatedPlainReply(AiReply("Здрав")))
+        assertFalse(isTruncatedPlainReply(AiReply("Да.")))
+        assertFalse(isTruncatedPlainReply(AiReply("Готово!")))
+        assertFalse(isTruncatedPlainReply(AiReply("Подскажите, пожалуйста, какой размер нужен?")))
+
+        val temp = java.nio.file.Files.createTempDirectory("typography-discussion")
+        val db = LocalDatabase(temp)
+        val book = OrderBook(temp.resolve("orders-bot.json"), db)
+        val discussion = OrderDiscussion(book, db)
+        assertNull(discussion.understand(1L, "Сколько будут стоить 80 круглых значков 56мм и 5 больших плакатов А1 на бумаге?"))
+    }
 }

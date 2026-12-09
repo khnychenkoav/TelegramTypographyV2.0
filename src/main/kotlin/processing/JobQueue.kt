@@ -5,6 +5,7 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import com.azarin.typography.desktop.Metric
 import com.azarin.typography.desktop.Metrics
+import com.azarin.typography.services.LlmService
 import com.azarin.typography.services.ModelRole
 import com.azarin.typography.services.ModelRouter
 import com.azarin.typography.services.MaskedCloudText
@@ -90,9 +91,26 @@ class JobQueue(
             val history = job.historyFrom()
             job.trace("Вызов модели", "${if (role == ModelRole.SMART) "Экспертная" else "Быстрая"} модель. Доступно локальных обменов: ${history.size}.")
             val reportUsage: (com.azarin.typography.services.TokenUsage) -> Unit = { onUsage(job.chatId, it) }
-            var currentAnswer = if (model is MaskedCloudText) model.generate(job.systemPrompt, history, job.newUserPrompt,
-                job.cloudConsultation, decision = { job.trace("Маршрут модели", it) }, knownPrivate = job.cloudPrivateTerms,
-                allowFallback = job.allowFallback, onUsage = reportUsage) else model.generateWithHistory(job.systemPrompt, history, job.newUserPrompt, reportUsage)
+            suspend fun invokeModel(active: LlmService, sys: String, hist: List<Pair<String, String>>, prompt: String): String =
+                if (active is MaskedCloudText) active.generate(sys, hist, prompt,
+                    job.cloudConsultation, decision = { job.trace("Маршрут модели", it) }, knownPrivate = job.cloudPrivateTerms,
+                    allowFallback = job.allowFallback, onUsage = reportUsage)
+                else active.generateWithHistory(sys, hist, prompt, reportUsage)
+
+            var currentAnswer = try {
+                invokeModel(model, job.systemPrompt, history, job.newUserPrompt)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (primaryError: Exception) {
+                val otherRole = if (role == ModelRole.FAST) ModelRole.SMART else ModelRole.FAST
+                val alternate = models.select(otherRole)?.takeIf { it.second !== model }
+                if (alternate != null) {
+                    job.trace("Резервная роль", "Основная модель не ответила, переключаюсь на ${if (alternate.first == ModelRole.SMART) "экспертную" else "быструю"}.")
+                    onModelFailure(role, primaryError)
+                    responseRole = alternate.first
+                    invokeModel(alternate.second, job.systemPrompt, history, job.newUserPrompt)
+                } else throw primaryError
+            }
             val toolResults = mutableListOf<String>()
             repeat(MAX_FOLLOW_UP_ROUNDS) {
                 if (!job.isCurrent()) return@repeat

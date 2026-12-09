@@ -31,13 +31,16 @@ internal fun pricingGrounded(
     project: ProjectFacts,
     turns: List<String>,
     lines: List<PricingLine>,
-    options: List<PricingOption>
+    options: List<PricingOption>,
+    assistantTurns: List<String> = emptyList()
 ): Boolean {
     val all = lines + options.flatMap { it.lines }
     if (all.isEmpty()) return true
     if (all.any { it.type in setOf("custom", "scenario", "material_check") }) return true
-    if (project.product != null) return true
-    return Product.entries.any { product -> turns.any { product.pattern.containsMatchIn(it) } }
+    if (project.product != null || project.format() != null) return true
+    if (Product.entries.any { product -> turns.any { product.pattern.containsMatchIn(it) } }) return true
+    if (assistantTurns.isNotEmpty()) return true
+    return false
 }
 
 private val corruptedAnswer = Regex(
@@ -45,6 +48,14 @@ private val corruptedAnswer = Regex(
 )
 
 internal fun isCorruptedAnswer(text: String): Boolean = corruptedAnswer.containsMatchIn(text)
+
+internal fun isTruncatedPlainReply(reply: AiReply): Boolean {
+    if (reply.pricing != null || reply.checkPrice != null || reply.options.isNotEmpty() ||
+        reply.order != null || reply.lookup != null || reply.handoff != null ||
+        reply.prototype != null || reply.preferredName != null || reply.malformed) return false
+    val t = reply.text.trim()
+    return t.length in 1..10 && !t.endsWith('.') && !t.endsWith('!') && !t.endsWith('?')
+}
 
 private val falsePrototypePromise = Regex(
     """(?iuU)(?:готовлю|делаю|генерирую|отправляю|сейчас\s+пришлю|скоро\s+покажу|уже\s+в\s+работе)[^.\n]{0,60}(?:макет|прототип|эскиз|картинк|изображен)|(?:макет|прототип|эскиз)[^.\n]{0,40}(?:уже\s+в\s+работе|скоро\s+покажу|сейчас\s+пришлю|готовлю)"""

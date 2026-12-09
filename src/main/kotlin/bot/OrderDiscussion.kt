@@ -83,8 +83,9 @@ internal class OrderDiscussion(private val orders: OrderBook, db: LocalDatabase)
             } ?: return null
             else -> null
         }
+        val mixedProducts = Product.entries.count { it.pattern.containsMatchIn(text) } > 1
         var state = order?.let(::select) ?: previous ?: OrderParametersInChat(0, "Постеры")
-            .takeIf { portrait.containsMatchIn(text) && refersToPrice(text) } ?: return null
+            .takeIf { !mixedProducts && portrait.containsMatchIn(text) && refersToPrice(text) } ?: return null
         if (order != null && (previous?.number != order.number || !state.pricing && refersToPrice(text))) {
             val anchor = recent.indexOfLast { orderCode.find(it)?.groupValues?.get(1)?.toLongOrNull() == order.number }
             if (anchor >= 0) recent.drop(anchor + 1).forEach { state = combine(state, it, explicit = true) }
