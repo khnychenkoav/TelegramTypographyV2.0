@@ -28,31 +28,7 @@ internal class DesktopWindow(private val files: AppFiles) {
     private val saved = files.readSettings()
 
     init {
-        applyBranding(saved.branding)
-        FlatLightLaf.setup()
-        UIManager.put("defaultFont", Font("Segoe UI", Font.PLAIN, 14))
-        UIManager.put("Component.arc", 15)
-        UIManager.put("Component.focusWidth", 1)
-        UIManager.put("Component.focusColor", Color(0xd88653))
-        UIManager.put("Component.accentColor", accent)
-        UIManager.put("Component.borderColor", line)
-        UIManager.put("Button.background", Color.WHITE)
-        UIManager.put("Button.default.background", accent)
-        UIManager.put("Button.default.foreground", Color.WHITE)
-        UIManager.put("Button.default.focusedBackground", Color(0x883813))
-        UIManager.put("Button.default.hoverBackground", Color(0x7d3210))
-        UIManager.put("Button.default.pressedBackground", Color(0x6f2b0d))
-        UIManager.put("Button.default.borderColor", Color(0x7d3210))
-        UIManager.put("Button.default.borderWidth", 1)
-        UIManager.put("Table.selectionBackground", accentPale)
-        UIManager.put("TableHeader.background", Color(0xfbf2ea))
-        UIManager.put("TableHeader.height", 34)
-        UIManager.put("TableHeader.cellMargins", Insets(3, 10, 3, 10))
-        UIManager.put("TabbedPane.underlineColor", accent)
-        UIManager.put("ScrollBar.thumb", Color(0xdac6b7))
-        UIManager.put("Button.arc", 16)
-        UIManager.put("TextComponent.arc", 14)
-        UIManager.put("Button.margin", Insets(8, 14, 8, 14))
+        setupLookAndFeel(saved.branding)
     }
 
     private val catalogFile = files.directory.resolve("prices.json")
@@ -105,8 +81,11 @@ internal class DesktopWindow(private val files: AppFiles) {
     private val chats = ChatsPanel(runtime.chats, { runtime.startedAt != null || worker?.started != null }, { parent, chat ->
         val scope = runtime.panelBook(files.readSettings().token)?.scope
         attachments.show(parent, scope?.let { runtime.attachments.recent(it, chat) }.orEmpty())
-    }) { chat, body ->
+    }, { chat, body ->
         if (runtime.startedAt != null) runtime.sendPanelReply(chat, body) else localWorker.request(chat, body)
+    }) { chat ->
+        if (runtime.startedAt == null && localWorker.status() != null) localWorker.request(null, "clear-context:$chat")
+        else runtime.clearPanelContext(String(token.password), chat)
     }
     private val analytics = UsagePanel(runtime.usage, runtime.chats, { runtime.panelBook(String(token.password))?.scope }, { chat ->
         if (runtime.startedAt == null && localWorker.status() != null) localWorker.request(null, "clear-context:$chat")
@@ -239,8 +218,8 @@ internal class DesktopWindow(private val files: AppFiles) {
         frame.contentPane = JPanel(BorderLayout()).apply {
             background = paper
             add(navigation(), BorderLayout.WEST)
-            add(BrandSurface(Color(0xfffcf8), Color(0xf8eee4), radius = 0f, edge = null).apply {
-                layout = BorderLayout()
+            add(JPanel(BorderLayout()).apply {
+                background = paper
                 add(top(), BorderLayout.NORTH)
                 add(pages.apply { isOpaque = false }, BorderLayout.CENTER)
                 add(bottom(), BorderLayout.SOUTH)
@@ -287,30 +266,29 @@ internal class DesktopWindow(private val files: AppFiles) {
     }
 
     private fun navigation(): JPanel {
-        val nav = BrandSurface(Color.WHITE, Color(0xfff7f0), radius = 0f, edge = null).apply {
+        val nav = JPanel().apply {
+            background = sidebarBg
             layout = BoxLayout(this, BoxLayout.Y_AXIS)
-            border = BorderFactory.createCompoundBorder(BorderFactory.createMatteBorder(0, 0, 0, 1, line),
-                EmptyBorder(15, 13, 12, 13))
-            preferredSize = Dimension(206, 548)
+            border = EmptyBorder(16, 14, 14, 14)
             val elephant = JLabel().apply {
                 val customLogo = saved.branding.logoPath.takeIf { it.isNotBlank() }?.let { java.io.File(it) }?.takeIf { it.isFile }
                 val img = if (customLogo != null) runCatching { javax.imageio.ImageIO.read(customLogo) }.getOrNull()
                     else DesktopWindow::class.java.getResource("/img/slon.png")?.let { ImageIcon(it).image }
-                if (img != null) icon = ImageIcon(img.getScaledInstance(42, 42, java.awt.Image.SCALE_SMOOTH))
+                if (img != null) icon = ImageIcon(img.getScaledInstance(38, 38, java.awt.Image.SCALE_SMOOTH))
             }
-            add(BrandSurface(Color.WHITE, Color(0xffead8), radius = 18f, edge = Color(0xf1dfd0)).apply {
-                layout = BorderLayout(8, 0)
+            add(BrandSurface(sidebarSurface, sidebarSurface, radius = 14f, edge = Color(255, 255, 255, 22), useLineEdge = false).apply {
+                layout = BorderLayout(10, 0)
                 alignmentX = Component.LEFT_ALIGNMENT
-                border = EmptyBorder(8, 8, 8, 7)
-                maximumSize = Dimension(Int.MAX_VALUE, 63)
+                border = EmptyBorder(10, 10, 10, 10)
+                maximumSize = Dimension(Int.MAX_VALUE, 64)
                 add(elephant, BorderLayout.WEST)
                 add(column().apply {
-                    space(3)
-                    add(label(saved.shop, 20f, true).apply { toolTipText = saved.shop })
-                    add(label(saved.branding.subtitle.ifBlank { "Панель типографии" }, 11.5f, color = muted))
+                    space(2)
+                    add(label(saved.shop, 17f, true, Color.WHITE).apply { toolTipText = saved.shop })
+                    add(label(saved.branding.subtitle.ifBlank { "Панель типографии" }, 11.5f, color = sidebarMuted))
                 }, BorderLayout.CENTER)
             })
-            space(13)
+            space(16)
         }
         val entries = listOf(
             Page("Аналитика", "Воронка, статистика и расход", "Конверсия заявок, популярные изделия и расход токенов моделей.", analyticsTabs),
@@ -341,9 +319,9 @@ internal class DesktopWindow(private val files: AppFiles) {
         )
         val byTab = entries.associateBy(Page::tab)
         groups.forEach { (name, tabs) ->
-            nav.add(label(name.uppercase(), 10f, true, muted).apply {
+            nav.add(label(name.uppercase(), 10.5f, true, sidebarMuted).apply {
                 alignmentX = Component.LEFT_ALIGNMENT
-                border = EmptyBorder(2, 11, 3, 0)
+                border = EmptyBorder(4, 12, 5, 0)
             })
             tabs.forEach { (name, icon) ->
                 val entry = byTab.getValue(name)
@@ -367,27 +345,36 @@ internal class DesktopWindow(private val files: AppFiles) {
                 nav.space(2)
                 pages.add(page(entry), entry.tab)
             }
-            nav.space(8)
+            nav.space(10)
         }
         navigationButtons.getValue(if (saved.token.isBlank()) "Telegram" else "Обзор").doClick(0)
-        return nav
+        return JPanel(BorderLayout()).apply {
+            background = sidebarBg
+            preferredSize = Dimension(232, 600)
+            add(scroll(nav).apply {
+                viewport.background = sidebarBg
+                background = sidebarBg
+                horizontalScrollBarPolicy = JScrollPane.HORIZONTAL_SCROLLBAR_NEVER
+            }, BorderLayout.CENTER)
+        }
     }
 
     private data class Page(val tab: String, val title: String, val subtitle: String, val body: JComponent)
 
-    private fun page(info: Page) = JPanel(BorderLayout(0, 17)).apply {
+    private fun page(info: Page) = JPanel(BorderLayout(0, 16)).apply {
         isOpaque = false
-        border = EmptyBorder(18, 27, 12, 27)
-        val overview = info.tab == "Обзор"
-        val headline = if (overview) BrandSurface(Color(0xfffdfb), Color(0xffebda), radius = 23f,
-            shadow = true, ornament = true) else JPanel().apply { isOpaque = false }
-        headline.layout = BoxLayout(headline, BoxLayout.Y_AXIS)
-        headline.border = if (overview) EmptyBorder(17, 20, 19, 20)
-            else BorderFactory.createCompoundBorder(BorderFactory.createMatteBorder(0, 3, 0, 0, Color(0xc26532)),
-                EmptyBorder(0, 12, 0, 0))
-        headline.add(label(info.title, 31f, true).apply { alignmentX = Component.LEFT_ALIGNMENT })
-        headline.space(5)
-        headline.add(note(info.subtitle).apply { alignmentX = Component.LEFT_ALIGNMENT })
+        border = EmptyBorder(20, 28, 14, 28)
+        val headline = JPanel().apply {
+            isOpaque = false
+            layout = BoxLayout(this, BoxLayout.Y_AXIS)
+            border = BorderFactory.createCompoundBorder(
+                BorderFactory.createMatteBorder(0, 3, 0, 0, accent),
+                EmptyBorder(0, 14, 0, 0)
+            )
+            add(label(info.title, 26f, true).apply { alignmentX = Component.LEFT_ALIGNMENT })
+            space(4)
+            add(note(info.subtitle).apply { alignmentX = Component.LEFT_ALIGNMENT })
+        }
         add(headline, BorderLayout.NORTH)
         val ownScrolling = info.body in listOf(prices, flows, chats, journal, orders, faqPage, managers, clients, analytics, consent) ||
             info.body is JTabbedPane
@@ -401,26 +388,26 @@ internal class DesktopWindow(private val files: AppFiles) {
     }
 
     private fun top() = JPanel(BorderLayout()).apply {
-        background = Color.WHITE
+        background = surface
         border = BorderFactory.createCompoundBorder(BorderFactory.createMatteBorder(0, 0, 1, 0, line),
-            EmptyBorder(12, 30, 12, 22))
-        add(BrandSurface(Color(0xfffdfb), Color(0xfff4e9), radius = 15f).apply {
+            EmptyBorder(11, 28, 11, 22))
+        add(BrandSurface(paper, paper, radius = 10f).apply {
             layout = BorderLayout()
-            border = EmptyBorder(7, 11, 7, 11)
+            border = EmptyBorder(6, 12, 6, 12)
             add(status)
         }, BorderLayout.WEST)
         add(row(saveButton, stopButton, startButton), BorderLayout.EAST)
     }
 
     private fun bottom() = JPanel(BorderLayout()).apply {
-        background = Color.WHITE
+        background = surface
         border = BorderFactory.createCompoundBorder(BorderFactory.createMatteBorder(1, 0, 0, 0, line),
-            EmptyBorder(8, 30, 8, 18))
+            EmptyBorder(8, 28, 8, 18))
         add(feedback, BorderLayout.CENTER)
-        val version = BrandSurface(Color(0xfff7ed), radius = 14f).apply {
+        val version = BrandSurface(paper, paper, radius = 8f).apply {
             layout = BorderLayout()
-            border = EmptyBorder(6, 9, 6, 9)
-            add(label("Версия ${BuildInfo.version}", 12f, color = muted))
+            border = EmptyBorder(5, 10, 5, 10)
+            add(label("v${BuildInfo.version}", 12f, true, muted))
         }
         add(row(
             version,
@@ -639,6 +626,10 @@ internal class DesktopWindow(private val files: AppFiles) {
         worker = localWorker.status()
         chats.refresh()
         if (activePage == "Заказы") orders.refresh()
+        if (firstTick % 3 == 0) {
+            val openCount = runCatching { runtime.panelBook(String(token.password))?.queue()?.size ?: 0 }.getOrDefault(0)
+            (navigationButtons["Заказы"] as? BrandTab)?.badgeCount = openCount
+        }
         if (activePage == "Менеджеры") managers.refresh()
         if (activePage == "Аналитика" && firstTick % 5 == 0) analytics.refresh()
         if (activePage == "Клиенты") clients.refresh()

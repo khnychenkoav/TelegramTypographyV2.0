@@ -16,13 +16,18 @@ internal class ChatsPanel(
     private val archive: ChatArchive,
     private val canSend: () -> Boolean,
     private val openFiles: (JComponent, Long) -> Unit,
-    private val send: (Long, String) -> Unit
+    private val send: (Long, String) -> Unit,
+    private val clearContext: ((Long) -> Unit)? = null
 ) : JPanel(BorderLayout(0, 10)) {
     private val list = JList<ChatClient>().apply {
         selectionMode = ListSelectionModel.SINGLE_SELECTION
+        fixedCellHeight = 42
         accessibleContext.accessibleName = "Клиенты Telegram"
     }
-    private val query = field().apply { putClientProperty("JTextField.placeholderText", "Имя, @username или ID") }
+    private val query = field().apply {
+        putClientProperty("JTextField.placeholderText", "Имя, @username или ID")
+        putClientProperty("JTextField.showClearButton", true)
+    }
     private val history = JTextPane().apply {
         isEditable = false
         border = BorderFactory.createEmptyBorder(10, 12, 10, 12)
@@ -36,6 +41,19 @@ internal class ChatsPanel(
             feedback.text = "Переписка скопирована в буфер обмена."
         }
     }
+    private val resetContext = action("Очистить контекст") {
+        val selected = list.selectedValue ?: return@action
+        val ok = JOptionPane.showConfirmDialog(
+            this,
+            "Очистить контекст диалога с клиентом ${selected.name.ifBlank { selected.chatId.toString() }}?",
+            "Очистить контекст",
+            JOptionPane.YES_NO_OPTION
+        )
+        if (ok == JOptionPane.YES_OPTION) {
+            clearContext?.invoke(selected.chatId)
+            feedback.text = "Контекст клиента очищен."
+        }
+    }.apply { isVisible = clearContext != null }
     private val composer = area("", 3).apply { accessibleContext.accessibleName = "Ответ клиенту" }
     private val feedback = label("Выберите клиента, чтобы ответить.", 13f, color = muted)
     private val sendButton = action("Отправить", true) { sendReply() }
@@ -76,7 +94,8 @@ internal class ChatsPanel(
             preferredSize = Dimension(245, 390)
         }
         val right = JPanel(BorderLayout(0, 10)).apply {
-            add(row(title, files, copyDialog), BorderLayout.NORTH)
+            isOpaque = false
+            add(row(title, files, copyDialog, resetContext), BorderLayout.NORTH)
             add(framedScroll(history), BorderLayout.CENTER)
             add(JPanel(BorderLayout(0, 7)).apply {
                 isOpaque = false

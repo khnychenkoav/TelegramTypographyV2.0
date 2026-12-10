@@ -20,6 +20,12 @@ internal class FunnelAnalyticsPanel(
     private val ordersCount = label("0", 22f, true, accent)
     private val completedCount = label("0", 22f, true, runningTone)
     private val conversionLabel = label("Конверсия расчёт → заказ: —", 14f, true)
+    private val conversionBar = JProgressBar(0, 100).apply {
+        isStringPainted = false
+        preferredSize = java.awt.Dimension(320, 8)
+        maximumSize = java.awt.Dimension(Int.MAX_VALUE, 8)
+        foreground = accent
+    }
     private val avgEstimateLabel = label("Средняя оценка заказа: —", 14f, color = muted)
     private val topModel = TopRows()
     private val topTable = JTable(topModel).apply { styleTable("Популярные изделия") }
@@ -35,7 +41,9 @@ internal class FunnelAnalyticsPanel(
         }
         val summary = card(
             row(conversionLabel, action("Обновить") { refresh() }),
-            Box.createVerticalStrut(4),
+            Box.createVerticalStrut(6),
+            conversionBar,
+            Box.createVerticalStrut(8),
             avgEstimateLabel
         )
         add(column().apply { add(cards); space(10); add(summary) }, BorderLayout.NORTH)
@@ -75,9 +83,11 @@ internal class FunnelAnalyticsPanel(
                 quotesCount.text = quotes.toString()
                 ordersCount.text = totalOrders.toString()
                 completedCount.text = doneOrders.toString()
-                val conv = if (quotes > 0) "%.1f%%".format(minOf(100.0, totalOrders * 100.0 / quotes)) else "—"
+                val convPct = if (quotes > 0) minOf(100.0, totalOrders * 100.0 / quotes) else 0.0
+                val conv = if (quotes > 0) "%.1f%%".format(convPct) else "—"
                 val closeRate = if (totalOrders > 0) "%.1f%%".format(doneOrders * 100.0 / totalOrders) else "—"
                 conversionLabel.text = "Конверсия расчёт → заказ: $conv   ·   Завершение заказов: $closeRate"
+                conversionBar.value = convPct.toInt()
                 val toolCalls = metrics[Metric.TOOL_CALLS]
                 val toolErrors = metrics[Metric.TOOL_ERRORS]
                 val toolInfo = if (toolCalls > 0) "   ·   Инструменты ИИ: $toolCalls (ошибок: $toolErrors)" else ""

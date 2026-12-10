@@ -24,12 +24,13 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 internal class BrandSurface(
-    private val first: Color = Color.WHITE,
-    private val last: Color = first,
-    private val radius: Float = 22f,
-    private val edge: Color? = line,
+    private val first: Color? = null,
+    private val last: Color? = first,
+    private val radius: Float = 14f,
+    private val edge: Color? = null,
     private val shadow: Boolean = false,
-    private val ornament: Boolean = false
+    private val ornament: Boolean = false,
+    private val useLineEdge: Boolean = true
 ) : JPanel() {
     init { isOpaque = false }
 
@@ -39,25 +40,23 @@ internal class BrandSurface(
         val g = context.create() as Graphics2D
         try {
             g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
-            val h = height - if (shadow) 4f else 1f
+            val h = height - if (shadow) 3f else 1f
             if (shadow) {
-                g.color = Color(88, 52, 23, 12)
-                g.fill(RoundRectangle2D.Float(1f, 4f, width - 2f, h, radius + 1, radius + 1))
+                g.color = Color(15, 23, 42, 10)
+                g.fill(RoundRectangle2D.Float(1f, 3f, width - 2f, h, radius + 1, radius + 1))
             }
+            val c1 = first ?: surface
+            val c2 = last ?: c1
             val shape = RoundRectangle2D.Float(0.5f, 0.5f, width - 1f, h, radius, radius)
-            g.paint = GradientPaint(0f, 0f, first, width.toFloat(), height.toFloat() * 0.78f, last)
-            g.fill(shape)
-            if (ornament && width >= 440) {
-                g.clip(shape)
-                g.color = Color(169, 79, 24, 21)
-                g.stroke = BasicStroke(1f)
-                for (offset in 0..4) {
-                    val size = 168f + 32f * offset
-                    g.draw(Ellipse2D.Float(width - size * 0.66f, -size * 0.48f, size, size))
-                }
+            if (c1 == c2) {
+                g.color = c1
+            } else {
+                g.paint = GradientPaint(0f, 0f, c1, width.toFloat(), height.toFloat(), c2)
             }
-            if (edge != null) {
-                g.color = edge
+            g.fill(shape)
+            val borderColor = edge ?: if (useLineEdge) line else null
+            if (borderColor != null) {
+                g.color = borderColor
                 g.draw(shape)
             }
         } finally {
@@ -66,7 +65,7 @@ internal class BrandSurface(
     }
 }
 
-internal val runningTone = Color(0x356348)
+internal val runningTone = Color(0x16a34a)
 
 internal class StateDot(private val size: Int = 9) : Icon {
     override fun getIconWidth() = size + 4
@@ -90,6 +89,13 @@ internal class StateDot(private val size: Int = 9) : Icon {
 internal class BrandTab(text: String, icon: Icon) : JToggleButton(text, icon) {
     private var emphasis = 0f
     private val motion = Timer(15) { animate() }
+    var badgeCount: Int = 0
+        set(value) {
+            if (field != value) {
+                field = value
+                repaint()
+            }
+        }
 
     init {
         isOpaque = false
@@ -99,15 +105,15 @@ internal class BrandTab(text: String, icon: Icon) : JToggleButton(text, icon) {
         isRolloverEnabled = true
         horizontalAlignment = SwingConstants.LEFT
         iconTextGap = 11
-        foreground = ink
+        foreground = sidebarMuted
         margin = Insets(6, 12, 6, 12)
-        border = BorderFactory.createEmptyBorder(0, 13, 0, 8)
+        border = BorderFactory.createEmptyBorder(0, 14, 0, 10)
         alignmentX = Component.LEFT_ALIGNMENT
-        preferredSize = Dimension(172, 34)
-        minimumSize = Dimension(144, 30)
-        maximumSize = Dimension(Int.MAX_VALUE, 35)
+        preferredSize = Dimension(204, 36)
+        minimumSize = Dimension(160, 32)
+        maximumSize = Dimension(Int.MAX_VALUE, 37)
         addItemListener {
-            foreground = if (isSelected) accent else ink
+            foreground = if (isSelected) Color.WHITE else sidebarMuted
             font = font.deriveFont(if (isSelected) Font.BOLD else Font.PLAIN)
         }
         model.addChangeListener {
@@ -150,25 +156,44 @@ internal class BrandTab(text: String, icon: Icon) : JToggleButton(text, icon) {
         val g = context.create() as Graphics2D
         try {
             g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
-            val shape = RoundRectangle2D.Float(0.5f, 1.5f, width - 1f, height - 3f, 14f, 14f)
+            val shape = RoundRectangle2D.Float(1f, 2f, width - 2f, height - 4f, 10f, 10f)
             if (emphasis > 0.01f) {
                 val alpha = (emphasis * 255).roundToInt().coerceIn(0, 255)
-                g.paint = GradientPaint(0f, 0f, Color(249, 218, 191, alpha),
-                    width.toFloat(), height.toFloat(), Color(255, 246, 238, alpha))
+                g.color = if (isSelected) Color(accent.red, accent.green, accent.blue, (alpha * 0.24f).roundToInt().coerceIn(0, 255))
+                    else Color(255, 255, 255, (alpha * 0.14f).roundToInt().coerceIn(0, 255))
                 g.fill(shape)
                 if (isSelected) {
-                    g.color = Color(158, 67, 20, alpha)
-                    g.fill(RoundRectangle2D.Float(2f, 8f, 3f, height - 16f, 3f, 3f))
+                    g.color = Color(accent.red, accent.green, accent.blue, alpha)
+                    g.fill(RoundRectangle2D.Float(2f, 8f, 3.5f, height - 16f, 4f, 4f))
                 }
             }
             if (hasFocus()) {
-                g.color = accent
+                g.color = Color(accent.red, accent.green, accent.blue, 160)
                 g.draw(shape)
             }
         } finally {
             g.dispose()
         }
         super.paintComponent(context)
+        if (badgeCount > 0) {
+            val bg = context.create() as Graphics2D
+            try {
+                bg.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
+                bg.font = font.deriveFont(Font.BOLD, 11f)
+                val txt = if (badgeCount > 99) "99+" else badgeCount.toString()
+                val fm = bg.fontMetrics
+                val pw = (fm.stringWidth(txt) + 12).coerceAtLeast(22)
+                val ph = 18
+                val px = width - pw - 8
+                val py = (height - ph) / 2
+                bg.color = accent
+                bg.fillRoundRect(px, py, pw, ph, ph, ph)
+                bg.color = Color.WHITE
+                bg.drawString(txt, px + (pw - fm.stringWidth(txt)) / 2, py + fm.ascent + (ph - fm.height) / 2)
+            } finally {
+                bg.dispose()
+            }
+        }
     }
 }
 

@@ -24,10 +24,11 @@ internal class OrdersPanel(
     private val search = field().apply {
         columns = 22
         putClientProperty("JTextField.placeholderText", "Номер, услуга, менеджер или контакт")
+        putClientProperty("JTextField.showClearButton", true)
     }
     private val group = JComboBox(arrayOf("Все заказы", "Открытые", "Закрытые"))
     private val count = label("", 13f, color = muted)
-    private val detail = area("", 7).apply { isEditable = false; background = java.awt.Color.WHITE }
+    private val detail = area("", 7).apply { isEditable = false }
     private val model = Rows()
     private val table = JTable(model).apply { styleTable("Заказы Telegram") }
     private var data = emptyList<WorkOrder>()
@@ -65,13 +66,26 @@ internal class OrdersPanel(
         table.columnModel.getColumn(1).preferredWidth = 170
         table.setDefaultRenderer(Any::class.java, object : javax.swing.table.DefaultTableCellRenderer() {
             override fun getTableCellRendererComponent(table: JTable, value: Any?, selected: Boolean, focus: Boolean, row: Int, column: Int): java.awt.Component {
-                val component = super.getTableCellRendererComponent(table, value, selected, focus, row, column)
-                if (column == 2 && !selected) {
-                    foreground = when (model.items[row].status) {
-                        OrderStatus.COMPLETED -> java.awt.Color(0x356747)
-                        OrderStatus.CANCELLED -> muted
-                        else -> accent
+                val component = super.getTableCellRendererComponent(table, value, selected, focus, row, column) as JLabel
+                component.border = BorderFactory.createEmptyBorder(0, 10, 0, 10)
+                if (column == 2) {
+                    val st = model.items[row].status
+                    component.text = "● ${st.label}"
+                    component.font = component.font.deriveFont(java.awt.Font.BOLD)
+                    if (!selected) {
+                        component.foreground = when (st) {
+                            OrderStatus.NEW -> java.awt.Color(0x2563eb)
+                            OrderStatus.IN_WORK, OrderStatus.WAITING_CLIENT -> java.awt.Color(0xd97706)
+                            OrderStatus.CONFIRMED, OrderStatus.PRODUCTION -> java.awt.Color(0x7c3aed)
+                            OrderStatus.READY -> java.awt.Color(0x16a34a)
+                            OrderStatus.COMPLETED -> java.awt.Color(0x059669)
+                            OrderStatus.CANCELLED -> java.awt.Color(0xdc2626)
+                            else -> muted
+                        }
                     }
+                } else {
+                    component.font = component.font.deriveFont(if (column == 0) java.awt.Font.BOLD else java.awt.Font.PLAIN)
+                    if (!selected) component.foreground = ink
                 }
                 return component
             }

@@ -47,7 +47,7 @@ enum class TonePreset(val label: String, val directive: String) {
 
 @Serializable
 data class BrandingSettings(
-    val accentHex: String = "#943c12",
+    val accentHex: String = "#2563eb",
     val logoPath: String = "",
     val windowTitle: String = "Панель типографии",
     val subtitle: String = "Панель типографии"
