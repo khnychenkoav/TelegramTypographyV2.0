@@ -147,7 +147,7 @@ class ToolLoopAndPrivacyTest {
         }
         val pdf = com.azarin.typography.bot.ChatPdfExporter.render("Диалог · AZ-000010 · Артём", "Сообщений: ${msgs.size}", msgs)
         val ascii = String(pdf, Charsets.ISO_8859_1)
-        assertTrue(ascii.startsWith("%PDF-1.4"))
+        assertTrue(ascii.startsWith("%PDF-1."))
         assertTrue(ascii.trimEnd().endsWith("%%EOF"))
         assertTrue("/Count 2" in ascii || "/Count 3" in ascii || "/Count 4" in ascii, "Expected multi-page PDF")
         val preflight = com.azarin.typography.bot.PreflightChecker.inspect("dialog-AZ-000010.pdf", pdf, null)

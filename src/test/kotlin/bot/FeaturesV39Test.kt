@@ -124,4 +124,25 @@ class FeaturesV39Test {
         assertTrue(decoded.quickReplies.isNotEmpty())
         decoded.validate()
     }
+
+    @Test
+    fun `audit fixes for quote acceptance, design texture revision, and searchable vector pdf`() {
+        assertTrue(acceptsQuote("Да, подходит, 100% берём, ничего не меняем"))
+        assertFalse(acceptsQuote("Нет, слишком дорого, давайте 500 штук"))
+        assertTrue(looksLikeImageRevision("Сделай фон как крафт-бумага"))
+        assertFalse(looksLikeImageRevision("Сколько стоит печать на мелованной бумаге?"))
+
+        val pdf = ChatPdfExporter.render(
+            "Диалог · AZ-000042",
+            "Клиент: Иван",
+            listOf(
+                ChatMessage(System.currentTimeMillis(), ChatAuthor.CLIENT, "Нужно 500 визиток"),
+                ChatMessage(System.currentTimeMillis(), ChatAuthor.OPERATOR, "Итого 2500 ₽", managerName = "Менеджер")
+            )
+        )
+        val header = String(pdf, 0, 5, Charsets.ISO_8859_1)
+        assertEquals("%PDF-", header)
+        val rawText = String(pdf, Charsets.ISO_8859_1)
+        assertFalse(rawText.contains("/DCTDecode"), "PDF should be real vector text, not raster JPEG")
+    }
 }

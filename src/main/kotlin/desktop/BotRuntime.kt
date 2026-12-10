@@ -199,6 +199,7 @@ class BotRuntime(private val directory: Path, private val apiAddress: String = "
                 journal
             )
             handler.maxSender = runner::sendToMaxChat
+            handler.maxMediaSender = runner::sendMediaToMaxChat
             runner
         } else null
         val active = ActiveBot(telegram, handler, queue, broadcast, localAi + listOfNotNull(maxRunner))

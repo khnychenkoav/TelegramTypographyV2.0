@@ -268,7 +268,7 @@ internal fun ResponseHandler.handleVoiceMessage(env: com.github.kotlintelegrambo
     }
 }
 
-private fun downloadTelegramFileBytes(apiAddress: String, secret: String, fileId: String): ByteArray? = runCatching {
+internal fun downloadTelegramFileBytes(apiAddress: String, secret: String, fileId: String): ByteArray? = runCatching {
     val host = apiAddress.trimEnd('/')
     val http = java.net.http.HttpClient.newBuilder().connectTimeout(java.time.Duration.ofSeconds(10)).build()
     val infoReq = java.net.http.HttpRequest.newBuilder(java.net.URI.create("$host/bot$secret/getFile?file_id=$fileId"))

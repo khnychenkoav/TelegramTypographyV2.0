@@ -72,6 +72,7 @@ internal class ResponseHandler(
 ) : AutoCloseable {
     internal val paymentLedger = com.azarin.typography.services.PaymentLedger(database, orders.scope)
     @Volatile internal var maxSender: ((Long, String, List<List<MaxButton>>) -> Boolean)? = null
+    @Volatile internal var maxMediaSender: ((Long, ByteArray, String, Boolean, String) -> Boolean)? = null
     internal val operatorChat = settings.operatorChat
     internal val customerRecords = com.azarin.typography.desktop.CustomerRecords(database)
     internal val inbox = ManagerInbox(operatorChat, orders.scope, telegramToken(settings.token).orEmpty(), apiAddress,

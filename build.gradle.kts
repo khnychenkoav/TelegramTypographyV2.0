@@ -5,7 +5,7 @@ plugins {
 }
 
 group = "com.azarin.typography"
-version = providers.gradleProperty("releaseVersion").getOrElse("3.9.3")
+version = providers.gradleProperty("releaseVersion").getOrElse("3.9.4")
 
 
 dependencies {
@@ -22,6 +22,7 @@ dependencies {
     implementation("org.slf4j:slf4j-simple:2.0.13")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.8.1")
     implementation("io.github.jaredmdobson:concentus:1.0.2")
+    implementation("com.github.librepdf:openpdf:2.0.3")
     testImplementation(platform("org.junit:junit-bom:5.10.3"))
     testImplementation(kotlin("test-junit5"))
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")

@@ -20,10 +20,14 @@ internal data class AiQuoteOffer(
     }
 }
 
-private val accepts = Regex("""(?iuU)\b(?:соглас(?:ен|на|ны)|устраива\p{L}*|подходит|оформля(?:ем|йте)|делаем|беру)\b""")
+private val accepts = Regex("""(?iuU)\b(?:соглас(?:ен|на|ны)|устраива\p{L}*|подходит|оформля(?:ем|йте)|делаем|беру|бер[её]м|газ|погнали)\b""")
+private val harmlessIdioms = Regex("""(?iuU)(?:на\s+)?100\s*%|\b(?:ничего\s+не\s+(?:меня\p{L}*|надо\s+менять)|не\s+меня(?:ем|й|йте)|без\s+изменений)\b""")
 private val changes = Regex("""(?iuU)\b(?:не|но|дорог\p{L}*|дешев\p{L}*|вместо|если|измен\p{L}*|друг\p{L}*)\b|\d""")
-internal fun acceptsQuote(message: String) = !changes.containsMatchIn(message) &&
-    (accepts.containsMatchIn(message) || message.trim().trimEnd('.', '!').lowercase() in setOf("да", "ок", "норм", "подходит"))
+internal fun acceptsQuote(message: String): Boolean {
+    val cleaned = harmlessIdioms.replace(message, " ")
+    return !changes.containsMatchIn(cleaned) &&
+        (accepts.containsMatchIn(cleaned) || cleaned.trim().trimEnd('.', '!').lowercase() in setOf("да", "ок", "норм", "подходит"))
+}
 internal fun pausesQuote(message: String) =
     Regex("""(?iuU)^\s*(?:спасибо[,.!]?\s*)?(?:я\s+)?(?:передумал[аи]?|пока отложим|пока не надо|не оформля(?:й|йте)|давайте пока без заказа)[.! ]*$""")
         .matches(message)

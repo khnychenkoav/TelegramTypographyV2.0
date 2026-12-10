@@ -71,9 +71,29 @@ internal class AiPricing(
     private data class Line(val description: String, val amount: BigDecimal? = null, val estimated: Boolean = false)
 
     fun cuttingOptions(request: CuttingBudgetRequest): String? {
+        val textProvider = com.azarin.typography.utils.TextProvider("messages_ru.properties")
+        fun displayName(key: String): String = textProvider.get("material.$key")
+            .takeUnless { it.startsWith("[") } ?: key.replace('_', ' ')
+        fun thicknessOf(key: String, label: String): Double? =
+            Regex("""(\d+(?:[.,]\d+)?)\s*(?:mm|мм)\b""", RegexOption.IGNORE_CASE)
+                .find("$key $label")?.groupValues?.get(1)?.replace(',', '.')?.toDoubleOrNull()
+        val prefixTokens = request.materialPrefix.lowercase().split('_').filter { it.length >= 3 }
+        val aliasMap = mapOf(
+            "acrylic" to listOf("акрил", "оргстекл", "acrylic"),
+            "transparent" to listOf("прозрач", "transparent"),
+            "plywood" to listOf("фанер", "plywood"),
+            "pvc" to listOf("пвх", "pvc"),
+            "pet" to listOf("пэт", "pet")
+        )
         val materials = lists.allMaterials.entries.filter { (key, _) ->
-            key.startsWith(request.materialPrefix) && key.endsWith("mm") &&
-                (request.thickness == null || key.substringAfterLast('_').removeSuffix("mm").toDoubleOrNull() == request.thickness)
+            val label = displayName(key).lowercase()
+            val hay = "${key.lowercase()} $label"
+            val matchedMaterial = key.startsWith(request.materialPrefix) ||
+                (prefixTokens.isNotEmpty() && prefixTokens.all { tok ->
+                    (aliasMap[tok] ?: listOf(tok)).any { it in hay }
+                })
+            val thick = thicknessOf(key, label)
+            matchedMaterial && thick != null && (request.thickness == null || thick == request.thickness)
         }.sortedBy { it.value }
         val material = materials.firstOrNull()?.key ?: return null
         val dimensions = request.dimensions
@@ -89,13 +109,12 @@ internal class AiPricing(
         val printLine = basic.copy(type = "cutting_and_printing", layers = 1)
         val print = if (request.noPrint) null else quote(listOf(printLine)).completeAmount
         if (request.needsPrint && print == null || cut == null && print == null) return null
-        val sturdier = materials.firstOrNull { it.key.endsWith("_3mm") }?.key ?: material
+        val sturdier = materials.firstOrNull { thicknessOf(it.key, displayName(it.key)) == 3.0 }?.key ?: material
         val samePrice = request.product == Product.KEYRINGS && material != sturdier && cut != null && print != null &&
             quote(listOf(basic.copy(code = sturdier))).completeAmount == cut &&
             quote(listOf(printLine.copy(code = sturdier))).completeAmount == print
         val chosen = if (samePrice) sturdier else material
-        val display = com.azarin.typography.utils.TextProvider("messages_ru.properties").get("material.$chosen")
-            .takeUnless { it.startsWith("[") } ?: chosen.replace('_', ' ')
+        val display = displayName(chosen)
         val strength = if (samePrice) " Более толстый материал жёстче, а оценка при этом тираже такая же." else ""
         val budget = request.budget?.let { " Бюджет — до $it ₽." }.orEmpty()
         val costs = buildList {
@@ -142,6 +161,9 @@ internal class AiPricing(
 
     fun defaultDigitalPaperKey(): String =
         lists.products.digitalPrinting.paperType?.keys?.firstOrNull() ?: "мелованная_200-300г"
+
+    fun defaultDigitalPaperLabel(): String =
+        defaultDigitalPaperKey().replace('_', ' ') + " (вариант для оценки из прайса)"
 
     fun defaultFilmKey(): String =
         lists.allMaterials.keys.firstOrNull { it.contains("film", ignoreCase = true) } ?: "film_orajet"

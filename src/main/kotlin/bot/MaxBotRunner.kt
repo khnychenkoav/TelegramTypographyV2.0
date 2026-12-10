@@ -67,6 +67,13 @@ internal class MaxBotRunner(
         return client.sendMessage(maxUserIdFromChat(chatId), text, buttons)
     }
 
+    fun sendMediaToMaxChat(chatId: Long, bytes: ByteArray, fileName: String, isPhoto: Boolean, caption: String): Boolean {
+        if (!isMaxChat(chatId)) return false
+        val uid = maxUserIdFromChat(chatId)
+        return if (isPhoto) client.sendPhoto(uid, bytes, fileName, caption)
+        else client.sendDocument(uid, bytes, fileName, caption)
+    }
+
     private suspend fun handleUpdate(update: MaxUpdate) {
         when (update) {
             is MaxUpdate.BotStarted -> {

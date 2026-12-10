@@ -143,13 +143,27 @@ internal class MaxBotClient(
         return ok
     }
 
-    fun sendPhoto(userId: Long, imageBytes: ByteArray, fileName: String, caption: String = "", buttons: List<List<MaxButton>> = emptyList()): Boolean {
-        val uploadedToken = uploadBinary("image", imageBytes, fileName, "image/png") ?: return false
+    fun sendPhoto(userId: Long, imageBytes: ByteArray, fileName: String, caption: String = "", buttons: List<List<MaxButton>> = emptyList()): Boolean =
+        sendUploadedMedia(userId, "image", imageBytes, fileName, "image/png", caption, buttons)
+
+    fun sendDocument(userId: Long, fileBytes: ByteArray, fileName: String, caption: String = "", buttons: List<List<MaxButton>> = emptyList()): Boolean =
+        sendUploadedMedia(userId, "file", fileBytes, fileName, "application/octet-stream", caption, buttons)
+
+    private fun sendUploadedMedia(
+        userId: Long,
+        type: String,
+        bytes: ByteArray,
+        fileName: String,
+        contentType: String,
+        caption: String,
+        buttons: List<List<MaxButton>>
+    ): Boolean {
+        val uploadedToken = uploadBinary(type, bytes, fileName, contentType) ?: return false
         val body = buildJsonObject {
             if (caption.isNotBlank()) put("text", caption.take(3900))
             putJsonArray("attachments") {
                 addJsonObject {
-                    put("type", "image")
+                    put("type", type)
                     putJsonObject("payload") { put("token", uploadedToken) }
                 }
                 if (buttons.isNotEmpty()) add(buildKeyboardAttachment(buttons))

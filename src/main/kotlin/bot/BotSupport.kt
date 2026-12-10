@@ -66,9 +66,8 @@ internal fun ResponseHandler.handleManagerMessage(env: MessageHandlerEnvironment
         return true
     }
     if (session.mode == UserMode.AWAITING_NEWS_MESSAGE) {
-        env.bot.sendMessage(ChatId.fromId(message.chat.id), "Рассылка отключена: нет отдельного согласия на рассылку.")
+        // Legacy mode cleanup: broadcasts are handled by BroadcastService (/news_message) with 38-FZ consent checks.
         sessionManager.updateSession(message.chat.id, session.copy(mode = UserMode.MAIN_MENU))
-        return true
     }
     if (message.chat.type == "private" && anchor == null) {
         support.selectedBy(managerId)?.takeUnless { it == operatorChat }?.let {
@@ -103,9 +102,26 @@ private fun ResponseHandler.relayManagerMessage(env: MessageHandlerEnvironment, 
     }
     var deliveredId: Long? = null
     if (isMaxChat(client)) {
-        val body = text ?: message.caption ?: "Вложение от менеджера"
-        if (maxSender?.invoke(client, "Менеджер:\n\n$body".take(4096), emptyList()) == true) {
+        val secret = com.azarin.typography.desktop.telegramToken(settings.token)
+        val photoId = message.photo?.lastOrNull()?.fileId
+        val doc = message.document
+        val caption = message.caption?.takeIf(String::isNotBlank)?.let { "Менеджер:\n\n$it" } ?: "Файл от менеджера"
+        val sentMedia = when {
+            photoId != null && secret != null -> downloadTelegramFileBytes(apiAddress, secret, photoId)?.let { bytes ->
+                maxMediaSender?.invoke(client, bytes, "manager-photo.jpg", true, caption) == true
+            } == true
+            doc != null && secret != null -> downloadTelegramFileBytes(apiAddress, secret, doc.fileId)?.let { bytes ->
+                maxMediaSender?.invoke(client, bytes, doc.fileName ?: "file.bin", false, caption) == true
+            } == true
+            else -> false
+        }
+        if (sentMedia) {
             deliveredId = System.currentTimeMillis()
+        } else {
+            val body = text ?: message.caption ?: "Вложение от менеджера"
+            if (maxSender?.invoke(client, "Менеджер:\n\n$body".take(4096), emptyList()) == true) {
+                deliveredId = System.currentTimeMillis()
+            }
         }
     } else if (text != null) {
         env.bot.sendMessage(ChatId.fromId(client), "Менеджер:\n\n$text".take(4096), replyMarkup = keyboardFactory.customerSupport())

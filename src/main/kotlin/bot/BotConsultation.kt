@@ -97,7 +97,7 @@ internal fun ResponseHandler.requestAi(bot: Bot, chatId: Long, text: String, rol
         val product = "Печать $color ${print.product.title} ${print.format}"
         val amount = print.quantity
         val sides = if (print.sides == 1) "с одной стороны" else "с двух сторон"
-        val paper = print.material ?: "мелованная бумага 200–300 г/м² (вариант для оценки)"
+        val paper = print.material ?: pricing.defaultDigitalPaperLabel()
         val quote = pricing.quotePaperPrint(OrderParametersInChat(0, product, amount, print.dimensions.widthMm,
             print.dimensions.heightMm, paper, true), print.sides)
         val estimate = quote.completeAmount?.takeIf { !print.monochrome && print.material == null && print.product in
