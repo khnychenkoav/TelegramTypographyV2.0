@@ -143,6 +143,14 @@ internal class PrivacyConsent(
         if (shown != current()?.terms) save(shown)
     }
 
+    /** Records consent directly (used by MAX client inline consent flow). */
+    fun acceptDirect(user: Long): Boolean = db.transaction {
+        val active = current() ?: return@transaction false
+        val key = active.key(personal(user))
+        if (!hasReceipt(user, key)) insertReceipt(user, active.terms, key, active.terms.displayedText)
+        true
+    }
+
     fun renewForAll() = db.transaction {
         val shown = requireNotNull(current()) { "Сначала сохраните текст и ссылку на политику." }
         save(shown.terms)

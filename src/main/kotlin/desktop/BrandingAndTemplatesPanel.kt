@@ -62,14 +62,18 @@ internal class TemplatesPanel(
     initialTone: TonePreset,
     initialReviewMin: Int,
     initialAbandonedMin: Int,
-    initialTemplates: MessageTemplates
+    initialTemplates: MessageTemplates,
+    initialSlaMin: Int = 30,
+    initialQuickReplies: List<String> = defaultQuickReplies()
 ) {
     private val toneBox = JComboBox(TonePreset.entries.toTypedArray()).apply { selectedItem = initialTone }
     private val reviewDelay = JSpinner(SpinnerNumberModel(initialReviewMin.coerceIn(1, 43200), 1, 43200, 15))
     private val abandonedDelay = JSpinner(SpinnerNumberModel(initialAbandonedMin.coerceIn(0, 10080), 0, 10080, 30))
+    private val slaDelay = JSpinner(SpinnerNumberModel(initialSlaMin.coerceIn(0, 1440), 0, 1440, 5))
     private val afterQuote = area(initialTemplates.afterQuote, 3)
     private val reviewRequest = area(initialTemplates.reviewRequest, 2)
     private val abandonedQuote = area(initialTemplates.abandonedQuote, 3)
+    private val quickRepliesArea = area(initialQuickReplies.joinToString("\n"), 5)
 
     val panel: JComponent = scroll(pageBody(card(
         label("Тон общения ИИ, напоминания и шаблоны", 18f, true),
@@ -78,17 +82,21 @@ internal class TemplatesPanel(
             "Стиль ответов ИИ" to toneBox,
             "Запрос отзыва после выдачи (мин.)" to reviewDelay,
             "Напоминание о брошенном расчёте (мин., 0 — выкл.)" to abandonedDelay,
+            "SLA-алерт по забытым заявкам (мин., 0 — выкл.)" to slaDelay,
             "Подпись после предварительного расчёта" to scroll(afterQuote),
             "Текст запроса оценки (1–5)" to scroll(reviewRequest),
-            "Текст напоминания о брошенном расчёте" to scroll(abandonedQuote)
+            "Текст напоминания о брошенном расчёте" to scroll(abandonedQuote),
+            "Быстрые ответы менеджера (по 1 на строку)" to scroll(quickRepliesArea)
         ),
         Box.createVerticalStrut(6),
-        note("Если задать напоминание о брошенном расчёте (например, 180 минут), бот один раз вежливо напишет клиенту, который получил расчёт, но не оформил заказ.")
+        note("SLA-алерт уведомляет чат менеджеров, если клиент ждёт ответа дольше заданного времени. Быстрые ответы доступны кнопкой «⚡ Шаблон» в чате менеджеров и выпадающим списком в «Диалогах».")
     )))
 
     fun tone(): TonePreset = toneBox.selectedItem as TonePreset
     fun reviewMinutes(): Int = reviewDelay.value as Int
     fun abandonedMinutes(): Int = abandonedDelay.value as Int
+    fun slaMinutes(): Int = slaDelay.value as Int
+    fun quickReplies(): List<String> = quickRepliesArea.text.lines().map(String::trim).filter(String::isNotBlank).take(20)
     fun templates(): MessageTemplates = MessageTemplates(
         afterQuote = afterQuote.text.trim(),
         reviewRequest = reviewRequest.text.trim(),

@@ -61,6 +61,85 @@ data class BrandingSettings(
 }
 
 @Serializable
+enum class PaymentProvider(val title: String) {
+    OFF("Выключено"),
+    YOOKASSA("ЮKassa (API v3)"),
+    TBANK("Т-Банк Эквайринг (v2)"),
+    SBER("СберБанк Эквайринг"),
+    ROBOKASSA("Робокасса"),
+    STATIC_LINK("СБП / своя ссылка оплаты");
+    override fun toString() = title
+}
+
+@Serializable
+data class PaymentSettings(
+    val provider: PaymentProvider = PaymentProvider.OFF,
+    val testMode: Boolean = false,
+    val autoSendOnEstimate: Boolean = true,
+    val returnUrl: String = "https://t.me",
+    val yookassaShopId: String = "",
+    val yookassaSecretKey: String = "",
+    val tbankTerminalKey: String = "",
+    val tbankPassword: String = "",
+    val sberUserName: String = "",
+    val sberPassword: String = "",
+    val sberGatewayUrl: String = "",
+    val robokassaLogin: String = "",
+    val robokassaPassword1: String = "",
+    val robokassaPassword2: String = "",
+    val robokassaHashAlg: String = "SHA-256",
+    val staticPayUrl: String = ""
+) {
+    val isEnabled get() = provider != PaymentProvider.OFF
+    fun validate() {
+        when (provider) {
+            PaymentProvider.OFF -> Unit
+            PaymentProvider.YOOKASSA -> require(yookassaShopId.isNotBlank() && yookassaSecretKey.isNotBlank()) { "ЮKassa: укажите Shop ID и секретный ключ." }
+            PaymentProvider.TBANK -> require(tbankTerminalKey.isNotBlank() && tbankPassword.isNotBlank()) { "Т-Банк: укажите TerminalKey и пароль терминала." }
+            PaymentProvider.SBER -> require(sberUserName.isNotBlank() && sberPassword.isNotBlank()) { "СберБанк: укажите логин (userName) и пароль API." }
+            PaymentProvider.ROBOKASSA -> require(robokassaLogin.isNotBlank() && robokassaPassword1.isNotBlank()) { "Робокасса: укажите MerchantLogin и Пароль #1." }
+            PaymentProvider.STATIC_LINK -> require(staticPayUrl.startsWith("https://")) { "Укажите HTTPS-ссылку для оплаты." }
+        }
+    }
+}
+
+@Serializable
+enum class VoiceModelPreset(val title: String, val fileName: String, val downloadUrl: String, val sizeHint: String) {
+    TINY("Whisper Tiny (быстро, ~75 МБ)", "ggml-tiny.bin", "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.bin", "75 МБ"),
+    BASE("Whisper Base (баланс, ~142 МБ)", "ggml-base.bin", "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin", "142 МБ"),
+    SMALL_Q5("Whisper Small Q5 (точнее для RU, ~190 МБ)", "ggml-small-q5_1.bin", "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q5_1.bin", "190 МБ");
+    override fun toString() = title
+}
+
+@Serializable
+data class VoiceSettings(
+    val enabled: Boolean = false,
+    val model: VoiceModelPreset = VoiceModelPreset.BASE,
+    val language: String = "ru"
+)
+
+@Serializable
+data class MaxBotSettings(
+    val enabled: Boolean = false,
+    val token: String = "",
+    val apiUrl: String = "https://platform-api2.max.ru"
+) {
+    fun validate() {
+        if (!enabled) return
+        require(token.isNotBlank()) { "MAX: вставьте токен бота." }
+        require(apiUrl.startsWith("https://")) { "MAX: адрес API должен начинаться с https://." }
+    }
+}
+
+fun defaultQuickReplies(): List<String> = listOf(
+    "Нужен макет в кривых (PDF / AI / CDR, CMYK, вылеты по 2 мм).",
+    "Уточните, пожалуйста, адрес доставки или удобный пункт самовывоза.",
+    "Срок изготовления — 2–3 рабочих дня после согласования макета.",
+    "Макет проверили, всё отлично — запускаем в печать!",
+    "Заказ готов! Можно забирать в выбранном пункте выдачи."
+)
+
+@Serializable
 data class MessageTemplates(
     val afterQuote: String = "Если оценка подходит, можно оформить заявку. Хотите другую бумагу, отделку, тираж или цену? Напишите, что для вас важно. Можно отложить решение.",
     val reviewRequest: String = "Заказ получен, всё ли хорошо? Оцените от 1 до 5.",
@@ -170,7 +249,12 @@ data class AppSettings(
     val abandonedQuoteReminderMinutes: Int = 0,
     val tone: TonePreset = TonePreset.FRIENDLY,
     val branding: BrandingSettings = BrandingSettings(),
-    val templates: MessageTemplates = MessageTemplates()
+    val templates: MessageTemplates = MessageTemplates(),
+    val slaAlertMinutes: Int = 30,
+    val quickReplies: List<String> = defaultQuickReplies(),
+    val payment: PaymentSettings = PaymentSettings(),
+    val voice: VoiceSettings = VoiceSettings(),
+    val maxBot: MaxBotSettings = MaxBotSettings()
 ) {
     fun validate() {
         require(shop.isNotBlank() && shop.length <= 100) { "Введите название типографии (до 100 символов)." }
@@ -208,8 +292,12 @@ data class AppSettings(
         require(citySlug.isBlank() || citySlug.matches(Regex("[a-z0-9_-]{2,40}"))) { "Код города 2ГИС: латиница в нижнем регистре, например novosibirsk или moscow." }
         require(reviewDelayMinutes in 1..43200) { "Задержка запроса отзыва: от 1 минуты до 30 дней." }
         require(abandonedQuoteReminderMinutes in 0..10080) { "Напоминание о брошенном расчёте: 0 (выкл.) или до 7 дней (10080 мин)." }
+        require(slaAlertMinutes in 0..1440) { "SLA-алерт по забытым заявкам: 0 (выкл.) или до 1440 мин." }
+        require(quickReplies.size <= 20 && quickReplies.all { it.length <= 400 }) { "Быстрые ответы: до 20 шаблонов по 400 символов." }
         branding.validate()
         templates.validate()
+        payment.validate()
+        maxBot.validate()
     }
 
     fun validateTelegram() {

@@ -155,11 +155,12 @@ class BotRuntime(private val directory: Path, private val apiAddress: String = "
         val queue = JobQueue(models, metrics, onUsage = { chat, count -> usage.tokens(id, chat, count) })
         val advertising = PrivacyConsent(database, PrivacyConsent.advertisingScope(id), null, advertising = true)
         val broadcast = BroadcastService(privacy, advertising, settings.operatorChat, settings.advertisingEnabled)
+        val voiceService = com.azarin.typography.services.LocalVoiceService(directory)
         val handler = ResponseHandler(SessionManager(database, id), messages, queue, CalculatorService(prices, messages),
             prices, ComplexityAnalyzer(), users, settings, models, metrics, catalog, chats,
             SupportInbox(directory.resolve("support-${telegramToken(settings.token)?.substringBefore(':')}-${settings.operatorChat}.json"), database), journal, orderBook,
             RequestLimiter(database, id, expertMaximum = settings.dailyExpertRequests, imageMaximum = settings.dailyImages),
-            database, TelegramArtwork(directory), apiAddress, usage)
+            database, TelegramArtwork(directory), apiAddress, usage, voiceService)
         val telegram = TypographyBot(handler, requireNotNull(telegramToken(settings.token)), settings.operatorChat,
             account.removePrefix("@"), privacy, advertising, broadcast, onIssue = {
                 if (issue != it) journal.warning("Telegram", it)
@@ -185,9 +186,25 @@ class BotRuntime(private val directory: Path, private val apiAddress: String = "
                 }
                 logTelegramRequestFailure(operation, detail)
             })
-        val active = ActiveBot(telegram, handler, queue, broadcast, localAi)
+        val maxRunner = if (settings.maxBot.enabled && settings.maxBot.token.isNotBlank()) {
+            val runner = com.azarin.typography.bot.MaxBotRunner(
+                settings,
+                com.azarin.typography.bot.MaxBotClient(settings.maxBot.token, settings.maxBot.apiUrl),
+                telegram.telegramClient,
+                handler,
+                privacy,
+                chats,
+                handler.inbox,
+                voiceService,
+                journal
+            )
+            handler.maxSender = runner::sendToMaxChat
+            runner
+        } else null
+        val active = ActiveBot(telegram, handler, queue, broadcast, localAi + listOfNotNull(maxRunner))
         try {
             telegram.start()
+            maxRunner?.start()
         } catch (error: Exception) {
             active.close()
             throw error
@@ -293,13 +310,14 @@ class BotRuntime(private val directory: Path, private val apiAddress: String = "
         fun changeOrderStatus(update: PanelStatusUpdate) = telegram.changeOrderStatus(update)
 
         override fun close() {
+            localAi.forEach { runCatching { it.close() } }
             try {
                 telegram.stop()
             } finally {
                 queue.close()
                 handler.close()
                 broadcast.close()
-                localAi.forEach { runCatching { it.close() } }
+                BundledAi.stopAll()
             }
         }
     }

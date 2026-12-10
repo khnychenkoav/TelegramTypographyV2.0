@@ -102,7 +102,12 @@ private fun ResponseHandler.relayManagerMessage(env: MessageHandlerEnvironment, 
         return
     }
     var deliveredId: Long? = null
-    if (text != null) {
+    if (isMaxChat(client)) {
+        val body = text ?: message.caption ?: "Вложение от менеджера"
+        if (maxSender?.invoke(client, "Менеджер:\n\n$body".take(4096), emptyList()) == true) {
+            deliveredId = System.currentTimeMillis()
+        }
+    } else if (text != null) {
         env.bot.sendMessage(ChatId.fromId(client), "Менеджер:\n\n$text".take(4096), replyMarkup = keyboardFactory.customerSupport())
             .fold({ deliveredId = it.messageId }, {})
     } else {
@@ -163,8 +168,14 @@ internal fun ResponseHandler.askAiForManager(bot: Bot, chatId: Long, replyToId: 
 
 internal fun ResponseHandler.replyFromPanel(bot: Bot, client: Long, text: String): Boolean {
     var delivered: Long? = null
-    bot.sendMessage(ChatId.fromId(client), "Менеджер:\n\n$text", replyMarkup = keyboardFactory.customerSupport())
-        .fold({ delivered = it.messageId }, {})
+    if (isMaxChat(client)) {
+        if (maxSender?.invoke(client, "Менеджер:\n\n$text", emptyList()) == true) {
+            delivered = System.currentTimeMillis()
+        }
+    } else {
+        bot.sendMessage(ChatId.fromId(client), "Менеджер:\n\n$text", replyMarkup = keyboardFactory.customerSupport())
+            .fold({ delivered = it.messageId }, {})
+    }
     val messageId = delivered
     if (messageId == null) {
         metrics.add(Metric.DELIVERY_ERRORS)

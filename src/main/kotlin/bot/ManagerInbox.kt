@@ -244,11 +244,12 @@ internal class ManagerInbox(
         db.read { exec("UPDATE inbox_wait SET since=0,alerted=0 WHERE scope=? AND group_id=? AND client=?", scope, group, client) }
     }
 
-    fun remind(bot: Bot, now: Long = System.currentTimeMillis()) {
-        if (group == 0L) return
+    fun remind(bot: Bot, now: Long = System.currentTimeMillis(), slaMinutes: Int = 30) {
+        if (group == 0L || slaMinutes <= 0) return
+        val thresholdMs = slaMinutes.toLong() * 60_000L
         val due = db.read {
             select("""SELECT client,since FROM inbox_wait WHERE scope=? AND group_id=? AND alerted=0 AND since>0 AND since<=?
-                ORDER BY since LIMIT 30""", scope, group, now - 3_600_000) { getLong(1) to getLong(2) }
+                ORDER BY since LIMIT 30""", scope, group, now - thresholdMs) { getLong(1) to getLong(2) }
         }
         if (due.isEmpty()) return
         val lines = due.map { (client, since) ->
@@ -259,7 +260,7 @@ internal class ManagerInbox(
             }.orEmpty()
             "• ${name(client).take(65)} · $client · ждёт $minutes мин$link"
         }
-        if (post(bot, 0, "Требуют внимания · ${due.size}\n\n${lines.joinToString("\n")}")) {
+        if (post(bot, 0, "⏰ SLA-алерт: ждут ответа > $slaMinutes мин (${due.size})\n\n${lines.joinToString("\n")}")) {
             db.transaction {
                 due.forEach { (client, since) ->
                     exec("UPDATE inbox_wait SET alerted=1 WHERE scope=? AND group_id=? AND client=? AND since=?",

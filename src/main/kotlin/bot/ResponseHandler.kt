@@ -54,7 +54,7 @@ internal class ResponseHandler(
     internal val calculatorService: CalculatorService,
     private val priceListProvider: PriceListProvider,
     internal val complexityAnalyzer: ComplexityAnalyzer,
-    private val userRepository: UserRepository,
+    internal val userRepository: UserRepository,
     internal val settings: AppSettings,
     internal val models: ModelRouter,
     internal val metrics: Metrics,
@@ -68,7 +68,10 @@ internal class ResponseHandler(
     private val artwork: com.azarin.typography.desktop.TelegramArtwork,
     internal val apiAddress: String,
     internal val usage: com.azarin.typography.desktop.UsageLedger,
+    internal val voiceService: com.azarin.typography.services.LocalVoiceService? = null
 ) : AutoCloseable {
+    internal val paymentLedger = com.azarin.typography.services.PaymentLedger(database, orders.scope)
+    @Volatile internal var maxSender: ((Long, String, List<List<MaxButton>>) -> Boolean)? = null
     internal val operatorChat = settings.operatorChat
     internal val customerRecords = com.azarin.typography.desktop.CustomerRecords(database)
     internal val inbox = ManagerInbox(operatorChat, orders.scope, telegramToken(settings.token).orEmpty(), apiAddress,
@@ -82,7 +85,18 @@ internal class ResponseHandler(
         }
         sendOrEditMessage(bot, chat, text, keyboardFactory.buildMainMenu(), editPrevious = false, markdown = false)
     }
-    internal val orderDesk = OrderDesk(orders, support, archive, operatorChat, inbox, customerRecords::noteSummary, { b, r, e -> summarizeForManager(b, r, e) }, { b, o, t -> sendOrderNotice(b, o, t) }, { b, r, raw, src -> sendEstimate(b, r, raw, src) }, { b, r -> scheduleReview(b, r) }, { metrics.add(Metric.DELIVERY_ERRORS) }) { chat -> attachments.recent(orders.scope, chat, 0L, 40) }
+    internal val orderDesk = OrderDesk(
+        orders, support, archive, operatorChat, inbox, customerRecords::noteSummary,
+        { b, r, e -> summarizeForManager(b, r, e) },
+        { b, o, t -> sendOrderNotice(b, o, t) },
+        { b, r, raw, src -> sendEstimate(b, r, raw, src) },
+        { b, r -> scheduleReview(b, r) },
+        { metrics.add(Metric.DELIVERY_ERRORS) },
+        { chat -> attachments.recent(orders.scope, chat, 0L, 40) },
+        { settings.quickReplies },
+        { b, c, t -> sendQuickReplyToClient(b, c, t) },
+        if (settings.payment.isEnabled) { b, r -> sendPaymentForOrder(b, r) } else null
+    )
     private fun <T : Any> dialogState(key: String, serializer: kotlinx.serialization.KSerializer<T>) =
         com.azarin.typography.desktop.DialogState(database, orders.scope, key, serializer)
 
@@ -111,9 +125,10 @@ internal class ResponseHandler(
     fun startReminders(bot: Bot) = scope.launch {
         inbox.seedUnprocessed(orders.queue())
         while (kotlinx.coroutines.currentCoroutineContext().isActive) {
-            runCatching { inbox.remind(bot) }.onFailure { journal.warning("Приёмная", "Не удалось проверить ожидающие обращения.") }
+            runCatching { inbox.remind(bot, slaMinutes = settings.slaAlertMinutes) }.onFailure { journal.warning("Приёмная", "Не удалось проверить ожидающие обращения.") }
             runCatching { sendDueReviews(bot) }.onFailure { journal.warning("Отзывы", "Не удалось отправить запрос оценки.") }
             runCatching { sendDueAbandonedQuotes(bot) }.onFailure { journal.warning("Напоминания", "Не удалось проверить отложенные расчёты.") }
+            runCatching { pollPendingPayments(bot) }.onFailure { journal.warning("Оплата", "Не удалось проверить статусы платежей.") }
             delay(30_000)
         }
     }
@@ -280,6 +295,10 @@ internal class ResponseHandler(
         ))
         archiveClient(message)
         abandonedQuotes.cancel(chatId)
+        if (message.voice != null && message.text == null) {
+            handleVoiceMessage(env, chatId, message.voice!!.fileId)
+            return
+        }
         replyFile.forget(chatId)
         message.replyToMessage?.let { reference ->
             if (reference.from?.id == chatId || reference.from?.id == botId) rememberAttachment(chatId, reference)

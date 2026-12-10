@@ -17,7 +17,8 @@ internal class ChatsPanel(
     private val canSend: () -> Boolean,
     private val openFiles: (JComponent, Long) -> Unit,
     private val send: (Long, String) -> Unit,
-    private val clearContext: ((Long) -> Unit)? = null
+    private val clearContext: ((Long) -> Unit)? = null,
+    private val quickReplies: () -> List<String> = { emptyList() }
 ) : JPanel(BorderLayout(0, 10)) {
     private val list = JList<ChatClient>().apply {
         selectionMode = ListSelectionModel.SINGLE_SELECTION
@@ -55,6 +56,11 @@ internal class ChatsPanel(
         }
     }.apply { isVisible = clearContext != null }
     private val composer = area("", 3).apply { accessibleContext.accessibleName = "Ответ клиенту" }
+    private val quickReplyBox = JComboBox<String>().apply {
+        preferredSize = Dimension(240, 32)
+        toolTipText = "Вставить шаблон быстрого ответа"
+    }
+    private var updatingQuickReplies = false
     private val feedback = label("Выберите клиента, чтобы ответить.", 13f, color = muted)
     private val sendButton = action("Отправить", true) { sendReply() }
     private val drafts = mutableMapOf<Long, String>()
@@ -101,9 +107,25 @@ internal class ChatsPanel(
                 isOpaque = false
                 add(row(more), BorderLayout.NORTH)
                 add(framedScroll(composer), BorderLayout.CENTER)
-                add(row(sendButton, feedback), BorderLayout.SOUTH)
+                add(row(sendButton, quickReplyBox, feedback), BorderLayout.SOUTH)
             }, BorderLayout.SOUTH)
         }
+        quickReplyBox.addActionListener {
+            if (updatingQuickReplies) return@addActionListener
+            val idx = quickReplyBox.selectedIndex
+            if (idx > 0) {
+                val items = quickReplies().filter(String::isNotBlank)
+                val chosen = items.getOrNull(idx - 1)
+                if (chosen != null) {
+                    composer.text = if (composer.text.isBlank()) chosen else "${composer.text.trimEnd()}\n$chosen"
+                    composer.requestFocusInWindow()
+                }
+                updatingQuickReplies = true
+                quickReplyBox.selectedIndex = 0
+                updatingQuickReplies = false
+            }
+        }
+        reloadQuickReplies()
         add(JSplitPane(JSplitPane.HORIZONTAL_SPLIT, left, right).apply {
             dividerLocation = 245
             border = BorderFactory.createEmptyBorder()
@@ -117,6 +139,7 @@ internal class ChatsPanel(
     }
 
     fun openChat(id: Long) {
+        reloadQuickReplies()
         requestedChat = id
         if (loaded.none { it.chatId == id }) openedFromOrders[id] = archive.profile(id) ?: ChatClient(id, "Клиент $id")
         query.text = ""
@@ -212,6 +235,18 @@ internal class ChatsPanel(
                 refreshComposer()
             }
         }.execute()
+    }
+
+    fun reloadQuickReplies() {
+        updatingQuickReplies = true
+        quickReplyBox.removeAllItems()
+        quickReplyBox.addItem("⚡ Быстрый ответ…")
+        quickReplies().filter(String::isNotBlank).forEach { tpl ->
+            quickReplyBox.addItem(if (tpl.length > 44) tpl.take(44) + "…" else tpl)
+        }
+        quickReplyBox.selectedIndex = 0
+        quickReplyBox.isVisible = quickReplyBox.itemCount > 1
+        updatingQuickReplies = false
     }
 
     private fun refreshHistory(goToEnd: Boolean) {

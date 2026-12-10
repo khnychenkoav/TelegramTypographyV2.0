@@ -138,6 +138,10 @@ internal fun ResponseHandler.clientOrderList(bot: Bot, chatId: Long, page: Int) 
     val pageSize = 4
     if (page !in 0..(known.size - 1).coerceAtLeast(0) / pageSize) return
     val markup = buildList<List<InlineKeyboardButton>> {
+        if (page == 0 && known.isNotEmpty()) {
+            val latest = known.first()
+            add(listOf(orderButton("🔄 Повторить последний (${latest.code})", "order:repeat:${latest.number}")))
+        }
         known.drop(page * pageSize).take(pageSize).forEach {
             add(listOf(orderButton("${it.code} · ${it.title.take(30)}", "order:card:${it.number}")))
         }
@@ -191,6 +195,12 @@ internal fun ResponseHandler.repeatOrder(bot: Bot, chatId: Long, number: Long) {
     val params = details.ifBlank { record.title }
     val draft = PendingOrder("Повтор заказа ${record.code}\nИзделие: ${record.title}\n\n$params", title = record.title)
     repeatPreviews[chatId] = draft
+    orderCarts[chatId] = OrderCart(listOf(CartItem(
+        product = record.title,
+        quantity = "как в ${record.code}",
+        details = params.take(240),
+        estimateRub = record.communicatedEstimate
+    )))
     val rows = buildList {
         add(listOf(orderButton("Повторить с этими параметрами", "order:repeat-confirm")))
         if (models.select(ModelRole.SMART) != null) add(listOf(orderButton("Обсудить изменения с ИИ", "order:repeat-ai")))

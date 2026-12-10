@@ -19,8 +19,24 @@ internal class OrdersPanel(
     private val canChangeStatus: () -> Boolean,
     private val changeStatus: (PanelStatusUpdate) -> String,
     private val feedback: (String) -> Unit,
-    private val openChat: (Long) -> Unit
+    private val openChat: (Long) -> Unit,
+    private val slaMinutes: () -> Int = { 30 }
 ) : JPanel(BorderLayout(0, 12)) {
+    private val viewMode = JComboBox(arrayOf("Таблица", "Канбан-доска"))
+    private val viewCards = java.awt.CardLayout()
+    private val viewHolder = JPanel(viewCards).apply { isOpaque = false }
+    private var kanbanSelected: WorkOrder? = null
+    private val kanban = KanbanBoardPanel(
+        onSelect = { order ->
+            kanbanSelected = order
+            val idx = model.items.indexOfFirst { it.number == order.number }
+            if (idx >= 0) table.setRowSelectionInterval(idx, idx)
+            showSelected()
+        },
+        onOpenChat = openChat,
+        onMove = { order, target -> applyStatusTransition(order, target) },
+        slaMinutes = slaMinutes
+    )
     private val search = field().apply {
         columns = 22
         putClientProperty("JTextField.placeholderText", "Номер, услуга, менеджер или контакт")
@@ -45,7 +61,7 @@ internal class OrdersPanel(
 
     init {
         isOpaque = false
-        add(row(group, search, exportCsv, count), BorderLayout.NORTH)
+        add(row(viewMode, group, search, exportCsv, count), BorderLayout.NORTH)
         val sidebar = JPanel(BorderLayout(0, 8)).apply {
             isOpaque = false
             border = BorderFactory.createEmptyBorder(0, 8, 0, 0)
@@ -57,9 +73,15 @@ internal class OrdersPanel(
                 add(row(open, files))
             }, BorderLayout.SOUTH)
         }
-        add(JSplitPane(JSplitPane.HORIZONTAL_SPLIT, framedScroll(table), sidebar).apply {
-            resizeWeight = 0.63
-            dividerLocation = 570
+        viewHolder.add(framedScroll(table), "table")
+        viewHolder.add(kanban, "kanban")
+        viewMode.addActionListener {
+            viewCards.show(viewHolder, if (viewMode.selectedIndex == 1) "kanban" else "table")
+            render()
+        }
+        add(JSplitPane(JSplitPane.HORIZONTAL_SPLIT, viewHolder, sidebar).apply {
+            resizeWeight = 0.72
+            dividerLocation = 650
             minimumSize = Dimension(580, 280)
             border = BorderFactory.createEmptyBorder()
         }, BorderLayout.CENTER)
@@ -120,13 +142,23 @@ internal class OrdersPanel(
         }.execute()
     }
 
-    private fun selected() = model.items.getOrNull(table.selectedRow)
+    private fun selected() = if (viewMode.selectedIndex == 1) {
+        kanbanSelected?.let { sel -> model.items.firstOrNull { it.number == sel.number } } ?: model.items.getOrNull(table.selectedRow)
+    } else model.items.getOrNull(table.selectedRow)
 
     private fun render() {
         val selected = selected()?.number
         val term = search.text.trim()
         val openCount = data.count { !it.status.closed }
-        count.text = "Открыто $openCount · закрыто ${data.size - openCount}"
+        val sla = slaMinutes()
+        val overdueCount = if (sla > 0) {
+            val cutoff = System.currentTimeMillis() - sla * 60_000L
+            data.count { it.status == OrderStatus.NEW && it.updatedAt <= cutoff }
+        } else 0
+        count.text = buildString {
+            append("Открыто $openCount · закрыто ${data.size - openCount}")
+            if (overdueCount > 0) append(" · ⏰ просрочено $overdueCount")
+        }
         model.items = data.filter { order ->
             val stage = group.selectedIndex == 0 || (group.selectedIndex == 2) == order.status.closed
             stage && listOfNotNull(order.code, order.productName(), order.brief, order.contact, order.owner?.name)
@@ -135,6 +167,7 @@ internal class OrdersPanel(
         model.fireTableDataChanged()
         val restored = model.items.indexOfFirst { it.number == selected }
         if (restored >= 0) table.setRowSelectionInterval(restored, restored)
+        kanban.render(model.items, selected)
         showSelected()
     }
 
@@ -178,6 +211,21 @@ internal class OrdersPanel(
             "${order.code} · ${order.productName()}\nТекущий статус — ${order.status.label}.$hint",
             "Изменить статус заказа", JOptionPane.PLAIN_MESSAGE, null, choices, choices.first()) as? StatusChoice ?: return
         val status = choice.status
+        applyStatusTransition(order, status)
+    }
+
+    private fun applyStatusTransition(order: WorkOrder, status: OrderStatus) {
+        val scope = orderScope ?: return
+        if (!canChangeStatus() || savingStatus) {
+            warn(this, "Запустите бота, чтобы менять статусы и уведомлять клиентов.")
+            return
+        }
+        val allowed = panelOrderStatuses(order)
+        if (status !in allowed) {
+            warn(this, if (order.awaitingEstimate) "Для взятия в работу сначала сообщите клиенту ориентировочную стоимость."
+                else "Переход ${order.status.label} → ${status.label} недоступен для этой карточки.")
+            return
+        }
         if (status.closed && JOptionPane.showConfirmDialog(this,
                 "Закрыть ${order.code} со статусом «${status.label}»? Клиент получит уведомление.",
                 "Подтвердите закрытие заказа", JOptionPane.OK_CANCEL_OPTION) != JOptionPane.OK_OPTION) return

@@ -52,15 +52,37 @@ internal object LocalAiNoProxy : ProxySelector() {
 }
 
 internal class BundledAi private constructor(private val process: Process, val settings: ModelSettings) : AutoCloseable {
-    private val shutdown = Thread { process.destroyForcibly() }
-    init { Runtime.getRuntime().addShutdownHook(shutdown) }
+    private val shutdown = Thread { terminateProcess(process) }
+    init {
+        liveProcesses += this
+        Runtime.getRuntime().addShutdownHook(shutdown)
+    }
     override fun close() {
+        liveProcesses -= this
         runCatching { Runtime.getRuntime().removeShutdownHook(shutdown) }
-        process.destroyForcibly()
+        terminateProcess(process)
     }
 
     companion object {
+        private val liveProcesses = java.util.concurrent.ConcurrentHashMap.newKeySet<BundledAi>()
         @Volatile private var addonCuda: Path? = null
+
+        private fun terminateProcess(process: Process) {
+            runCatching {
+                process.descendants().forEach { runCatching { it.destroyForcibly() } }
+                process.destroy()
+                if (!process.waitFor(400, java.util.concurrent.TimeUnit.MILLISECONDS)) {
+                    process.destroyForcibly()
+                    process.waitFor(400, java.util.concurrent.TimeUnit.MILLISECONDS)
+                }
+            }
+        }
+
+        /** Force-stops every bundled llama-server process started by this JVM. */
+        fun stopAll() {
+            liveProcesses.toList().forEach { runCatching { it.close() } }
+            liveProcesses.clear()
+        }
 
         /** Points model launches at the optional CUDA add-on installed from the panel. */
         fun configure(dataDirectory: Path) {

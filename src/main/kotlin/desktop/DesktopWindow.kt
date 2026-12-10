@@ -83,10 +83,10 @@ internal class DesktopWindow(private val files: AppFiles) {
         attachments.show(parent, scope?.let { runtime.attachments.recent(it, chat) }.orEmpty())
     }, { chat, body ->
         if (runtime.startedAt != null) runtime.sendPanelReply(chat, body) else localWorker.request(chat, body)
-    }) { chat ->
+    }, { chat ->
         if (runtime.startedAt == null && localWorker.status() != null) localWorker.request(null, "clear-context:$chat")
         else runtime.clearPanelContext(String(token.password), chat)
-    }
+    }, { templatesPanel.quickReplies() })
     private val analytics = UsagePanel(runtime.usage, runtime.chats, { runtime.panelBook(String(token.password))?.scope }, { chat ->
         if (runtime.startedAt == null && localWorker.status() != null) localWorker.request(null, "clear-context:$chat")
         else runtime.clearPanelContext(String(token.password), chat)
@@ -113,11 +113,13 @@ internal class DesktopWindow(private val files: AppFiles) {
         { update ->
             if (runtime.startedAt != null) runtime.changePanelOrderStatus(update) else localWorker.changeOrderStatus(update)
         },
-        ::status
-    ) { chat ->
-        navigationButtons["Диалоги"]?.doClick(0)
-        chats.openChat(chat)
-    }
+        ::status,
+        { chat ->
+            navigationButtons["Диалоги"]?.doClick(0)
+            chats.openChat(chat)
+        },
+        { templatesPanel.slaMinutes() }
+    )
     private val managers = ManagersPanel({ runtime.panelBook(String(token.password)) }, runtime.chats, runtime.customers) { chat ->
         navigationButtons["Диалоги"]?.doClick(0)
         chats.openChat(chat)
@@ -195,7 +197,10 @@ internal class DesktopWindow(private val files: AppFiles) {
     private val artworkEditor = ArtworkEditor(TelegramArtwork(files.directory), saved.telegramArtwork)
     private val branchesEditor = PickupBranchesEditor(saved.pickupBranches)
     private val brandingPanel = BrandingPanel(saved.branding, saved.citySlug)
-    private val templatesPanel = TemplatesPanel(saved.tone, saved.reviewDelayMinutes, saved.abandonedQuoteReminderMinutes, saved.templates)
+    private val templatesPanel = TemplatesPanel(saved.tone, saved.reviewDelayMinutes, saved.abandonedQuoteReminderMinutes, saved.templates, saved.slaAlertMinutes, saved.quickReplies)
+    private val paymentPanel = PaymentSettingsPanel(saved.payment, ::status)
+    private val voicePanel = VoiceSettingsPanel(saved.voice, com.azarin.typography.services.LocalVoiceService(files.directory), ::status)
+    private val maxPanel = MaxSettingsPanel(saved.maxBot, ::status)
     private val images = ModelEditor("Генератор изображений", saved.image, imageProviders, "Проверить генерацию", test = ::testImage)
     private val overviewPanel = OverviewPanel()
     private val saveButton = action("Сохранить") { save() }
@@ -255,12 +260,15 @@ internal class DesktopWindow(private val files: AppFiles) {
         frame.dispose()
 
         val cleanup = Thread.ofVirtual().name("typography-cleanup").start {
+            runCatching { BundledAi.stopAll() }
             runCatching { runtime.database.use { runtime.stop() } }.onFailure {
                 LoggerFactory.getLogger(DesktopWindow::class.java).warn("Не удалось завершить сохранение при выходе.", it)
             }
+            runCatching { BundledAi.stopAll() }
         }
         Thread.ofPlatform().name("typography-exit").daemon(false).start {
             cleanup.join(Duration.ofSeconds(3))
+            runCatching { BundledAi.stopAll() }
             System.exit(0)
         }
     }
@@ -467,6 +475,9 @@ internal class DesktopWindow(private val files: AppFiles) {
             "Адреса, график и способы связи" to scroll(contacts), "Требования к макету" to scroll(requirements),
             "Дополнительные инструкции для моделей ИИ" to scroll(instructions))))))
         addTab("Шаблоны и тон", templatesPanel.panel)
+        addTab("Оплата", paymentPanel.panel)
+        addTab("Голос (Whisper)", voicePanel.panel)
+        addTab("Мессенджер MAX", maxPanel.panel)
         addTab("Точки выдачи", branchesEditor)
         addTab("Брендирование", brandingPanel.panel)
         addTab("Картинки Telegram", pageScroll(pageBody(card(artworkEditor))))
@@ -553,7 +564,10 @@ internal class DesktopWindow(private val files: AppFiles) {
         dailyImages = imageLimit.value as Int, pickupBranches = branchesEditor.value(),
         citySlug = brandingPanel.citySlug(), reviewDelayMinutes = templatesPanel.reviewMinutes(),
         abandonedQuoteReminderMinutes = templatesPanel.abandonedMinutes(), tone = templatesPanel.tone(),
-        branding = brandingPanel.branding(), templates = templatesPanel.templates()).also { it.validate() }
+        branding = brandingPanel.branding(), templates = templatesPanel.templates(),
+        slaAlertMinutes = templatesPanel.slaMinutes(), quickReplies = templatesPanel.quickReplies(),
+        payment = paymentPanel.settings(), voice = voicePanel.settings(), maxBot = maxPanel.settings()
+    ).also { it.validate() }
 
     private fun save() {
         val settings = check { settings() } ?: return

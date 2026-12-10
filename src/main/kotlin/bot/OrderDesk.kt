@@ -30,7 +30,10 @@ internal class OrderDesk(
     private val onEstimate: (Bot, WorkOrder, String, String) -> Boolean,
     private val onCompleted: (Bot, WorkOrder) -> Unit,
     private val onDeliveryError: () -> Unit,
-    private val filesFor: (Long) -> List<TelegramAttachment> = { emptyList() }
+    private val filesFor: (Long) -> List<TelegramAttachment> = { emptyList() },
+    private val quickRepliesFor: () -> List<String> = { emptyList() },
+    private val sendQuickReply: (Bot, Long, String) -> Boolean = { _, _, _ -> false },
+    private val onSendPayment: ((Bot, WorkOrder) -> String?)? = null
 ) {
     fun queue(bot: Bot, page: Int = 0, filter: String = "all", managerId: Long = 0L, editMessageId: Long? = null) {
         val all = book.queue()
@@ -87,6 +90,43 @@ internal class OrderDesk(
         val manager = managerIdentity(env.callbackQuery.from)
         when (operation) {
             "view" -> { answer(); show(env.bot, record, msgId) }
+            "qrmenu" -> {
+                answer()
+                val templates = quickRepliesFor().filter(String::isNotBlank)
+                if (templates.isEmpty()) {
+                    post(env.bot, "Шаблоны быстрых ответов не заданы. Настройте их в панели → Шаблоны.", client = record.client)
+                } else {
+                    val buttons = templates.mapIndexed { idx, tpl ->
+                        listOf(orderButton(tpl.take(48) + if (tpl.length > 48) "…" else "", "$PREFIX:qr:$id:$idx"))
+                    } + listOf(listOf(orderButton("◀ К карточке", "$PREFIX:view:$id")))
+                    val body = "${record.code} · Выберите шаблон быстрого ответа клиенту:"
+                    val markup = InlineKeyboardMarkup.create(buttons)
+                    if (msgId != null) {
+                        env.bot.editMessageText(ChatId.fromId(managerChat), msgId, text = body, replyMarkup = markup)
+                            .fold({}, { post(env.bot, body, markup, record.client) })
+                    } else post(env.bot, body, markup, record.client)
+                }
+            }
+            "qr" -> {
+                val idx = action.getOrNull(3)?.toIntOrNull()
+                val tpl = idx?.let { quickRepliesFor().filter(String::isNotBlank).getOrNull(it) }
+                if (tpl == null) { answer("Шаблон не найден."); return }
+                val delivered = sendQuickReply(env.bot, record.client, tpl)
+                if (delivered) {
+                    inbox.handled(record.client)
+                    archive.append(record.client, com.azarin.typography.desktop.ChatAuthor.OPERATOR, tpl,
+                        orderNumber = record.number, orderScope = book.scope)
+                    answer("Отправлено клиенту.")
+                    show(env.bot, record, msgId)
+                } else {
+                    answer("Не удалось отправить клиенту.")
+                }
+            }
+            "pay" -> {
+                val msg = onSendPayment?.invoke(env.bot, record) ?: "Приём оплаты выключен в настройках панели."
+                answer(msg.take(180))
+                show(env.bot, book.get(id) ?: record, msgId)
+            }
             "dialog" -> {
                 val reopened = reopen(record, manager)
                 answer(if (reopened != null) "Диалог открыт." else "Откройте свежую карточку и проверьте ответственного. У клиента может быть другой открытый диалог.")
@@ -356,10 +396,12 @@ internal class OrderDesk(
                 quick.chunked(2).forEach(::add)
                 val tools = buildList {
                     if (record.isOrder) add(orderButton("💰 Цена", "$PREFIX:estimate:$id"))
+                    if (record.isOrder && onSendPayment != null && !record.price.isNullOrBlank()) add(orderButton("💳 Счёт", "$PREFIX:pay:$id"))
+                    if (quickRepliesFor().any(String::isNotBlank)) add(orderButton("⚡ Шаблон", "$PREFIX:qrmenu:$id"))
                     if (record.isOrder && record.owner != null) add(orderButton("✏️ Параметры", "$PREFIX:edit:$id"))
                     if (record.owner != null) add(orderButton("👤 Передать", "$PREFIX:transfer:$id"))
                 }
-                if (tools.isNotEmpty()) add(tools)
+                if (tools.isNotEmpty()) tools.chunked(3).forEach(::add)
             }
             add(listOf(orderButton("📎 Все файлы", "$PREFIX:files:$id"), orderButton("📑 Диалог в PDF", "$PREFIX:pdf:$id")))
             add(listOf(orderButton("📄 Сводка", "$PREFIX:summary:$id"), orderButton("📋 Очередь", "$PREFIX:list:0")))

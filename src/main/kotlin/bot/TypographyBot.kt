@@ -222,6 +222,7 @@ class TypographyBot internal constructor(
         }
     }
     fun stop() = client.stopPolling()
+    internal val telegramClient: Bot get() = client
     internal fun replyFromPanel(chatId: Long, text: String) = handler.replyFromPanel(client, chatId, text)
     internal fun changeOrderStatus(update: PanelStatusUpdate) = handler.orderDesk.changeFromPanel(client, update)
 

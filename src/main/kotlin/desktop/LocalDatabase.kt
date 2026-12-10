@@ -99,6 +99,12 @@ internal class LocalDatabase(directory: Path) : AutoCloseable {
                 due INTEGER NOT NULL, sent INTEGER NOT NULL DEFAULT 0,
                 PRIMARY KEY(scope, chat))""")
             exec("CREATE INDEX IF NOT EXISTS abandoned_quotes_due ON abandoned_quotes(scope,sent,due)")
+            exec("""CREATE TABLE IF NOT EXISTS order_payments (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, scope TEXT NOT NULL, order_number INTEGER NOT NULL,
+                order_code TEXT NOT NULL, client_id INTEGER NOT NULL, provider TEXT NOT NULL,
+                external_id TEXT NOT NULL, amount_kopecks INTEGER NOT NULL, pay_url TEXT NOT NULL,
+                status TEXT NOT NULL, created_at INTEGER NOT NULL, paid_at INTEGER NOT NULL DEFAULT 0)""")
+            exec("CREATE INDEX IF NOT EXISTS order_payments_pending ON order_payments(scope,status,id)")
         }
         migrate("consent-document-url") {
             exec("ALTER TABLE consent_receipts ADD COLUMN consent_url TEXT")
