@@ -378,7 +378,10 @@ internal class ResponseHandler(
             return
         }
         val designBrief = message.text
-        val imageRevision = designBrief != null && session.creativeOrder != null &&
+        // When a SMART AI model is active, it handles design revisions via the native `generate_prototype` tool
+        // so follow-ups mentioning "постеры", "макет", etc. are never hijacked away from pricing/cart.
+        val imageRevision = models.select(ModelRole.SMART) == null &&
+            designBrief != null && session.creativeOrder != null &&
             session.mode == UserMode.LLM_CHAT && looksLikeImageRevision(designBrief)
         if (designBrief != null && session.mode != UserMode.AWAITING_IMAGE_GENERATION_PROMPT &&
             (requestsDesign(designBrief) || imageRevision)) {

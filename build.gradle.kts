@@ -5,7 +5,7 @@ plugins {
 }
 
 group = "com.azarin.typography"
-version = providers.gradleProperty("releaseVersion").getOrElse("3.9.4")
+version = providers.gradleProperty("releaseVersion").getOrElse("3.9.5")
 
 
 dependencies {

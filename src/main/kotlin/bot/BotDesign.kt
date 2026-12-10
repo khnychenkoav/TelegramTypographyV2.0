@@ -16,9 +16,9 @@ import com.azarin.typography.desktop.diagnosticReason
 import com.azarin.typography.services.ModelRole
 
 private val imageRevision = Regex("""(?iuU)\b(?:передел|измен|исправ|добав|убери|убрать|в центр|на фон|фон|текстур|подпись|надпис|цвет|стил|композиц|постер|макет|картин|прототип|изображ|логотип|эскиз|шрифт|обложк|открытк|иллюстрац)\p{L}*""")
-private val notImageRevision = Regex("""(?iu)\b(?:цена|цены|цену|стоимост|тираж|заказ|менеджер|оплат|достав|срок|статус)\p{L}*""")
-private val printSpecOnly = Regex("""(?iu)\b(?:плотност\p{L}*|ламинац\p{L}*|мелованн\p{L}*|глянцев\p{L}*\s+бумаг\p{L}*|матов\p{L}*\s+бумаг\p{L}*|пл[её]нк\p{L}*)\b""")
-private val visualTextureCue = Regex("""(?iu)\b(?:фон|текстур\p{L}*|стил\p{L}*|как\s+крафт|под\s+крафт|эффект\p{L}*|рисун\p{L}*|выгляд\p{L}*)\b""")
+private val notImageRevision = Regex("""(?iuU)\b(?:цена|цены|цену|стоимост|стоить|сколько|поч[её]м|тираж|штук|шт|заказ|менеджер|оплат|достав|срок|статус)\p{L}*""")
+private val printSpecOnly = Regex("""(?iuU)\b(?:плотност\p{L}*|ламинац\p{L}*|мелованн\p{L}*|глянцев\p{L}*\s+бумаг\p{L}*|матов\p{L}*\s+бумаг\p{L}*|пл[её]нк\p{L}*)\b""")
+private val visualTextureCue = Regex("""(?iuU)\b(?:фон|текстур\p{L}*|стил\p{L}*|как\s+крафт|под\s+крафт|эффект\p{L}*|рисун\p{L}*|выгляд\p{L}*)\b""")
 
 internal fun looksLikeImageRevision(text: String): Boolean {
     if (!imageRevision.containsMatchIn(text)) return false
