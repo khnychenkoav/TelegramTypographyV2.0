@@ -21,7 +21,7 @@ internal class VoiceSettingsPanel(
         enabledBox.addActionListener { refreshStatus() }
         modelBox.addActionListener { refreshStatus() }
         panel = scroll(pageBody(card(
-            label("Голосовые сообщения (локальный Whisper, как в Hex)", 18f, true),
+            label("Голосовые сообщения (локальный Whisper)", 18f, true),
             Box.createVerticalStrut(6),
             note("Голосовые сообщения клиентов из Telegram и MAX расшифровываются полностью локально на этом компьютере через whisper.cpp — аудио не отправляется в облако."),
             Box.createVerticalStrut(10),

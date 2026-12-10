@@ -18,7 +18,7 @@ import java.util.concurrent.TimeUnit
 import java.util.zip.ZipInputStream
 
 /**
- * Local voice transcription powered by whisper.cpp (inspired by Hex):
+ * Local voice transcription powered by whisper.cpp:
  * - Pure-JVM Ogg/Opus -> 16 kHz mono PCM WAV decoding (no ffmpeg needed for Telegram voice).
  * - Local whisper-cli.exe execution with on-demand model download (Tiny / Base / Small Q5).
  */
@@ -49,9 +49,11 @@ internal class LocalVoiceService(private val dataDirectory: Path) {
         Files.createDirectories(modelsDir)
 
         if (!Files.isRegularFile(binaryPath())) {
+            onProgress("Ищу актуальную сборку whisper.cpp для Windows…")
+            val zipUrl = resolveWhisperZipUrl()
             onProgress("Скачиваю whisper.cpp для Windows…")
             val zipPath = voiceDir.resolve("whisper-bin-x64.zip")
-            downloadFile(WHISPER_WIN_ZIP, zipPath, onProgress, "whisper.cpp")
+            downloadFile(zipUrl, zipPath, onProgress, "whisper.cpp")
             onProgress("Распаковываю whisper-cli.exe…")
             ZipInputStream(Files.newInputStream(zipPath)).use { zis ->
                 var entry = zis.nextEntry
@@ -79,6 +81,18 @@ internal class LocalVoiceService(private val dataDirectory: Path) {
         }
         onProgress("Готово: локальное распознавание речи установлено.")
     }
+
+    private fun resolveWhisperZipUrl(): String = runCatching {
+        val req = HttpRequest.newBuilder(URI.create("https://api.github.com/repos/ggml-org/whisper.cpp/releases?per_page=10"))
+            .timeout(Duration.ofSeconds(12))
+            .header("Accept", "application/vnd.github+json")
+            .header("User-Agent", "TypographyBot")
+            .GET().build()
+        val resp = http.send(req, HttpResponse.BodyHandlers.ofString())
+        if (resp.statusCode() !in 200..299) return WHISPER_WIN_ZIP
+        Regex("\"(https://github\\.com/ggml-org/whisper\\.cpp/releases/download/[^\"]+/whisper-bin-x64\\.zip)\"")
+            .find(resp.body())?.groupValues?.get(1) ?: WHISPER_WIN_ZIP
+    }.getOrDefault(WHISPER_WIN_ZIP)
 
     private fun downloadFile(url: String, destination: Path, onProgress: (String) -> Unit, label: String) {
         val req = HttpRequest.newBuilder(URI.create(url)).timeout(Duration.ofMinutes(15)).GET().build()
@@ -163,7 +177,7 @@ internal class LocalVoiceService(private val dataDirectory: Path) {
     }
 
     companion object {
-        const val WHISPER_WIN_ZIP = "https://github.com/ggml-org/whisper.cpp/releases/latest/download/whisper-bin-x64.zip"
+        const val WHISPER_WIN_ZIP = "https://github.com/ggml-org/whisper.cpp/releases/download/b5907/whisper-bin-x64.zip"
 
         private fun isWav(b: ByteArray): Boolean = b.size >= 12 &&
             b[0] == 'R'.code.toByte() && b[1] == 'I'.code.toByte() && b[2] == 'F'.code.toByte() && b[3] == 'F'.code.toByte()
