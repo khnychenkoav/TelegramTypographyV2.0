@@ -32,6 +32,7 @@ internal class ConsentPanel(
     private val clockFormat = DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm:ss z").withZone(ZoneId.systemDefault())
     private val saveButton = action("Сохранить документы", true) { safe { save() } }
     private val renewButton = action("Запросить согласие заново у всех") { safe { renew() } }
+    private val presetButton = action("Подставить шаблон и PDF") { safe { applyDefaults() } }
     private val olderButton = action("Более ранние") { safe {
         before = visibleReceipts.lastOrNull()?.first?.also { back.addLast(before) } ?: return@safe
         showReceipts()
@@ -53,7 +54,7 @@ internal class ConsentPanel(
                         "Ссылка на политику (HTTPS)" to policy,
                         (if (advertising) "Ссылка на согласие на рекламу (HTTPS, обязательно)" else "Ссылка на согласие (HTTPS, необязательно)") to document,
                         "Текст отдельного согласия" to scroll(body))),
-                row(saveButton, renewButton), notice
+                row(saveButton, renewButton, presetButton), notice
             ).apply {
                 border = BorderFactory.createEmptyBorder(10, 8, 6, 8)
             }
@@ -79,13 +80,13 @@ internal class ConsentPanel(
                 displayedScope = scope
                 gate = next
                 version.text = current?.version ?: "1"
-                policy.text = current?.policyUrl.orEmpty()
-                document.text = current?.consentUrl.orEmpty()
-                body.text = current?.consentText ?: if (advertising) "Согласен получать от ООО «Алмаз» предложения и новости рекламного характера в этом Telegram-боте. Подписка необязательна. Её можно отменить в любое время: «Настройки → Согласие → Рекламная рассылка» или /unsubscribe."
-                else ConsentTerms.template
+                policy.text = current?.policyUrl ?: ConsentTerms.DEFAULT_POLICY_URL
+                document.text = current?.consentUrl ?: if (advertising) ConsentTerms.DEFAULT_ADS_CONSENT_URL else ConsentTerms.DEFAULT_PDN_CONSENT_URL
+                body.text = current?.consentText ?: if (advertising) ConsentTerms.advertisingTemplate else ConsentTerms.template
                 body.caretPosition = 0
                 saveButton.isEnabled = next != null
                 renewButton.isEnabled = current != null
+                presetButton.isEnabled = next != null
                 notice.text = when {
                     next == null -> "Сначала настройте подключение Telegram."
                     current == null -> if (advertising) "До настройки рекламы бот не предлагает подписку и не рассылает рекламу."
@@ -97,8 +98,17 @@ internal class ConsentPanel(
         }
         saveButton.isEnabled = false
         renewButton.isEnabled = false
+        presetButton.isEnabled = false
         olderButton.isEnabled = false
         newerButton.isEnabled = false
+    }
+
+    private fun applyDefaults() {
+        policy.text = ConsentTerms.DEFAULT_POLICY_URL
+        document.text = if (advertising) ConsentTerms.DEFAULT_ADS_CONSENT_URL else ConsentTerms.DEFAULT_PDN_CONSENT_URL
+        body.text = if (advertising) ConsentTerms.advertisingTemplate else ConsentTerms.template
+        body.caretPosition = 0
+        notice.text = "Подставлены актуальные шаблоны и ссылки на PDF. Нажмите «Сохранить документы»."
     }
 
     fun refresh() = safe { refreshContext() }
