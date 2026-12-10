@@ -78,6 +78,7 @@ internal class DesktopWindow(private val files: AppFiles) {
     private val attachments = AttachmentBrowser { file, destination ->
         runtime.fileDownloads.download(files.readSettings().token, file, destination)
     }
+    private val templatesPanel = TemplatesPanel(saved.tone, saved.reviewDelayMinutes, saved.abandonedQuoteReminderMinutes, saved.templates, saved.slaAlertMinutes, saved.quickReplies)
     private val chats = ChatsPanel(runtime.chats, { runtime.startedAt != null || worker?.started != null }, { parent, chat ->
         val scope = runtime.panelBook(files.readSettings().token)?.scope
         attachments.show(parent, scope?.let { runtime.attachments.recent(it, chat) }.orEmpty())
@@ -197,7 +198,6 @@ internal class DesktopWindow(private val files: AppFiles) {
     private val artworkEditor = ArtworkEditor(TelegramArtwork(files.directory), saved.telegramArtwork)
     private val branchesEditor = PickupBranchesEditor(saved.pickupBranches)
     private val brandingPanel = BrandingPanel(saved.branding, saved.citySlug)
-    private val templatesPanel = TemplatesPanel(saved.tone, saved.reviewDelayMinutes, saved.abandonedQuoteReminderMinutes, saved.templates, saved.slaAlertMinutes, saved.quickReplies)
     private val paymentPanel = PaymentSettingsPanel(saved.payment, ::status)
     private val voicePanel = VoiceSettingsPanel(saved.voice, com.azarin.typography.services.LocalVoiceService(files.directory), ::status)
     private val maxPanel = MaxSettingsPanel(saved.maxBot, ::status)

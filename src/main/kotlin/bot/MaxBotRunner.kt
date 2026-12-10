@@ -182,18 +182,36 @@ internal class MaxBotRunner(
             inbox.received(chatId)
             return
         }
-        val model = (handler.models.select(ModelRole.SMART) ?: handler.models.select(ModelRole.FAST))?.second
-        if (model == null) {
+        val role = if (handler.models.select(ModelRole.SMART) != null) ModelRole.SMART else ModelRole.FAST
+        if (handler.models.select(role) == null) {
             handoffToManager(userId, chatId, userName, text)
             return
         }
         val session = handler.sessionManager.getSession(chatId)
         val cart = handler.orderCarts[chatId] ?: OrderCart()
-        val systemPrompt = buildConsultationSystemPrompt(settings, cart)
-        val history = session.conversationHistory.takeLast(10)
-        val reply = runCatching {
-            model.generateWithHistory(systemPrompt, history, text)
-        }.getOrNull()?.trim().orEmpty()
+        val promptPrefix = if (cart.items.isNotEmpty()) {
+            "Текущая корзина клиента:\n" + cart.items.mapIndexed { i, it -> it.lineSummary(i + 1) }.joinToString("\n") + "\n\n"
+        } else ""
+        val nativeTools = consultationTools(canGenerateImages = handler.models.imageService != null)
+        val deferred = CompletableDeferred<String?>()
+        val submitted = handler.jobQueue.submit(com.azarin.typography.processing.LlmJob(
+            chatId = chatId,
+            systemPrompt = handler.aiPrompt,
+            history = session.conversationHistory.takeLast(12),
+            newUserPrompt = promptPrefix + text,
+            role = role,
+            nativeSystemPrompt = handler.nativeAiPrompt,
+            nativeTools = nativeTools,
+            executeTool = { call -> executeMaxTool(userId, chatId, call) },
+            cloudConsultation = true,
+            allowFallback = true
+        ) { deferred.complete(it) })
+        if (!submitted) {
+            client.sendMessage(userId, "Очередь ИИ сейчас занята, попробуйте через пару секунд.", mainMenuButtons())
+            return
+        }
+        val raw = deferred.await()
+        val reply = raw?.let { AiReply.read(it).text.ifBlank { it } }?.trim().orEmpty()
         if (reply.isBlank()) {
             client.sendMessage(userId, "Не удалось получить ответ ИИ. Могу сразу передать ваш запрос менеджеру.", mainMenuButtons())
             return
@@ -202,6 +220,67 @@ internal class MaxBotRunner(
         handler.sessionManager.updateSession(chatId, session.copy(conversationHistory = nextHistory))
         archive.append(chatId, ChatAuthor.BOT, reply)
         client.sendMessage(userId, reply, mainMenuButtons())
+    }
+
+    private fun executeMaxTool(
+        userId: Long,
+        chatId: Long,
+        call: com.azarin.typography.services.ToolCall
+    ): com.azarin.typography.processing.ToolExecution {
+        val args = call.arguments
+        if (call.parseError != null) {
+            return com.azarin.typography.processing.ToolExecution("""{"error":"Некорректный JSON аргументов: ${call.parseError}"}""")
+        }
+        return when (call.name) {
+            "calculate_price" -> {
+                val lines = parseToolPricingLines(args["items"])
+                val err = if (lines.isNotEmpty()) handler.pricing.validateToolLines(lines, allowRawSheets = false) else "Передайте items."
+                if (err != null) com.azarin.typography.processing.ToolExecution("""{"error":${kotlinx.serialization.json.JsonPrimitive(err)}}""")
+                else com.azarin.typography.processing.ToolExecution(handler.pricing.inspectForModel(lines).first)
+            }
+            "update_cart" -> {
+                val action = (args["action"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.lowercase().orEmpty()
+                val cur = handler.orderCarts[chatId] ?: OrderCart()
+                val next = when (action) {
+                    "clear" -> OrderCart()
+                    "add", "replace" -> {
+                        val prod = (args["product"] as? kotlinx.serialization.json.JsonPrimitive)?.content.orEmpty()
+                        val qty = (args["quantity"] as? kotlinx.serialization.json.JsonPrimitive)?.content ?: "1"
+                        val det = (args["details"] as? kotlinx.serialization.json.JsonPrimitive)?.content.orEmpty()
+                        val est = (args["estimate_rub"] as? kotlinx.serialization.json.JsonPrimitive)?.content
+                        if (prod.isBlank()) return com.azarin.typography.processing.ToolExecution("""{"error":"Укажите product."}""")
+                        cur.add(CartItem(prod, qty, det, est))
+                    }
+                    else -> return com.azarin.typography.processing.ToolExecution("""{"error":"Укажите action: add, replace или clear."}""")
+                }
+                if (next.items.isEmpty()) handler.orderCarts.remove(chatId) else handler.orderCarts[chatId] = next
+                com.azarin.typography.processing.ToolExecution("""{"status":"ok","cart_items":${next.items.size}}""")
+            }
+            "generate_design_preview" -> {
+                val prompt = (args["prompt"] as? kotlinx.serialization.json.JsonPrimitive)?.content.orEmpty()
+                val imgSvc = handler.models.imageService
+                if (prompt.isBlank() || imgSvc == null) {
+                    return com.azarin.typography.processing.ToolExecution("""{"error":"Генерация изображений недоступна."}""")
+                }
+                client.sendMessage(userId, "Готовлю визуальный прототип. Это займёт немного времени…")
+                val generated = runCatching { runBlocking { imgSvc.generateImage(prompt) } }.getOrNull()
+                if (generated != null) {
+                    client.sendPhoto(userId, generated, "preview.png", "Визуальный прототип по вашему запросу.")
+                    com.azarin.typography.processing.ToolExecution("""{"status":"ok","sent":true}""")
+                } else {
+                    com.azarin.typography.processing.ToolExecution("""{"error":"Не удалось сгенерировать изображение."}""")
+                }
+            }
+            "create_order_draft" -> {
+                val prod = (args["product"] as? kotlinx.serialization.json.JsonPrimitive)?.content ?: "Заказ"
+                val qty = (args["quantity"] as? kotlinx.serialization.json.JsonPrimitive)?.content ?: "1"
+                val det = (args["details"] as? kotlinx.serialization.json.JsonPrimitive)?.content.orEmpty()
+                val cur = handler.orderCarts[chatId] ?: OrderCart()
+                handler.orderCarts[chatId] = cur.add(CartItem(prod, qty, det))
+                com.azarin.typography.processing.ToolExecution("""{"status":"ok","hint":"Попросите клиента нажать «Оформить заявку» в корзине."}""")
+            }
+            else -> com.azarin.typography.processing.ToolExecution("""{"status":"ok"}""")
+        }
     }
 
     private fun sendCart(userId: Long, chatId: Long) {
