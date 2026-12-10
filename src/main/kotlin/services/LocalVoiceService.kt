@@ -124,13 +124,15 @@ internal class LocalVoiceService(private val dataDirectory: Path) {
     fun transcribe(audioBytes: ByteArray, fileName: String, settings: VoiceSettings): String? {
         if (!settings.enabled || !isInstalled(settings.model)) return null
         val wavFile = Files.createTempFile("voice-", ".wav")
+        val outPrefix = Files.createTempFile("voice-out-", "")
+        val txtFile = Path.of("${outPrefix.toAbsolutePath()}.txt")
         try {
             val wavBytes = when {
                 isWav(audioBytes) -> audioBytes
-                isOgg(audioBytes) -> oggOpusToWav16k(audioBytes)
+                isOgg(audioBytes) -> oggOpusToWav48k(audioBytes)
                 else -> convertViaFfmpeg(audioBytes, fileName) ?: return null
             }
-            if (wavBytes.size <= 44) return null
+            if (wavBytes.size <= 1600) return null
             Files.write(wavFile, wavBytes)
 
             val cmd = listOf(
@@ -139,23 +141,33 @@ internal class LocalVoiceService(private val dataDirectory: Path) {
                 "-l", settings.language.ifBlank { "ru" },
                 "-nt",
                 "--no-prints",
+                "-otxt",
+                "-of", outPrefix.toAbsolutePath().toString(),
                 "-f", wavFile.toAbsolutePath().toString()
             )
-            val proc = ProcessBuilder(cmd).directory(binDir.toFile()).redirectErrorStream(false).start()
+            val proc = ProcessBuilder(cmd).directory(binDir.toFile()).redirectErrorStream(true).start()
             val stdout = proc.inputStream.bufferedReader(Charsets.UTF_8).readText()
             if (!proc.waitFor(90, TimeUnit.SECONDS)) {
                 proc.destroyForcibly()
                 return null
             }
-            return stdout.lines()
+            val raw = if (Files.isRegularFile(txtFile)) {
+                Files.readString(txtFile, Charsets.UTF_8)
+            } else {
+                stdout.lines().filterNot { it.startsWith("read_audio_data:") || it.startsWith("output_txt:") }.joinToString("\n")
+            }
+            val cleaned = raw.lines()
                 .map(String::trim)
                 .filter { it.isNotBlank() && !it.startsWith("[") }
                 .joinToString(" ")
                 .replace(Regex("\\s+"), " ")
                 .trim()
-                .takeIf { it.isNotBlank() }
+            if (cleaned.isBlank() || isWhisperHallucination(cleaned)) return null
+            return cleaned
         } finally {
             runCatching { Files.deleteIfExists(wavFile) }
+            runCatching { Files.deleteIfExists(outPrefix) }
+            runCatching { Files.deleteIfExists(txtFile) }
         }
     }
 
@@ -185,23 +197,36 @@ internal class LocalVoiceService(private val dataDirectory: Path) {
         private fun isOgg(b: ByteArray): Boolean = b.size >= 4 &&
             b[0] == 'O'.code.toByte() && b[1] == 'g'.code.toByte() && b[2] == 'g'.code.toByte() && b[3] == 'S'.code.toByte()
 
-        /** Decodes Ogg/Opus packets directly to 16 kHz mono 16-bit PCM WAV using pure-JVM Concentus. */
-        internal fun oggOpusToWav16k(ogg: ByteArray): ByteArray {
+        /** Decodes Ogg/Opus packets at native 48 kHz mono PCM WAV (whisper-cli resamples cleanly via miniaudio). */
+        internal fun oggOpusToWav48k(ogg: ByteArray): ByteArray {
             val packets = extractOggPackets(ogg)
-            val decoder = OpusDecoder(16000, 1)
+            val decoder = OpusDecoder(48000, 1)
             val pcmOut = ByteArrayOutputStream()
             val frameBuf = ShortArray(5760)
+            var peak = 0
             for (pkt in packets) {
                 if (pkt.size >= 8 && (startsWithAscii(pkt, "OpusHead") || startsWithAscii(pkt, "OpusTags"))) continue
                 if (pkt.isEmpty()) continue
                 val samples = runCatching { decoder.decode(pkt, 0, pkt.size, frameBuf, 0, frameBuf.size, false) }.getOrDefault(0)
                 if (samples > 0) {
                     val bb = ByteBuffer.allocate(samples * 2).order(ByteOrder.LITTLE_ENDIAN)
-                    for (i in 0 until samples) bb.putShort(frameBuf[i])
+                    for (i in 0 until samples) {
+                        val s = frameBuf[i]
+                        val a = kotlin.math.abs(s.toInt())
+                        if (a > peak) peak = a
+                        bb.putShort(s)
+                    }
                     pcmOut.write(bb.array())
                 }
             }
-            return wrapPcmAsWav(pcmOut.toByteArray(), 16000, 1)
+            if (peak < 100) return ByteArray(0)
+            return wrapPcmAsWav(pcmOut.toByteArray(), 48000, 1)
+        }
+
+        private fun isWhisperHallucination(text: String): Boolean {
+            val lower = text.lowercase()
+            return listOf("редактор субтитров", "корректор", "субтитры сделал", "субтитры подогнал", "продолжение следует")
+                .any { it in lower }
         }
 
         private fun extractOggPackets(data: ByteArray): List<ByteArray> {

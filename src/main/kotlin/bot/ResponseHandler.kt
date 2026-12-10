@@ -293,12 +293,12 @@ internal class ResponseHandler(
             name = session.name ?: message.from?.firstName,
             lastClientMessageId = maxOf(session.lastClientMessageId, message.messageId)
         ))
-        archiveClient(message)
         abandonedQuotes.cancel(chatId)
         if (message.voice != null && message.text == null) {
             handleVoiceMessage(env, chatId, message.voice!!.fileId)
             return
         }
+        archiveClient(message)
         replyFile.forget(chatId)
         message.replyToMessage?.let { reference ->
             if (reference.from?.id == chatId || reference.from?.id == botId) rememberAttachment(chatId, reference)
